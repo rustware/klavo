@@ -1,0 +1,19 @@
+{
+  "name": "klavo-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && node --test",
+    "preview": "wrangler dev"
+  },
+  "dependencies": {
+    "astro": "7.4.14"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.0"
+  }
+}

@@ -1,0 +1,10 @@
+---
+// Logo 1: a key drawn as a ring and a shaft, followed by the wordmark.
+// The mark uses currentColor, so it follows the text color in both schemes.
+interface Props {
+  href?: string;
+  label?: string;
+}
+const { href = '/', label = 'Klavo home' } = Astro.props;
+---
+<a class="logo" href={href} aria-label={label}><svg width="22" height="16" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="6.5" cy="8" r="4.6"/><path d="M11.2 8H20.5" stroke-linecap="round"/></svg>klavo</a>

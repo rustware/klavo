@@ -1,0 +1,78 @@
+/* klavo.dev: fonts and color tokens, shared by the homepage and the docs. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url(/fonts/inter-latin-wght-normal.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Instrument Serif";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/instrument-serif-latin-400-italic.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url(/fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Tokens. Every text pair meets WCAG AA (4.5:1). */
+:root {
+  --bg: #fbfaf8;
+  --surface: #ffffff;
+  --surface-2: #f5f3ef;
+  --ink: #17161a;
+  --ink-2: #55525a;
+  --muted: #6b6870;
+  --decor: #b0aab3;
+  --border: #e7e4df;
+  --amber: #f5b544;
+  --amber-text: #8a5c0f;
+  --focus: #8a5c0f;
+  --ring-bg: #fffaf0;
+  --term-bg: #1a1920;
+  --term-border: transparent;
+  --term-line: #2a2930;
+  --term-text: #c9c6cf;
+  --term-dim: #8f8b96;
+  --term-ok: #7fd1a3;
+  --term-cmd: #f5b544;
+  --term-panel: #26252d;
+  --term-panel-border: #34333b;
+  --term-panel-text: #d8d5dd;
+  --term-panel-small: #97939e;
+  --shadow-card: 0 1px 2px rgba(20, 18, 25, .03);
+  --shadow-term: 0 30px 60px -20px rgba(23, 22, 26, .35), 0 0 0 1px rgba(0, 0, 0, .06);
+
+  --sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121116;
+    --surface: #1b1a20;
+    --surface-2: #232228;
+    --ink: #f3f1ee;
+    --ink-2: #c4c1c9;
+    --muted: #a29ea8;
+    --decor: #5c5963;
+    --border: #2c2b31;
+    --amber-text: #f5b544;
+    --focus: #f5b544;
+    --ring-bg: #232228;
+    --term-border: #2c2b31;
+    --shadow-card: none;
+    --shadow-term: 0 30px 60px -20px rgba(0, 0, 0, .6);
+  }
+}
