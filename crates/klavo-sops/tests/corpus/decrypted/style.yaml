@@ -1,0 +1,12 @@
+two_space:
+    indented: yes-string
+    child:
+        leaf: value
+quoted key: value
+flow_map:
+    a: 1
+    b: two
+flow_list:
+    - x
+    - "y"
+    - 3

@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Secret
+# Top-level comment stays readable
+metadata:
+    name: app-secrets
+    namespace: default
+type: Opaque
+stringData:
+    #ENC[AES256_GCM,data:iYT5Zm4KYeXhRqyzNvlI6L3ixHPcuzDNDTg=,iv:CdsG2uKm7aLYE7TSTefxx/zQLpElZgZOInWQzmEEf40=,tag:Q+dUcyNYMVEy5QjLnJ7zWg==,type:comment]
+    DATABASE_URL: ENC[AES256_GCM,data:tSnBozaIJ4VTFb03SBCfkeMjdLSF9EZcghY2khwhvAVD,iv:zJU/Ig3IutILWFniYJaZI5f/qCNX8XUmhykZsk86jZo=,tag:Vj9utZ2cFTs+sHb5blD7HA==,type:str]
+    "N": ENC[AES256_GCM,data:XOg=,iv:Jet+aBt/zcftBnpd8sVvm8PkqFYxIGtcy6Xh25qRC4o=,tag:bbMgu4SOXS92EUP+pEPT8g==,type:str]
+data:
+    TOKEN: ENC[AES256_GCM,data:we30P3PCoBsPe7Fe/T0+sA==,iv:xyt6RXifO08CF9/dQZ/Dc6Ruty2qQskzkZATSUtM93Y=,tag:AwzXhF4qq49gwjaV2nVwwQ==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSB1QkxvcEFlNFpRdllocEtF
+            eVpybVFXSzR2LzAwdnlvNmhEZjlDem1peERBCk8vS3hheXVhTXZKalFyQ2JYNkY2
+            R0RvK2dNMHExVzVBNjVwQ2d4S0M4NzAKLS0tIDlmOUNzdXpSRTNNUEpQdWhZRWJH
+            Nkk2Rm1aVGVDcUljcHI1bVVLeURBUmsK/D8M/zp9hYjzKRkCyhd7ppkOT8vfCim1
+            y6GCGZ2vH6Uz+1J1lBFxUeoKFLsMiCq1ajhuJ9sNqJbAz06v/weRBg==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-08T16:12:52Z"
+    mac: ENC[AES256_GCM,data:yhxkDMfboqc+6nEbmACs8MhtY/Ww6HRE8DMZgP+DBDDO4+PkvBVmxpkIZdEmtl3+KcgFazfDvtHghg2F0YNz/YAQuBPg8tgMDj5qtSvYQF50J+40DbeKXeiUxqTxtwkE5XB4yp6bOEeHI6JcQa8MJVs2Bll/EgbKNFrfSe1BHzk=,iv:s1ggqLjzbKLGKH9l6K0gq+D8+LmtNlvfLHvFk+Edtjc=,tag:kB8K7sgSHRhh7PHIkPOhew==,type:str]
+    version: 3.13.3

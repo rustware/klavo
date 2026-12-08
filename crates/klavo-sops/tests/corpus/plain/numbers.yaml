@@ -1,0 +1,7 @@
+hex: 0x1F
+octal: 0o17
+inf: .inf
+neg_inf: -.inf
+nan: .nan
+huge_float: 1e400
+huge_int: 18446744073709551616

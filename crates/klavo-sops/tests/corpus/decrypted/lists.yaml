@@ -1,0 +1,15 @@
+hosts:
+    - alpha.example
+    - beta.example
+users:
+    - name: ana
+      role: admin
+    - name: ben
+      role: reader
+matrix:
+    - - 1
+      - 2
+    - - 3
+      - 4
+empty_list: []
+empty_map: {}

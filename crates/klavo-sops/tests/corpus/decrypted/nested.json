@@ -1,0 +1,26 @@
+{
+	"services": [
+		{
+			"name": "api",
+			"replicas": 3,
+			"env": {
+				"MODE": "prod"
+			}
+		},
+		{
+			"name": "worker",
+			"replicas": 1,
+			"env": {}
+		}
+	],
+	"html": "\u003cb\u003ebold\u003c/b\u003e \u0026 more",
+	"user_unencrypted": "visible",
+	"list": [
+		1,
+		"two",
+		true,
+		null,
+		2.5
+	],
+	"empty": ""
+}

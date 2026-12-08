@@ -1,0 +1,15 @@
+# Top comment
+service:
+    # Comment inside a nested map
+    # inline comment
+    url: https://api.example
+    key: abc123
+    # Comment after the last entry of a nested map
+# Dedented comment after a nested map
+other: value
+nested:
+    deeper:
+        x: 1
+        # Comment at the end of a deeper map
+    "y": 2
+# Comment at the end of the file
