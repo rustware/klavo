@@ -25,3 +25,32 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  live-sops:
+    name: Live sops ${{ matrix.sops.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sops:
+          # Official release binaries, pinned by the SHA-256 from each
+          # release's published checksums file.
+          - version: 3.13.3
+            sha256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+          - version: 3.12.2
+            sha256: 14e2e1ba3bef31e74b70cf0b674f6443c80f6c5f3df15d05ffc57c34851b4998
+          - version: 3.11.0
+            sha256: 775f1384d55decfad228e7196a3f683791914f92a473f78fc47700531c29dfef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install sops ${{ matrix.sops.version }}
+        run: |
+          curl -fsSL -o sops "https://github.com/getsops/sops/releases/download/v${{ matrix.sops.version }}/sops-v${{ matrix.sops.version }}.linux.amd64"
+          echo "${{ matrix.sops.sha256 }}  sops" | sha256sum --check
+          chmod +x sops
+          sudo mv sops /usr/local/bin/sops
+          sops --version --check-for-updates=false
+      - run: cargo test -p klavo-sops --test live_sops
+        env:
+          KLAVO_LIVE_SOPS: "1"
