@@ -96,17 +96,23 @@ fn sops_version() -> (u32, u32, u32) {
     )
 }
 
-/// What `doc` holds once sops has read it. Before 3.13.2, sops's JSON store
-/// decoded every number as a float, so integers come back as floats.
+/// What `doc` holds once sops has encrypted it with the default rules.
+/// Before 3.13.2, sops's JSON store decoded every number as a float, so
+/// integers it encrypts come back as floats; unencrypted ones stay as written.
 fn as_sops_reads(doc: &PlainDoc, version: (u32, u32, u32)) -> Node {
-    fn floats(node: &Node) -> Node {
+    fn floats(node: &Node, path: &mut Vec<String>) -> Node {
         match node {
             Node::Map(es) | Node::List(es) => {
                 let kept = es
                     .iter()
                     .map(|e| match e {
-                        Entry::Pair(k, v) => Entry::Pair(k.clone(), floats(v)),
-                        Entry::Item(v) => Entry::Item(floats(v)),
+                        Entry::Pair(k, v) => {
+                            path.push(k.clone());
+                            let v = floats(v, path);
+                            path.pop();
+                            Entry::Pair(k.clone(), v)
+                        }
+                        Entry::Item(v) => Entry::Item(floats(v, path)),
                         Entry::Comment(c) => Entry::Comment(c.clone()),
                     })
                     .collect();
@@ -115,13 +121,15 @@ fn as_sops_reads(doc: &PlainDoc, version: (u32, u32, u32)) -> Node {
                     _ => Node::List(kept),
                 }
             }
-            Node::Scalar(Scalar::Int(i)) => Node::Scalar(Scalar::Float(*i as f64)),
+            Node::Scalar(Scalar::Int(i)) if Rules::sops_default().value_encrypted(path) => {
+                Node::Scalar(Scalar::Float(*i as f64))
+            }
             scalar => scalar.clone(),
         }
     }
     let tree = values(&doc.tree);
     if doc.format == Format::Json && version < (3, 13, 2) {
-        floats(&tree)
+        floats(&tree, &mut Vec::new())
     } else {
         tree
     }
