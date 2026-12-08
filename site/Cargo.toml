@@ -1,0 +1,15 @@
+[package]
+name = "klavo-site"
+description = "Builds klavo.dev from site/ and docs/"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pulldown-cmark.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

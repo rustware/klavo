@@ -14,6 +14,10 @@ which files, onboarding by pull request, and running your app with the right val
 
 Coming soon: `npm i -g klavo` or `cargo install klavo`.
 
+## Documentation
+
+Read the [documentation](docs/README.md) here, or on [klavo.dev](https://klavo.dev) once it launches with 0.1.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or

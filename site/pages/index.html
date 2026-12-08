@@ -1,0 +1,172 @@
+<!-- title: Klavo · Team secrets in your repo, unlocked by your fingerprint -->
+<!-- description: Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves each use. -->
+<div class="container">
+  <section class="hero">
+    <div class="hero-text">
+      <h1>Team secrets that live in <em>your repo,</em> unlocked by <em>your fingerprint.</em></h1>
+      <p class="lead">Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves each use. No key files on disk.</p>
+      <div class="install mono">
+        <span class="prompt" aria-hidden="true">$</span>
+        <code id="install-npm">npm i -g klavo</code>
+        <button class="copy" type="button" data-copy="install-npm" hidden>Copy</button>
+      </div>
+    </div>
+    <figure class="hero-demo">
+      <div class="term" aria-hidden="true">
+        <div class="bar"><u></u><u></u><u></u></div>
+<pre class="mono" tabindex="-1"><span class="p">~/app $</span> <span class="cmd">klavo run -g staging -- npm run dev</span>
+<span class="dim">  waiting for your password manager…</span>
+<span class="ok">  ✓</span> approved · 3 secrets from <span class="cmd">staging</span>
+<span class="dim">  DATABASE_URL  STRIPE_KEY  SENTRY_DSN</span>
+
+<span class="p">&gt;</span> app@1.4.0 dev
+<span class="p">&gt;</span> ready on http://localhost:3000</pre>
+        <div class="touch">
+          <div class="fp"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4.2 5.2a4.6 4.6 0 0 1 7.6 0M3.3 8.6c0-2.6 2.1-4.4 4.7-4.4s4.7 1.8 4.7 4.4M5.6 12.6c-.6-1-.8-2.2-.8-3.6a3.2 3.2 0 0 1 6.4 0v.6M8 8.6c0 2.2.6 4 1.8 5.2M11.2 11.4c.2.9.5 1.6 1 2.2"/></svg></div>
+          <div>klavo wants to use “klavo key”<small>Approve with Touch ID</small></div>
+        </div>
+      </div>
+      <figcaption class="visually-hidden">A terminal running klavo run -g staging -- npm run dev. The password manager asks for Touch ID, and after approval the app starts with three secrets from the staging group: DATABASE_URL, STRIPE_KEY and SENTRY_DSN.</figcaption>
+    </figure>
+  </section>
+
+  <section class="flow" aria-label="How your secrets travel">
+    <div class="card">
+      <p class="eyebrow">In your repo</p>
+      <h2>Secrets sit next to your code</h2>
+      <div class="snip mono"><span class="k">DATABASE_URL</span>=<span class="e">ENC[AES256_GCM,data:2reoetg…</span></div>
+    </div>
+    <div class="arrow" aria-hidden="true"></div>
+    <div class="card">
+      <p class="eyebrow">On your laptop</p>
+      <h2>Your password manager unlocks</h2>
+      <div class="fprow">
+        <div class="ring" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4.2 5.2a4.6 4.6 0 0 1 7.6 0M3.3 8.6c0-2.6 2.1-4.4 4.7-4.4s4.7 1.8 4.7 4.4M5.6 12.6c-.6-1-.8-2.2-.8-3.6a3.2 3.2 0 0 1 6.4 0v.6M8 8.6c0 2.2.6 4 1.8 5.2M11.2 11.4c.2.9.5 1.6 1 2.2"/></svg></div>
+        <p>Touch ID approves. No key file ever touches your disk.</p>
+      </div>
+    </div>
+    <div class="arrow" aria-hidden="true"></div>
+    <div class="card">
+      <p class="eyebrow">In your process</p>
+      <h2>Your app gets the values</h2>
+      <div class="snip mono"><span class="k">$ klavo run -- npm run dev</span></div>
+    </div>
+  </section>
+  <p class="nothing">Nothing else to run: <s><span class="visually-hidden">no </span>vault server</s> <s><span class="visually-hidden">no </span>SaaS</s> <s><span class="visually-hidden">no </span>cloud KMS</s></p>
+
+  <section id="how" class="section" aria-labelledby="how-title">
+    <h2 id="how-title">How it <em>works</em></h2>
+    <p class="section-lead">Klavo manages who can read which files, so nobody edits <code>.sops.yaml</code> by hand and every change of access is reviewed like code.</p>
+
+    <div class="how-pr">
+      <div>
+        <h3>Onboarding is one pull request</h3>
+        <ol class="steps">
+          <li><span class="step-n" aria-hidden="true">1</span><div>A newcomer runs <code>klavo onboard</code>. Klavo adds them to <code>.sops.yaml</code> on a new branch and prints the link to open a pull request.</div></li>
+          <li><span class="step-n" aria-hidden="true">2</span><div>A teammate checks out that branch and runs <code>klavo sync</code>. It shows exactly who gains access to which files, and re-encrypts only after a <kbd>y</kbd>.</div></li>
+          <li><span class="step-n" aria-hidden="true">3</span><div>The pull request now holds the change and the re-encrypted files. Review it, merge it, done.</div></li>
+        </ol>
+      </div>
+      <figure>
+        <div class="term" aria-hidden="true">
+          <div class="bar"><u></u><u></u><u></u></div>
+<pre class="mono" tabindex="-1"><span class="p">~/app $</span> <span class="cmd">klavo sync</span>
+  <span class="ok">ben</span> gains access
+    staging  secrets/staging/app.env
+             secrets/staging/db.yaml
+
+  Re-encrypt 2 files for ben? [y/N] <span class="cmd">y</span>
+<span class="ok">  ✓</span> committed and pushed to klavo/onboard-ben</pre>
+        </div>
+        <figcaption class="visually-hidden">A terminal running klavo sync. It lists that ben gains access to two files in the staging group, asks for confirmation, and after a y commits and pushes to the branch klavo/onboard-ben.</figcaption>
+      </figure>
+    </div>
+
+    <div class="how-grid">
+      <div class="card card-lg">
+        <h3>Groups decide who reads what</h3>
+        <p>People and machines join groups. Each group covers paths in your repo, and every file in it is encrypted for exactly its members.</p>
+        <div class="code mono"><span class="c"># .sops.yaml, kept up to date by Klavo</span>
+<span class="k">klavo:</span>
+  <span class="k">groups:</span>
+    <span class="k">staging:</span>
+      <span class="k">paths:</span> [ <span class="s">"secrets/staging/**"</span> ]
+      <span class="k">members:</span> [ ana, ben, ci ]
+    <span class="k">production:</span>
+      <span class="k">paths:</span> [ <span class="s">"secrets/production/**"</span> ]
+      <span class="k">members:</span> [ ana ]</div>
+      </div>
+      <div class="card card-lg">
+        <h3>Still plain SOPS</h3>
+        <p>Files stay standard SOPS with age, so everything that reads SOPS keeps working, with no plugin and no lock-in.</p>
+        <ul class="chips" aria-label="Tools that keep working">
+          <li>CI</li><li>Flux</li><li>mise</li><li><code>sops</code></li>
+        </ul>
+        <p>Already using SOPS? Klavo adopts your <code>.sops.yaml</code> as it is and leaves the rules it doesn't manage alone. <a href="/docs/existing-sops/">Adopting an existing setup</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="tui" class="section" aria-labelledby="tui-title">
+    <h2 id="tui-title">Or just run <code>klavo</code></h2>
+    <p class="section-lead">A full-screen view of who can read what, and what needs a sync. Every action is also a command, for scripts and CI.</p>
+    <figure class="tui-figure">
+      <div class="term tui mono" aria-hidden="true">
+        <div class="tui-head"><span class="cmd">klavo</span><span>ana · ssh-ed25519 …9fA · 1Password</span><span class="dim">~/app</span></div>
+        <div class="tui-panes">
+          <div class="tui-pane">
+            <div class="tui-title">People &amp; machines</div>
+            <div class="tui-row tui-cols-3 dim"><span></span><span>staging</span><span>production</span></div>
+            <div class="tui-row tui-cols-3"><span>ana</span><span class="ok">✓</span><span class="ok">✓</span></div>
+            <div class="tui-row tui-cols-3 sel"><span>ben</span><span class="ok">✓</span><span class="dim">·</span></div>
+            <div class="tui-row tui-cols-3"><span>ci <span class="dim">machine</span></span><span class="ok">✓</span><span class="dim">·</span></div>
+          </div>
+          <div class="tui-pane">
+            <div class="tui-title">Secrets</div>
+            <div class="tui-row tui-cols-files"><span>secrets/staging/app.env</span><span class="dim">staging</span><span class="ok">up to date</span></div>
+            <div class="tui-row tui-cols-files"><span>secrets/staging/db.yaml</span><span class="dim">staging</span><span class="ok">up to date</span></div>
+            <div class="tui-row tui-cols-files"><span>secrets/production/db.yaml</span><span class="dim">production</span><span class="cmd">needs sync</span></div>
+            <div class="tui-row tui-cols-files"><span>deploy/legacy.yaml</span><span class="dim">—</span><span class="dim">not managed</span></div>
+          </div>
+        </div>
+        <div class="tui-keys"><span><b>o</b> onboard</span><span><b>a</b> add</span><span><b>g</b> groups</span><span><b>s</b> sync</span><span><b>e</b> edit</span><span><b>v</b> set</span><span><b>?</b> help</span><span><b>q</b> quit</span></div>
+      </div>
+      <figcaption class="visually-hidden">The Klavo terminal interface. A header names the signed-in person, ana, and their password manager. One pane lists people and machines with a check mark for each group they belong to; the other lists secret files with their group and state, one of them needing a sync. A footer lists keys: o onboard, a add, g groups, s sync, e edit, v set, question mark for help, q quit.</figcaption>
+    </figure>
+  </section>
+
+  <section id="install" class="section" aria-labelledby="install-title">
+    <h2 id="install-title">Install</h2>
+    <p class="section-lead">One binary for macOS, Linux and Windows. No <code>sops</code> or <code>age</code> to install.</p>
+    <div class="install-list">
+      <div class="install-row">
+        <p class="eyebrow">npm</p>
+        <div class="install mono">
+          <span class="prompt" aria-hidden="true">$</span>
+          <code id="install-npm-2">npm i -g klavo</code>
+          <button class="copy" type="button" data-copy="install-npm-2" hidden>Copy</button>
+        </div>
+        <p class="install-note">or run it once with <code>npx klavo</code></p>
+      </div>
+      <div class="install-row">
+        <p class="eyebrow">Cargo</p>
+        <div class="install mono">
+          <span class="prompt" aria-hidden="true">$</span>
+          <code id="install-cargo">cargo install klavo</code>
+          <button class="copy" type="button" data-copy="install-cargo" hidden>Copy</button>
+        </div>
+        <p class="install-note">builds from source with Rust</p>
+      </div>
+      <div class="install-row">
+        <p class="eyebrow">Binaries</p>
+        <p class="install-text"><a href="https://github.com/rustware/klavo/releases">GitHub Releases</a> has binaries for macOS, Linux and Windows, with checksums.</p>
+      </div>
+    </div>
+    <p class="install-then">Then run <code>klavo init</code> in your repo. <a href="/docs/getting-started/">Getting started</a></p>
+  </section>
+
+  <section class="cta" aria-label="Learn more">
+    <a class="button button-primary" href="/docs/">Read the docs</a>
+    <a class="button" href="https://github.com/rustware/klavo">Star on GitHub</a>
+  </section>
+</div>
