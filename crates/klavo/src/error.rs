@@ -31,4 +31,23 @@ pub enum Error {
         "the SSH agent signs differently each time with {fingerprint}, so it can't hold a stable age key"
     )]
     NotDeterministic { fingerprint: String },
+    /// Keys of more than one listed person are in the agents.
+    #[error("your SSH agents hold keys of several people listed in .sops.yaml ({}); Klavo won't guess which one is you", names.join(", "))]
+    KeysOfSeveralPeople { names: Vec<String> },
+    /// The requested key isn't in any agent.
+    #[error("no SSH agent holds the key {fingerprint}")]
+    KeyNotFound { fingerprint: String },
+    /// The derived key isn't the one listed for this person.
+    #[error("the age key derived from your SSH key isn't the one .sops.yaml lists for {name}")]
+    KeyMismatch { name: String },
+    /// A line that should be an age secret key isn't one.
+    #[error("{origin}, line {line}: not an age secret key (AGE-SECRET-KEY-1…)")]
+    BadAgeKey { origin: String, line: usize },
+    /// An age key file can't be read.
+    #[error("can't read the age key file {path}: {source}")]
+    KeyFile {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
 }
