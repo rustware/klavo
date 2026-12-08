@@ -15,15 +15,22 @@ When you create a group, Klavo writes its generated rules **before** your existi
 
 ## Moving files into a group
 
-To have Klavo manage files an existing rule covers, create a group with the same paths and sync:
+To have Klavo manage files an existing rule covers, create a group with the same paths and add the people who should read them:
 
 ```sh
 klavo group add staging 'secrets/staging/**'
 klavo grant ben staging
-klavo sync
 ```
 
-Read `sync`'s confirmation carefully: it lists everyone who gains or loses access to each file compared with how it's encrypted today. A file encrypted for an age key that isn't a person or machine in `.sops.yaml` shows that key as a recipient Klavo doesn't know; add it with `klavo machine add <name> --age <key>` if it should keep access.
+Then re-encrypt with `klavo sync`. Whoever runs it must be able to read the files **today**, and today they're encrypted for your old age keys, not for the key Klavo derives from your password manager. So run this first sync with the age key you used with `sops` until now:
+
+```sh
+SOPS_AGE_KEY_FILE=path/to/your/keys.txt klavo sync
+```
+
+From then on the files are encrypted for the group's members, and everyone uses their Klavo key.
+
+Read `sync`'s confirmation carefully: it lists everyone who gains or loses access to each file compared with how it's encrypted today. Your team's old age keys show up as recipients Klavo doesn't know. Drop them once everyone who needs access is a member, or keep one with `klavo machine add <name> --age <key>`, for example a cluster's key.
 
 Once the group covers everything the old rule did, you can delete the old rule from `.sops.yaml`.
 

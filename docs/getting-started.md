@@ -23,7 +23,7 @@ Create a **new Ed25519 SSH key just for Klavo**:
 - **Bitwarden:** create an *SSH key* item and turn on the SSH agent in the desktop app's settings.
 - **OpenSSH:** run `ssh-keygen -t ed25519 -f ~/.ssh/klavo` and `ssh-add ~/.ssh/klavo`. This keeps a key file on disk, protected by its passphrase; a password manager is the better choice.
 
-Why a separate key? Your encryption key is derived from it, so replacing it means being onboarded again. A key used for nothing else is also never offered to servers you log in to.
+Why a separate key? Your encryption key is derived from it, so replacing it means being onboarded again, and a key that logs you in nowhere has fewer reasons to be replaced or shared. SSH agents offer every key they hold to servers you connect to; if you don't want this one offered, set `IdentitiesOnly yes` in your SSH configuration.
 
 Klavo finds the key on its own: it looks at `SSH_AUTH_SOCK` and at the usual places 1Password and Bitwarden put their agents. Run `klavo key list` to see what it found.
 

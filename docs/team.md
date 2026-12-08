@@ -33,13 +33,13 @@ ben (ssh-ed25519 SHA256:x4Tq…9fA) gains access
 Re-encrypt 2 files for ben? [y/N]
 ```
 
-**This confirmation is the security review.** Check that the name and fingerprint are the ones Ben gave you (they can run `klavo key show`), and that the files are the ones Ben should read. Only an explicit `y` continues.
+**This confirmation is the security review.** Check that the name and fingerprint are the ones Ben gave you (they can see it with `klavo key list`), and that the files are the ones Ben should read. Only an explicit `y` continues.
 
 Because Ana is on a branch other than the default one, `sync` commits the re-encrypted files on **that** branch and pushes it. The pull request now holds both the membership change and the re-encrypted files.
 
 **3. Merge the pull request.** Ben can fetch the branch and use the secrets as soon as it's pushed, even before the merge.
 
-If the pull request is abandoned after `sync`, treat it like removing Ben (below): Ben's key was able to read those files.
+If the pull request is abandoned after `sync`, remember that the re-encrypted files were pushed: Ben could fetch them and read the values in them at that time. The files on your default branch were never encrypted for Ben, so there's nothing to re-encrypt, but treat those secrets as read by Ben and decide with your team whether to rotate any.
 
 ## Adding someone without their clone: `whoami` and `add`
 
