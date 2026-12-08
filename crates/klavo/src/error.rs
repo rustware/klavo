@@ -96,4 +96,10 @@ pub enum Error {
         b: String,
         file: Option<String>,
     },
+    /// `.sops.yaml` isn't something Klavo can read.
+    #[error(".sops.yaml{}: {reason}", line.map(|l| format!(", line {l}")).unwrap_or_default())]
+    SopsYaml { line: Option<usize>, reason: String },
+    /// A creation rule's `path_regex` doesn't compile.
+    #[error(".sops.yaml: creation rule {} has a path_regex that isn't a valid regex: {reason}", index + 1)]
+    BadRegex { index: usize, reason: String },
 }

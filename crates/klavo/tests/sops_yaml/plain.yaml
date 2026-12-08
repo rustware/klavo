@@ -1,0 +1,11 @@
+creation_rules:
+  - path_regex: \.dev\.yaml$
+    age: >-
+      age1lnn4jyawqaqn6cytq3lqdfymkwut8nyqft9e298p5hwfemyr9elq2gqlnj,
+      age1rm2z6mgea80pcsmw8rxh6yhefltseecr3v39lstv9u8u5vrumvhssw4mgl
+  - path_regex: \.prod\.yaml$
+    encrypted_regex: ^(data|stringData)$
+    mac_only_encrypted: true
+    age:
+      - age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw
+      - age1u69qe8vxc932u2hf2d4uf7z4hxddah2ml93yc3ghya7y0j6zsa9q8r4q0d

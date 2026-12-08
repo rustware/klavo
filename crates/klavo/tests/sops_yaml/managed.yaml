@@ -1,0 +1,41 @@
+# Managed by Klavo (https://klavo.dev). Edit with `klavo`, not by hand.
+klavo:
+  version: 1
+  people:
+    ana:
+      ssh: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE5FILRuF53fJ5yBd4DN7ciXXw4OT2o8RxxfpB9bjOJM
+      age: age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw
+    ben:
+      ssh: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFfThng50bj7TUdF762340BJqiJS2y/AQRoNDxyHieOH
+      age: age1lnn4jyawqaqn6cytq3lqdfymkwut8nyqft9e298p5hwfemyr9elq2gqlnj
+  machines:
+    ci:
+      age: age1rm2z6mgea80pcsmw8rxh6yhefltseecr3v39lstv9u8u5vrumvhssw4mgl
+  groups:
+    staging:
+      paths:
+        - "secrets/staging/**"
+      members:
+        - ana
+        - ci
+    prod:
+      paths:
+        - "secrets/prod/**"
+        - "deploy/prod/*.yaml"
+      members:
+        - ana
+
+creation_rules:
+  - path_regex: '^secrets[/\\]staging[/\\].*$'
+    klavo_group: staging
+    age: >-
+      age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw,
+      age1rm2z6mgea80pcsmw8rxh6yhefltseecr3v39lstv9u8u5vrumvhssw4mgl
+  - path_regex: '^secrets[/\\]prod[/\\].*$'
+    klavo_group: prod
+    age: age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw
+  - path_regex: '^deploy[/\\]prod[/\\][^/\\]*\.yaml$'
+    klavo_group: prod
+    age: age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw
+  # everything else
+  - age: age1u69qe8vxc932u2hf2d4uf7z4hxddah2ml93yc3ghya7y0j6zsa9q8r4q0d
