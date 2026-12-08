@@ -2,7 +2,7 @@
 
 use klavo_sops::agekey::unwrap_data_key;
 use klavo_sops::cipher::decrypt_value;
-use klavo_sops::stores::json;
+use klavo_sops::stores::{dotenv, json};
 use klavo_sops::walk::decrypt_tree;
 use klavo_sops::{Metadata, Node};
 use std::path::PathBuf;
@@ -68,4 +68,36 @@ fn json_decrypts_like_sops() {
         decrypt_and_verify(&name, &mut doc, meta.as_ref().unwrap());
         assert_eq!(json::emit(&doc, None), read("decrypted", &name), "{name}");
     }
+}
+
+#[test]
+fn env_reemits_byte_identical() {
+    for name in corpus(&[".env"]) {
+        let src = read("encrypted", &name);
+        let (doc, meta) = dotenv::parse(&src).unwrap();
+        assert_eq!(dotenv::emit(&doc, meta.as_ref()), src, "{name}");
+    }
+}
+
+#[test]
+fn env_decrypts_like_sops() {
+    for name in corpus(&[".env"]) {
+        let (mut doc, meta) = dotenv::parse(&read("encrypted", &name)).unwrap();
+        decrypt_and_verify(&name, &mut doc, meta.as_ref().unwrap());
+        assert_eq!(dotenv::emit(&doc, None), read("decrypted", &name), "{name}");
+    }
+}
+
+#[test]
+fn env_quotes_are_part_of_value() {
+    let (mut doc, meta) = dotenv::parse(&read("encrypted", "basic.env")).unwrap();
+    decrypt_and_verify("basic.env", &mut doc, meta.as_ref().unwrap());
+    let Node::Map(entries) = &doc else { panic!() };
+    let quoted = entries.iter().find_map(|e| match e {
+        klavo_sops::Entry::Pair(k, Node::Scalar(klavo_sops::Scalar::Str(v))) if k == "QUOTED" => {
+            Some(v.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(quoted.as_deref(), Some("\"has spaces\""));
 }

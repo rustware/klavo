@@ -1,5 +1,6 @@
 //! Reading and writing each file format.
 
+pub mod dotenv;
 pub mod json;
 
 use std::path::Path;
