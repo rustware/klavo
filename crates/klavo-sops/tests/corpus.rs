@@ -1,0 +1,71 @@
+//! Klavo against real sops output (see tests/corpus/README.md).
+
+use klavo_sops::agekey::unwrap_data_key;
+use klavo_sops::cipher::decrypt_value;
+use klavo_sops::stores::json;
+use klavo_sops::walk::decrypt_tree;
+use klavo_sops::{Metadata, Node};
+use std::path::PathBuf;
+use std::str::FromStr;
+
+fn corpus_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
+}
+
+/// Fixture names with an `encrypted/` file, for the given extensions.
+fn corpus(exts: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(corpus_dir().join("encrypted"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| exts.iter().any(|x| n.ends_with(x)))
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no corpus files for {exts:?}");
+    names
+}
+
+fn read(dir: &str, name: &str) -> String {
+    std::fs::read_to_string(corpus_dir().join(dir).join(name)).unwrap()
+}
+
+/// The test-only identity the corpus is encrypted for.
+fn test_identity() -> age::x25519::Identity {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/compat/test-key.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("AGE-SECRET-KEY-"))
+        .unwrap();
+    age::x25519::Identity::from_str(line).unwrap()
+}
+
+/// Decrypts a parsed document in place and checks its MAC.
+fn decrypt_and_verify(name: &str, doc: &mut Node, meta: &Node) {
+    let meta = Metadata::from_node(meta).unwrap();
+    let key = unwrap_data_key(&meta.age, &test_identity()).unwrap();
+    let computed = decrypt_tree(doc, &meta.rules, &key).unwrap();
+    let (stored, _) = decrypt_value(&key, &meta.mac, &meta.lastmodified).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&stored).unwrap(),
+        computed,
+        "{name}: MAC"
+    );
+}
+
+#[test]
+fn json_reemits_byte_identical() {
+    for name in corpus(&[".json"]) {
+        let src = read("encrypted", &name);
+        let (doc, meta) = json::parse(&src).unwrap();
+        assert_eq!(json::emit(&doc, meta.as_ref()), src, "{name}");
+    }
+}
+
+#[test]
+fn json_decrypts_like_sops() {
+    for name in corpus(&[".json"]) {
+        let (mut doc, meta) = json::parse(&read("encrypted", &name)).unwrap();
+        decrypt_and_verify(&name, &mut doc, meta.as_ref().unwrap());
+        assert_eq!(json::emit(&doc, None), read("decrypted", &name), "{name}");
+    }
+}

@@ -6,6 +6,7 @@ pub mod cipher;
 mod error;
 pub mod metadata;
 pub mod rules;
+pub mod stores;
 pub mod tree;
 pub mod walk;
 
