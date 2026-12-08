@@ -1,0 +1,4 @@
+items:
+    - one # first item
+    - two
+after: value

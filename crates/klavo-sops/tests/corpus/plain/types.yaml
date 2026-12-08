@@ -1,0 +1,12 @@
+port: 5432
+negative: -17
+ratio: 0.5
+big: 1e10
+enabled: true
+disabled: false
+nothing: null
+empty: ""
+quoted_number: "42"
+quoted_bool: "true"
+N: plain-n-key
+y: plain-y-key

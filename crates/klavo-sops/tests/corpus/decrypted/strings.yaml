@@ -1,0 +1,13 @@
+double_quoted_hash: 'value # not a comment'
+single_quoted_hash: 'value # not a comment'
+url_fragment: http://example.com/path#frag
+literal_block: |
+    first line
+    # not a comment
+    last line
+folded_block: |
+    folded text continues here
+long_line: Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip.
+padded: '  spaces around  '
+unicode: "žluťoučký kůň úpěl ďábelské ódy \U0001F434"
+colon_value: 'key: value'

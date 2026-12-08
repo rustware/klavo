@@ -1,0 +1,6 @@
+top:
+  inner:
+    leaf: 1
+  # at inner's level
+last: x
+empty_list: [] # note on empty list

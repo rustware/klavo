@@ -1,0 +1,2 @@
+Error unmarshalling file: yaml: unmarshal errors:
+  line 2: mapping key "a" already defined at line 1

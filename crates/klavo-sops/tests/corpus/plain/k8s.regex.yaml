@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Secret
+# Top-level comment stays readable
+metadata:
+    name: app-secrets
+    namespace: default
+type: Opaque
+stringData:
+    # Comment inside stringData
+    DATABASE_URL: postgres://app:secret@db:5432/app
+    N: "42"
+data:
+    TOKEN: c2VjcmV0LXRva2Vu

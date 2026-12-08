@@ -1,0 +1,7 @@
+app:
+    name: example
+    database:
+        host: db.internal.example
+        user: app
+        password: correct-horse-battery-staple
+api_token: tok_0123456789abcdef

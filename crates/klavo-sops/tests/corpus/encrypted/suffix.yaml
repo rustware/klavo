@@ -1,0 +1,20 @@
+user_unencrypted: visible-user
+password: ENC[AES256_GCM,data:pwAc3+eHJv3zFE0bx7FC,iv:H5pLtOI0uOPAQpA2q2hGT0WJoQ5xpelKsG8wXPo9cp8=,tag:mL5adhqjubJM4IKsc1XaMw==,type:str]
+cfg_unencrypted:
+    region: eu-central
+    zone: a
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBkMVhyK21nZ1QwdlA2b0hI
+            QkpHd1ZkaVk3bnp2UDd0R011WXpQWmQ3L3lBCjRQUit2R09vYUw5U3htVHJqa1dE
+            cEEwRzlKZHNMa3dMUktwMXRRblpocHMKLS0tIHIybDdmZVNiMDdiUnRkL21aQncr
+            S3lvUHZTTUJEZXlZbElFY2FJaFVGMEEK8VPNkcslTRdp6gBOYn4jrWhR7ccpaEdX
+            /yj15Jw6hq3Jrm18+oLEQP7r/tVDkkOm1Ef8vdx5OQIcAEbxGBg3ZA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav
+    lastmodified: "2026-12-08T16:12:52Z"
+    mac: ENC[AES256_GCM,data:TYY6aEWxVKq2zsnfGUGk8rVFNFjRa0fHtcshPxE9sz5q3e3FvSnM/TdFokFuNyR36uRNEIzFPHL7fcj1npxSG5nLnEWPDxg0RI54CNHGiZ61qW+KEpiL7SNDJOWYP/IJvrVYYt5/VUGD3YhvVyVpQ6WpJgwyDBebd5zRLCl2rs4=,iv:jVN/ldEbNlSRZupCu4idX1TqY4L22Spp/S5boU7X0fQ=,tag:toidl8mfWcDUI0G0valsIQ==,type:str]
+    unencrypted_suffix: _unencrypted
+    version: 3.13.3

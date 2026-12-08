@@ -1,0 +1,22 @@
+# sops:plain
+public: hello
+secret: ENC[AES256_GCM,data:0irYf+SJ,iv:2Zj1ZiMZ5y33r80rZj4Lvu5gmuIWVmuHOT0PXrp92UI=,tag:JxHaSEXrd/RJz+YX5eQX5g==,type:str]
+group:
+    # sops:plain
+    open: yes-visible
+    closed: ENC[AES256_GCM,data:Ds39tiHIei18jg==,iv:M/7/Nabs0WbzqexmWkb45NmWYOty4K/HDQv6qVbxfdw=,tag:jwijloZh3ntFUnYyr0lV9g==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBEeU13b2h2SzZQK0Y1Q09j
+            Q2M0SFE2WTV0N1ZKbWs2aEd5cnBDdW80M2lJClM2OVZxN1I0ZkRwazdiYVlPRllM
+            TXg2WXB1UThWeFFPNzQ2VmE5RjNON1kKLS0tIGZqaSt4Q0h2UXdzRnkxWTVQUWc1
+            aFR5VHd0QXVpcjIraklUczhCY2F2V28K1Qup3b1VmT7AcRKUAagEHLWT+wDBqEO1
+            0tx8rMT9Bz8r1BI+ZyLCjcW4cf4phoq/laFQIg/WWQmq9HubpQWjrA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav
+    lastmodified: "2026-12-08T17:49:28Z"
+    mac: ENC[AES256_GCM,data:Y6yIYu/5qEk0ct0ybEUTSi60KRb7qfaOzQePR7AkwksWqkUL4cJPHFfNCjj0vcFSZo6EEW/7P0hEoQMpBJyONKjGc0ZJCa5Lmvf6i3YcFuvX9nhB8lo6sDhAUPx7IP+ESUjL2nH6vwiiPUmgiq6KOEsqV4TiVELIgTmzf3paKzM=,iv:jplnVIf4uNPuZIQRaqLSDfX9I79j4JSsAy3RdtYhUGs=,tag:l4rctBnXXdbftcq9bfpzOQ==,type:str]
+    unencrypted_comment_regex: sops:plain
+    version: 3.13.3

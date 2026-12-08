@@ -1,0 +1,3 @@
+# TEST ONLY. This key protects nothing; it exists to test compatibility with sops.
+# public key: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav
+AGE-SECRET-KEY-1N4MUM4ADQC44999AR0MJ3S325UJLF3L7AUJ33JZULFPCGEAX467QNHL9JM

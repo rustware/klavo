@@ -1,0 +1,16 @@
+# Rules for the compatibility corpus. The recipient is the test-only key in
+# tests/compat/test-key.txt.
+creation_rules:
+  - path_regex: \.regex\.yaml$
+    encrypted_regex: ^(data|stringData)$
+    age: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav
+  - path_regex: \.enc-comment\.yaml$
+    encrypted_comment_regex: sops:enc
+    age: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav
+  - path_regex: \.plain-comment\.yaml$
+    unencrypted_comment_regex: sops:plain
+    age: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav
+  - path_regex: \.mac-only\.yaml$
+    mac_only_encrypted: true
+    age: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav
+  - age: age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav

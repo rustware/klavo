@@ -1,0 +1,8 @@
+{
+  "name": "example",
+  "port": 8080,
+  "ratio": 1.25,
+  "enabled": false,
+  "nothing": null,
+  "token": "abc123"
+}

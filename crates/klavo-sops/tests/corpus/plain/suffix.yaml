@@ -1,0 +1,5 @@
+user_unencrypted: visible-user
+password: hidden-password
+cfg_unencrypted:
+    region: eu-central
+    zone: a

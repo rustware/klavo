@@ -1,0 +1,13 @@
+# sops:enc
+password: hunter2
+user: admin
+nested:
+    # sops:enc
+    token: abc
+    plain: visible
+    # sops:enc
+    # a comment after the marker
+    list:
+        - one
+# a plain comment
+last: shown
