@@ -1,0 +1,245 @@
+mod common;
+
+use common::fake_agent::seeded_key;
+use klavo::Error;
+use klavo::agent::AgentKey;
+use klavo::config::{Group, Klavo, Machine, Person};
+
+fn ssh(seed: u8) -> String {
+    let k = seeded_key(seed);
+    AgentKey {
+        blob: k.public_key().to_bytes().unwrap(),
+        comment: String::new(),
+    }
+    .public_line()
+}
+
+fn age_key() -> String {
+    age::x25519::Identity::generate().to_public().to_string()
+}
+
+fn person(name: &str, seed: u8) -> Person {
+    Person {
+        name: name.into(),
+        ssh: ssh(seed),
+        age: age_key(),
+    }
+}
+
+fn group(name: &str, paths: &[&str], members: &[&str]) -> Group {
+    Group {
+        name: name.into(),
+        paths: paths.iter().map(|s| s.to_string()).collect(),
+        members: members.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+/// ana, ben, machine ci; staging = [ana, ci], prod = [ana].
+fn team() -> Klavo {
+    let mut k = Klavo::new();
+    k.add_person(person("ana", 1)).unwrap();
+    k.add_person(person("ben", 2)).unwrap();
+    k.add_machine(Machine {
+        name: "ci".into(),
+        age: age_key(),
+    })
+    .unwrap();
+    k.add_group(group("staging", &["secrets/staging/**"], &["ana", "ci"]))
+        .unwrap();
+    k.add_group(group("prod", &["secrets/prod/**"], &["ana"]))
+        .unwrap();
+    k
+}
+
+#[test]
+fn new_is_valid() {
+    let k = Klavo::new();
+    assert_eq!(k.version, 1);
+    k.validate().unwrap();
+}
+
+#[test]
+fn add_and_grant() {
+    let mut k = team();
+    k.grant("ben", "staging").unwrap();
+    let ana = k.people[0].age.clone();
+    let ben = k.people[1].age.clone();
+    let ci = k.machines[0].age.clone();
+    assert_eq!(k.recipients("staging"), [ana, ci, ben]);
+    assert!(matches!(
+        k.grant("ben", "staging"),
+        Err(Error::AlreadyMember { .. })
+    ));
+}
+
+#[test]
+fn duplicate_name_across_people_and_machines() {
+    let mut k = team();
+    let r = k.add_machine(Machine {
+        name: "ana".into(),
+        age: age_key(),
+    });
+    assert!(matches!(r, Err(Error::DuplicateName { ref name }) if name == "ana"));
+}
+
+#[test]
+fn duplicate_age_key() {
+    let mut k = team();
+    let mut p = person("cara", 3);
+    p.age = k.people[0].age.clone();
+    assert!(matches!(k.add_person(p), Err(Error::DuplicateKey { .. })));
+    let mut p = person("cara", 3);
+    p.ssh = ssh(1);
+    assert!(matches!(k.add_person(p), Err(Error::DuplicateKey { .. })));
+}
+
+#[test]
+fn bad_names() {
+    for name in ["Ana", "-x", "a b", "", &"a".repeat(33)] {
+        let mut k = team();
+        let r = k.add_person(person(name, 3));
+        assert!(matches!(r, Err(Error::BadName { .. })), "{name:?}");
+    }
+    let mut k = team();
+    k.add_person(person(&"a".repeat(32), 3)).unwrap();
+}
+
+#[test]
+fn bad_keys() {
+    let mut k = team();
+    let mut p = person("cara", 3);
+    p.age = "age1nope".into();
+    assert!(matches!(k.add_person(p), Err(Error::BadKey { .. })));
+    let mut p = person("cara", 3);
+    p.ssh = "ssh-rsa AAAAB3NzaC1yc2E".into();
+    assert!(matches!(k.add_person(p), Err(Error::BadKey { .. })));
+}
+
+#[test]
+fn revoke_last_member_refused() {
+    let mut k = team();
+    assert!(matches!(
+        k.revoke("ana", "prod"),
+        Err(Error::LastMember { ref group, .. }) if group == "prod"
+    ));
+    k.revoke("ci", "staging").unwrap();
+    assert!(matches!(
+        k.revoke("ben", "staging"),
+        Err(Error::NotMember { .. })
+    ));
+}
+
+#[test]
+fn remove_member_refused_if_last_in_a_group() {
+    let mut k = team();
+    assert!(matches!(
+        k.remove_member("ana"),
+        Err(Error::LastMember { .. })
+    ));
+}
+
+#[test]
+fn remove_member_lists_groups() {
+    let mut k = team();
+    k.grant("ben", "staging").unwrap();
+    assert_eq!(k.remove_member("ci").unwrap(), ["staging"]);
+    assert!(k.machines.is_empty());
+    assert_eq!(k.groups[0].members, ["ana", "ben"]);
+    assert!(matches!(
+        k.remove_member("zed"),
+        Err(Error::UnknownMember { .. })
+    ));
+}
+
+#[test]
+fn unknown_member_in_group() {
+    let mut k = team();
+    k.groups[0].members.push("zed".into());
+    assert!(matches!(
+        k.validate(),
+        Err(Error::UnknownMember { ref name }) if name == "zed"
+    ));
+}
+
+#[test]
+fn empty_groups_refused() {
+    let mut k = team();
+    assert!(matches!(
+        k.add_group(group("ops", &["ops/**"], &[])),
+        Err(Error::EmptyGroup { .. })
+    ));
+    assert!(matches!(
+        k.add_group(group("ops", &[], &["ana"])),
+        Err(Error::NoPaths { .. })
+    ));
+}
+
+#[test]
+fn overlap_by_sample_path() {
+    let mut k = team();
+    let r = k.add_group(group("all", &["secrets/**"], &["ana"]));
+    assert!(
+        matches!(r, Err(Error::GroupsOverlap { file: None, .. })),
+        "{r:?}"
+    );
+    let r = k.set_group_paths("prod", vec!["secrets/staging/x/**".into()]);
+    assert!(matches!(r, Err(Error::GroupsOverlap { .. })));
+}
+
+#[test]
+fn overlap_by_file() {
+    // Sample paths miss this pair; the file finds it.
+    let mut k = Klavo::new();
+    k.add_person(person("ana", 1)).unwrap();
+    k.add_group(group("a", &["x/*.yaml"], &["ana"])).unwrap();
+    k.add_group(group("b", &["*/a.yaml"], &["ana"])).unwrap();
+    let found = k.overlaps(&["x/a.yaml".into(), "y/a.yaml".into()]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].file.as_deref(), Some("x/a.yaml"));
+    assert_eq!(found[0].groups, ("a".to_string(), "b".to_string()));
+}
+
+#[test]
+fn group_for() {
+    let k = team();
+    assert_eq!(k.group_for("secrets/prod/db.yaml").unwrap().name, "prod");
+    assert!(k.group_for("other.yaml").is_none());
+}
+
+#[test]
+fn failed_mutation_changes_nothing() {
+    let mut k = team();
+    let before = k.clone();
+    assert!(k.grant("zed", "staging").is_err());
+    assert!(
+        k.add_group(group("all", &["secrets/**"], &["ana"]))
+            .is_err()
+    );
+    assert!(k.add_person(person("Bad", 4)).is_err());
+    assert_eq!(k, before);
+}
+
+#[test]
+fn version_2_refused() {
+    let mut k = team();
+    k.version = 2;
+    assert!(matches!(
+        k.validate(),
+        Err(Error::UnsupportedVersion { found: 2 })
+    ));
+}
+
+#[test]
+fn unknown_group() {
+    let mut k = team();
+    assert!(matches!(
+        k.grant("ben", "stagin"),
+        Err(Error::UnknownGroup { ref name }) if name == "stagin"
+    ));
+    assert!(matches!(
+        k.remove_group("x"),
+        Err(Error::UnknownGroup { .. })
+    ));
+    k.remove_group("prod").unwrap();
+    assert_eq!(k.groups.len(), 1);
+}

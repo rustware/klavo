@@ -53,4 +53,47 @@ pub enum Error {
     /// A group path isn't a glob Klavo supports.
     #[error("the path pattern `{glob}` can't be used: {reason}")]
     BadGlob { glob: String, reason: String },
+    /// The `klavo:` section is from a newer Klavo.
+    #[error(
+        "the klavo section of .sops.yaml is version {found}; this Klavo understands version 1, so update Klavo"
+    )]
+    UnsupportedVersion { found: u32 },
+    /// A name with characters Klavo doesn't allow.
+    #[error(
+        "`{name}` can't be used as a name: use lowercase letters, digits, `-` and `_`, starting with a letter or digit, at most 32 characters"
+    )]
+    BadName { name: String },
+    /// The name is taken.
+    #[error("the name `{name}` is already used")]
+    DuplicateName { name: String },
+    /// The key is already listed for someone else.
+    #[error("{name}'s key is already listed for {other}")]
+    DuplicateKey { name: String, other: String },
+    /// A key that isn't valid.
+    #[error("{name}: {reason}")]
+    BadKey { name: String, reason: String },
+    /// No person or machine by that name.
+    #[error("no person or machine named `{name}`")]
+    UnknownMember { name: String },
+    /// No group by that name.
+    #[error("no group named `{name}`")]
+    UnknownGroup { name: String },
+    #[error("{name} is already in {group}")]
+    AlreadyMember { name: String, group: String },
+    #[error("{name} isn't in {group}")]
+    NotMember { name: String, group: String },
+    /// Removing them would leave a group nobody can decrypt.
+    #[error("{name} is the last member of {group}; add someone else to {group} first")]
+    LastMember { name: String, group: String },
+    #[error("the group {group} has no members")]
+    EmptyGroup { group: String },
+    #[error("the group {group} has no paths")]
+    NoPaths { group: String },
+    /// A file would belong to two groups.
+    #[error("the groups {a} and {b} overlap{}", file.as_ref().map(|f| format!(": `{f}` matches both")).unwrap_or_else(|| ": a file could match both".into()))]
+    GroupsOverlap {
+        a: String,
+        b: String,
+        file: Option<String>,
+    },
 }
