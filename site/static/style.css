@@ -37,6 +37,7 @@
   --border: #e7e4df;
   --amber: #f5b544;
   --amber-text: #8a5c0f;
+  --focus: #8a5c0f;
   --ring-bg: #fffaf0;
   --term-bg: #1a1920;
   --term-border: transparent;
@@ -68,6 +69,7 @@
     --decor: #5c5963;
     --border: #2c2b31;
     --amber-text: #f5b544;
+    --focus: #f5b544;
     --ring-bg: #232228;
     --term-border: #2c2b31;
     --shadow-card: none;
@@ -91,7 +93,7 @@ h1, h2, h3, h4, p, pre, figure, ul, ol { margin: 0; }
 img, svg { display: block; }
 a { color: inherit; }
 code, pre, .mono { font-family: var(--mono); }
-:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; border-radius: 4px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 
 .container { max-width: 1120px; margin: 0 auto; padding: 0 48px; }
 .visually-hidden {

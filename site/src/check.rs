@@ -11,6 +11,8 @@ use crate::SiteError;
 struct Tag {
     name: String,
     attrs: Vec<(String, String)>,
+    /// The text inside `<script>` or `<style>`.
+    body: Option<String>,
 }
 
 impl Tag {
@@ -57,13 +59,24 @@ pub fn check_output(out: &Path) -> Vec<SiteError> {
         if let Some(tags) = pages.get(file) {
             for tag in tags {
                 for (url, is_request) in urls(tag) {
-                    check_url(out, file, url, is_request, &ids, &mut report);
+                    check_url(out, file, &url, is_request, &ids, &mut report);
+                }
+                let css = match tag.name.as_str() {
+                    "style" => tag.body.as_deref(),
+                    _ => tag.attr("style"),
+                };
+                if let Some(css) = css {
+                    check_css(out, file, css, &ids, &mut report);
+                }
+                if tag.name == "script" {
+                    check_script(tag.body.as_deref().unwrap_or_default(), &mut report);
                 }
             }
         } else if file.extension().is_some_and(|e| e == "css") {
-            for url in css_urls(&fs::read_to_string(file).unwrap_or_default()) {
-                check_url(out, file, &url, true, &ids, &mut report);
-            }
+            let css = fs::read_to_string(file).unwrap_or_default();
+            check_css(out, file, &css, &ids, &mut report);
+        } else if file.extension().is_some_and(|e| e == "js" || e == "mjs") {
+            check_script(&fs::read_to_string(file).unwrap_or_default(), &mut report);
         }
     }
     errors
@@ -83,30 +96,130 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// The URLs a tag refers to, each flagged with whether the browser fetches it while loading the page.
-fn urls(tag: &Tag) -> Vec<(&str, bool)> {
+/// `rel` values whose `href` the browser doesn't fetch while loading the page.
+const NAVIGATION_RELS: &[&str] = &[
+    "canonical",
+    "alternate",
+    "author",
+    "license",
+    "me",
+    "next",
+    "prev",
+    "help",
+    "search",
+];
+
+/// The URLs a tag refers to, each flagged with whether the browser fetches it while loading
+/// the page. Only links people follow (`<a href>`, `<link rel=canonical>` and the like) may
+/// point to another host; every other URL-bearing attribute counts as a request.
+fn urls(tag: &Tag) -> Vec<(String, bool)> {
     let mut found = Vec::new();
-    if let Some(src) = tag.attr("src") {
-        found.push((src, true));
+    for (name, value) in &tag.attrs {
+        match name.as_str() {
+            "href" => {
+                let navigation = match tag.name.as_str() {
+                    "a" | "area" => true,
+                    "link" => tag.attr("rel").is_some_and(|rel| {
+                        let rels: Vec<String> = rel
+                            .split_whitespace()
+                            .map(str::to_ascii_lowercase)
+                            .collect();
+                        !rels.is_empty()
+                            && rels.iter().all(|r| NAVIGATION_RELS.contains(&r.as_str()))
+                    }),
+                    _ => false,
+                };
+                found.push((value.clone(), !navigation));
+            }
+            "src" | "poster" | "data" | "action" | "formaction" | "background" | "xlink:href" => {
+                found.push((value.clone(), true));
+            }
+            "srcset" | "imagesrcset" => {
+                for candidate in value.split(',') {
+                    if let Some(url) = candidate.split_whitespace().next() {
+                        found.push((url.to_string(), true));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
-    if let Some(href) = tag.attr("href") {
-        let fetched = tag.name == "link"
-            && tag.attr("rel").is_some_and(|rel| {
-                rel.split_whitespace().any(|r| {
-                    matches!(
-                        r,
-                        "stylesheet"
-                            | "icon"
-                            | "preload"
-                            | "modulepreload"
-                            | "manifest"
-                            | "apple-touch-icon"
-                    )
-                })
-            });
-        found.push((href, fetched));
+    let refresh = tag.name == "meta"
+        && tag
+            .attr("http-equiv")
+            .is_some_and(|h| h.eq_ignore_ascii_case("refresh"));
+    if refresh {
+        if let Some(content) = tag.attr("content") {
+            let lower = content.to_ascii_lowercase();
+            if let Some(i) = lower.find("url=") {
+                found.push((
+                    content[i + 4..]
+                        .trim()
+                        .trim_matches(['"', '\''])
+                        .to_string(),
+                    true,
+                ));
+            }
+        }
     }
     found
+}
+
+/// Whether a URL points to another host (by scheme or protocol-relative).
+fn is_foreign(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("//") || lower.starts_with("http:") || lower.starts_with("https:")
+}
+
+/// Stylesheets, `<style>` blocks and `style` attributes: nothing from another host, in any
+/// form (`url()`, `@import`, `image-set()`), and every local `url()` must exist.
+fn check_css(
+    out: &Path,
+    from: &Path,
+    css: &str,
+    ids: &HashMap<PathBuf, HashSet<String>>,
+    report: &mut impl FnMut(String),
+) {
+    let css = strip_css_comments(css);
+    let lower = css.to_ascii_lowercase();
+    for needle in ["http://", "https://", "url(//", "\"//", "'//"] {
+        if let Some(i) = lower.find(needle) {
+            let snippet: String = css[i..].chars().take(60).collect();
+            report(format!("loads {snippet} from another host"));
+        }
+    }
+    for (i, _) in lower.match_indices("url(") {
+        let rest = &css[i + 4..];
+        let Some(end) = rest.find(')') else { continue };
+        let url = rest[..end].trim().trim_matches(['"', '\'']);
+        if !url.starts_with("data:") && !is_foreign(url) {
+            check_url(out, from, url, true, ids, report);
+        }
+    }
+}
+
+fn strip_css_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        rest = rest[start + 2..]
+            .find("*/")
+            .map_or("", |e| &rest[start + 2 + e + 2..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Scripts must not reach other hosts; any absolute web URL in one is refused.
+fn check_script(js: &str, report: &mut impl FnMut(String)) {
+    let lower = js.to_ascii_lowercase();
+    for needle in ["http://", "https://"] {
+        if let Some(i) = lower.find(needle) {
+            let snippet: String = js[i..].chars().take(60).collect();
+            report(format!("script loads {snippet} from another host"));
+        }
+    }
 }
 
 fn check_url(
@@ -117,15 +230,18 @@ fn check_url(
     ids: &HashMap<PathBuf, HashSet<String>>,
     report: &mut impl FnMut(String),
 ) {
-    let is_absolute =
-        url.starts_with("//") || url.split_once(':').is_some_and(|(s, _)| !s.contains('/'));
-    if is_absolute {
-        let foreign =
-            url.starts_with("//") || url.starts_with("http:") || url.starts_with("https:");
-        if is_request && foreign {
+    let url = url.trim();
+    if is_foreign(url) {
+        if is_request {
             report(format!("loads {url} from another host"));
         }
         return;
+    }
+    let has_scheme = url
+        .split_once(':')
+        .is_some_and(|(s, _)| !s.is_empty() && !s.contains(['/', '?', '#']));
+    if has_scheme {
+        return; // mailto:, data:, …
     }
     let (path, anchor) = match url.split_once('#') {
         Some((p, a)) => (p, Some(percent_decode(a))),
@@ -160,17 +276,6 @@ fn resolve(base: &Path) -> Option<PathBuf> {
     }
     let index = base.join("index.html");
     index.is_file().then_some(index)
-}
-
-fn css_urls(css: &str) -> Vec<String> {
-    css.match_indices("url(")
-        .filter_map(|(i, _)| {
-            let rest = &css[i + 4..];
-            let end = rest.find(')')?;
-            Some(rest[..end].trim().trim_matches(['"', '\'']).to_string())
-        })
-        .filter(|u| !u.starts_with("data:"))
-        .collect()
 }
 
 /// A forgiving scanner for start tags; enough for HTML this crate and its templates write.
@@ -238,11 +343,17 @@ fn parse_tags(html: &str) -> Vec<Tag> {
                 attrs.push((attr, value));
             }
         }
+        let mut body = None;
         if name == "script" || name == "style" {
             let close = format!("</{name}");
-            i = html[i..].find(&close).map_or(html.len(), |e| i + e);
+            let end = html[i..]
+                .to_ascii_lowercase()
+                .find(&close)
+                .map_or(html.len(), |e| i + e);
+            body = Some(html[i..end].to_string());
+            i = end;
         }
-        tags.push(Tag { name, attrs });
+        tags.push(Tag { name, attrs, body });
     }
     tags
 }

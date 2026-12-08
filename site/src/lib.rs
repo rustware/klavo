@@ -74,6 +74,7 @@ pub fn build(cfg: &Config) -> Result<Report, Vec<SiteError>> {
     }
     b.copy_static(&cfg.root.join("site/static"), &cfg.out.clone());
     b.sitemap();
+    b.write_marker();
     if b.errors.is_empty() {
         b.errors.extend(check_output(&cfg.out));
     }
@@ -126,28 +127,73 @@ impl Builder<'_> {
         }
     }
 
-    /// Empties the output directory, but only if it is empty or a previous build of ours.
+    /// Clears the output directory, but only of files a previous build listed in its marker.
+    /// Refuses an empty path, the repository itself (or a folder containing it), a git
+    /// checkout, and any directory holding files it didn't write. Never removes a directory tree.
     fn prepare_out(&mut self) -> Result<(), Vec<SiteError>> {
+        let out = self.out;
         let fail = |message: String| {
             Err(vec![SiteError {
-                file: self.out.to_path_buf(),
+                file: out.to_path_buf(),
                 line: None,
                 message,
             }])
         };
-        if self.out.join(MARKER).is_file() {
-            if let Err(e) = fs::remove_dir_all(self.out) {
-                return fail(format!("can't clear previous build: {e}"));
-            }
-        } else if fs::read_dir(self.out).is_ok_and(|mut d| d.next().is_some()) {
-            return fail("output directory is not empty and wasn't written by klavo-site; refusing to replace it".into());
+        if out.as_os_str().is_empty() {
+            return fail("the output path is empty".into());
         }
-        if let Err(e) =
-            fs::create_dir_all(self.out).and_then(|()| fs::write(self.out.join(MARKER), ""))
-        {
+        if out.join(".git").exists() {
+            return fail("holds .git; refusing to build into a git checkout".into());
+        }
+        if let (Ok(out_abs), Ok(root_abs)) = (out.canonicalize(), self.root.canonicalize()) {
+            if root_abs.starts_with(&out_abs) {
+                return fail("is the repository or contains it; pick another --out".into());
+            }
+        }
+        let mut existing = Vec::new();
+        walk_files(out, out, &mut existing);
+        existing.retain(|p| p != Path::new(MARKER));
+        if !existing.is_empty() {
+            let Ok(listed) = fs::read_to_string(out.join(MARKER)) else {
+                return fail(
+                    "is not empty and wasn't written by klavo-site; refusing to replace it".into(),
+                );
+            };
+            let listed: Vec<&str> = listed.lines().collect();
+            if let Some(foreign) = existing
+                .iter()
+                .find(|p| !listed.contains(&slash_path(p).as_str()))
+            {
+                return fail(format!(
+                    "contains {}, which klavo-site didn't write; remove it or pick another --out",
+                    slash_path(foreign)
+                ));
+            }
+            for file in &existing {
+                if let Err(e) = fs::remove_file(out.join(file)) {
+                    return fail(format!("can't remove {}: {e}", slash_path(file)));
+                }
+            }
+            remove_empty_dirs(out);
+        }
+        if let Err(e) = fs::create_dir_all(out).and_then(|()| fs::write(out.join(MARKER), "")) {
             return fail(format!("can't create output directory: {e}"));
         }
         Ok(())
+    }
+
+    /// Lists every file this build wrote, so the next build may remove exactly those.
+    fn write_marker(&mut self) {
+        let mut files = Vec::new();
+        walk_files(self.out, self.out, &mut files);
+        let list: String = files
+            .iter()
+            .filter(|p| *p != Path::new(MARKER))
+            .map(|p| slash_path(p) + "\n")
+            .collect();
+        if let Err(e) = fs::write(self.out.join(MARKER), list) {
+            self.error(self.out.join(MARKER), None, format!("can't write: {e}"));
+        }
     }
 
     fn write_page(&mut self, site_path: &str, html: &str) {
@@ -475,6 +521,44 @@ impl Builder<'_> {
             );
         }
     }
+}
+
+/// Every file under `dir`, as paths relative to `base`.
+fn walk_files(base: &Path, dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            walk_files(base, &path, files);
+        } else if let Ok(rel) = path.strip_prefix(base) {
+            files.push(rel.to_path_buf());
+        }
+    }
+}
+
+/// Removes directories under `dir` that are empty (deepest first); keeps `dir` itself.
+fn remove_empty_dirs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            remove_empty_dirs(&entry.path());
+            let _ = fs::remove_dir(entry.path()); // fails, harmlessly, if not empty
+        }
+    }
+}
+
+fn slash_path(p: &Path) -> String {
+    p.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Splits `<!-- key: value -->` off the start of `src` (after whitespace), if it's there.

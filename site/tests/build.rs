@@ -479,7 +479,7 @@ fn homepage_first_screen() {
         assert!(text.contains(label), "missing {label:?}");
     }
     assert!(
-        text.contains("Nothing else to run: vault server SaaS cloud KMS"),
+        text.contains("Nothing else to run: no vault server no SaaS no cloud KMS"),
         "{text}"
     );
     assert_eq!(home.matches("<s>").count(), 3);
@@ -545,6 +545,10 @@ fn homepage_accessibility_basics() {
         pres_in_figures,
         "every terminal <pre> sits in a captioned figure"
     );
+    // Scrolling <pre>s are keyboard-focusable; inside aria-hidden that's a silent tab stop.
+    for pre in opening_tags(&home, "pre") {
+        assert!(pre.contains(r#"tabindex="-1""#), "{pre}");
+    }
     for button in home.split("<button").skip(1) {
         let inner = &button[button.find('>').unwrap() + 1..button.find("</button>").unwrap()];
         assert!(!inner.trim().is_empty(), "button has text");
@@ -641,6 +645,157 @@ fn docs_and_pages_hold_nothing_personal() {
             found.is_empty(),
             "{} contains an email address: {found:?}",
             file.display()
+        );
+    }
+}
+
+#[test]
+fn rejects_an_empty_output_path() {
+    let f = Fixture::new(&[("README.md", README), ("a.md", "# A\n"), ("run.md", RUN)]);
+    let errors = errors_text(
+        &build(&Config {
+            root: f.root.path().to_path_buf(),
+            out: PathBuf::new(),
+        })
+        .unwrap_err(),
+    );
+    assert!(errors.iter().any(|e| e.contains("empty")), "{errors:?}");
+}
+
+#[test]
+fn never_builds_into_the_repository_or_a_git_checkout() {
+    let f = Fixture::new(&[("README.md", README), ("a.md", "# A\n"), ("run.md", RUN)]);
+    // Even with a marker planted, the repo root and anything holding .git are refused.
+    write(f.root.path(), ".klavo-site", "index.html\n");
+    let errors = errors_text(
+        &build(&Config {
+            root: f.root.path().to_path_buf(),
+            out: f.root.path().join("."),
+        })
+        .unwrap_err(),
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("repository")),
+        "{errors:?}"
+    );
+    assert!(f.root.path().join("docs/README.md").exists());
+
+    let checkout = TempDir::new().unwrap();
+    write(checkout.path(), ".git/HEAD", "ref: refs/heads/main\n");
+    write(checkout.path(), ".klavo-site", "");
+    write(checkout.path(), "notes.txt", "keep me");
+    let errors = errors_text(
+        &build(&Config {
+            root: f.root.path().to_path_buf(),
+            out: checkout.path().to_path_buf(),
+        })
+        .unwrap_err(),
+    );
+    assert!(errors.iter().any(|e| e.contains(".git")), "{errors:?}");
+    assert!(checkout.path().join("notes.txt").exists());
+}
+
+#[test]
+fn rebuild_refuses_files_it_did_not_write() {
+    let f = Fixture::new(&[("README.md", README), ("a.md", "# A\n"), ("run.md", RUN)]);
+    f.build().map_err(|e| errors_text(&e)).unwrap();
+    write(f.out.path(), "site/notes.txt", "keep me");
+    let errors = errors_text(&f.build().unwrap_err());
+    assert!(errors.iter().any(|e| e.contains("notes.txt")), "{errors:?}");
+    assert!(f.out.path().join("site/notes.txt").exists());
+    assert!(
+        f.out.path().join("site/index.html").exists(),
+        "nothing deleted when refusing"
+    );
+}
+
+#[test]
+fn third_party_requests_in_every_form_are_caught() {
+    let cases = [
+        r#"<img src="HTTPS://cdn.example/x.png" alt="">"#,
+        r#"<img src=" https://cdn.example/x.png" alt="">"#,
+        r#"<img srcset="/a.png 1x, https://cdn.example/b.png 2x" src="/a.png" alt="">"#,
+        r#"<video poster="https://cdn.example/p.jpg"></video>"#,
+        r#"<object data="https://cdn.example/x.swf"></object>"#,
+        r#"<svg><image href="https://cdn.example/x.png"/></svg>"#,
+        r#"<div style="background: URL(https://cdn.example/x.png)"></div>"#,
+        r#"<style>@import url(https://fonts.example/css);</style>"#,
+        r#"<link rel="preconnect" href="https://fonts.example">"#,
+        r#"<link rel="dns-prefetch" href="//fonts.example">"#,
+        r#"<meta http-equiv="refresh" content="0; url=https://elsewhere.example/">"#,
+        r#"<script>import("https://cdn.example/m.js")</script>"#,
+    ];
+    for html in cases {
+        let mut files = vec![("index.html", html)];
+        if html.contains("/a.png") {
+            files.push(("a.png", ""));
+        }
+        let errors = check_html(&files);
+        assert!(
+            errors.iter().any(|e| e.contains("another host")),
+            "{html}: {errors:?}"
+        );
+    }
+    for css in [
+        r#"@import "https://fonts.example/css";"#,
+        "a { background: image-set(\"https://cdn.example/x.png\" 1x) }",
+        "a { background: URL(//cdn.example/x.png) }",
+    ] {
+        let errors = check_html(&[("style.css", css)]);
+        assert!(
+            errors.iter().any(|e| e.contains("another host")),
+            "{css}: {errors:?}"
+        );
+    }
+    let js = check_html(&[("site.js", r#"fetch("https://api.example/track")"#)]);
+    assert!(js.iter().any(|e| e.contains("another host")), "{js:?}");
+}
+
+fn contrast(a: &str, b: &str) -> f64 {
+    fn lum(hex: &str) -> f64 {
+        let hex = hex.trim_start_matches('#');
+        let c = |i: usize| {
+            let v = f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * c(0) + 0.7152 * c(2) + 0.0722 * c(4)
+    }
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// The values a custom property is given in style.css, in order (light first, then dark).
+fn token_values(css: &str, name: &str) -> Vec<String> {
+    css.match_indices(&format!("{name}:"))
+        .map(|(i, _)| {
+            css[i + name.len() + 1..]
+                .split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn focus_ring_is_visible_in_both_schemes() {
+    let css = fs::read_to_string(repo_root().join("site/static/style.css")).unwrap();
+    assert!(
+        css.contains(":focus-visible { outline: 2px solid var(--focus)"),
+        "focus ring uses --focus"
+    );
+    let (focus, bg) = (token_values(&css, "--focus"), token_values(&css, "--bg"));
+    assert_eq!((focus.len(), bg.len()), (2, 2), "{focus:?} {bg:?}");
+    for (f, b) in focus.iter().zip(&bg) {
+        let ratio = contrast(f, b);
+        assert!(
+            ratio >= 3.0,
+            "focus ring {f} on {b} is {ratio:.2}:1; WCAG 1.4.11 needs 3:1"
         );
     }
 }
