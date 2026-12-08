@@ -1,4 +1,7 @@
-# Security model
+---
+title: Security model
+description: What Klavo protects, what it relies on, and how to report a problem.
+---
 
 This page explains what Klavo protects, what it relies on, and the rules it follows that you can't turn off.
 

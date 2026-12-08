@@ -1,4 +1,7 @@
-# Machines and CI
+---
+title: Machines and CI
+description: Plain age keys for CI runners and clusters, and a sync check for pull requests.
+---
 
 People unlock secrets with their password manager. Machines, such as CI runners and clusters, can't approve a signature, so they get a plain age key instead, stored wherever that machine keeps its secrets.
 

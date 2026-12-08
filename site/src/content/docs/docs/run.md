@@ -1,4 +1,7 @@
-# Running your app
+---
+title: Running your app
+description: How klavo run turns secrets into environment variables without writing them to disk.
+---
 
 `klavo run` starts a command with your secrets as environment variables. The values exist only in that process's environment: nothing is written to disk, and the command never sees your key.
 

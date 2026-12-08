@@ -1,4 +1,7 @@
-# Recovery
+---
+title: Recovery
+description: New laptops, lost keys, and leaked machine keys.
+---
 
 Your age key is calculated from your SSH key every time you need it, so recovering access is mostly about your SSH key.
 

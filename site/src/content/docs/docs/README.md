@@ -1,4 +1,8 @@
-# Klavo documentation
+---
+title: Klavo documentation
+description: How to set up Klavo, work with it as a team, and keep your secrets safe.
+slug: docs
+---
 
 Klavo keeps your team's secrets encrypted in your git repository with SOPS and age. Each person's key comes from their password manager, which asks for Touch ID or Windows Hello every time it's used. These pages explain how to set it up, how to work with it as a team, and what it does to keep your secrets safe.
 

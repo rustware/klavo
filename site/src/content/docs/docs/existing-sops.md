@@ -1,4 +1,7 @@
-# Adopting an existing `.sops.yaml`
+---
+title: Adopting an existing .sops.yaml
+description: Start using Klavo in a repository that already uses SOPS, without migrating anything.
+---
 
 If your team already uses SOPS, you can start using Klavo without migrating anything. Your existing files and rules keep working as they are.
 

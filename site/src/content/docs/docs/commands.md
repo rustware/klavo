@@ -1,4 +1,7 @@
-# Command reference
+---
+title: Command reference
+description: Every Klavo command and flag.
+---
 
 Running `klavo` with no arguments opens a full-screen terminal view of people, groups and files. Every action there is also a command, listed below. Commands never prompt when they aren't run in a terminal: pass the flags they need instead.
 

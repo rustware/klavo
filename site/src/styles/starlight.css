@@ -1,0 +1,77 @@
+/* klavo.dev docs: Starlight themed with the Klavo tokens from tokens.css.
+   The tokens switch with prefers-color-scheme, and Starlight follows the
+   system scheme too, so one mapping covers light and dark. */
+:root,
+:root[data-theme='light'] {
+  --sl-font: var(--sans);
+  --sl-font-mono: var(--mono);
+
+  --sl-color-bg: var(--bg);
+  --sl-color-bg-nav: var(--bg);
+  --sl-color-bg-sidebar: var(--bg);
+  --sl-color-bg-inline-code: var(--surface-2);
+  --sl-color-black: var(--bg);
+  --sl-color-white: var(--ink);
+  --sl-color-text: var(--ink-2);
+  --sl-color-gray-1: var(--ink);
+  --sl-color-gray-2: var(--ink-2);
+  --sl-color-gray-3: var(--muted);
+  --sl-color-gray-4: var(--decor);
+  --sl-color-gray-5: var(--border);
+  --sl-color-gray-6: var(--surface-2);
+  --sl-color-gray-7: var(--surface);
+  --sl-color-hairline: var(--border);
+  --sl-color-hairline-light: var(--border);
+  --sl-color-hairline-shade: var(--border);
+
+  --sl-color-accent-low: var(--ring-bg);
+  --sl-color-accent: var(--amber);
+  --sl-color-accent-high: var(--amber-text);
+  --sl-color-text-accent: var(--amber-text);
+  --sl-color-text-invert: #17161a;
+}
+
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Header logo, same as the homepage. */
+.logo {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-weight: 600; font-size: 16px; letter-spacing: -0.02em; line-height: 1;
+  color: var(--ink); text-decoration: none;
+}
+.logo svg { display: block; }
+
+/* Links in the docs body. */
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--ink);
+  text-decoration-color: var(--amber);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover { color: var(--amber-text); }
+
+/* GitHub-style alerts (> [!NOTE]), rendered by rehype-github-alerts. */
+.markdown-alert {
+  border-left: 3px solid var(--amber);
+  padding: 12px 16px;
+  border-radius: 0 8px 8px 0;
+}
+.markdown-alert-warning,
+.markdown-alert-caution { background: var(--surface-2); }
+.markdown-alert > * + * { margin-top: .6em; }
+.markdown-alert-title {
+  display: flex; align-items: center; gap: 6px;
+  color: var(--ink); font-size: 13px; font-weight: 600;
+  letter-spacing: .06em; text-transform: uppercase;
+}
+.markdown-alert-title svg { fill: currentColor; }
+
+/* Current page in the sidebar, as on the old docs: a quiet surface with an amber edge. */
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  color: var(--ink);
+  background-color: var(--surface-2);
+  font-weight: 500;
+  box-shadow: inset 2px 0 0 var(--amber);
+}

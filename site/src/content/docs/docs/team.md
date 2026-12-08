@@ -1,4 +1,7 @@
-# Working as a team
+---
+title: Working as a team
+description: Onboarding by pull request, groups, and removing people.
+---
 
 Everything that changes who can read a secret goes through a pull request, so it's reviewed like code. This page shows the common cases.
 

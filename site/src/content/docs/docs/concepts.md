@@ -1,4 +1,7 @@
-# How Klavo works
+---
+title: How Klavo works
+description: Keys, people, machines, groups, and what lands in your repo.
+---
 
 Klavo manages who can decrypt which files in your repository, and makes everyday work with those files easy. This page explains the moving parts.
 

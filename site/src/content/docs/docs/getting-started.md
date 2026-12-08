@@ -1,4 +1,7 @@
-# Getting started
+---
+title: Getting started
+description: Install Klavo, set up a key, and encrypt your first secret in about five minutes.
+---
 
 This page takes you from nothing to an encrypted secret your app can use. It takes about five minutes.
 
