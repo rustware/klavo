@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
-import { page, source, textOf, contrast, tokenValues } from './helpers.mjs';
-import { DOC_PAGES } from '../src/site.config.mjs';
+import { page, source, contrast, tokenValues } from './helpers.mjs';
+import { DOC_PAGES, LAUNCHED } from '../src/site.config.mjs';
 
 const DOCS_DIR = 'src/content/docs/docs';
 const docFiles = () => readdirSync(new URL(`../${DOCS_DIR}/`, import.meta.url)).filter((f) => f.endsWith('.md'));
@@ -61,9 +61,8 @@ test('doc sources link only to sibling .md files that exist', () => {
 });
 
 test('alerts render as callouts', () => {
-  const html = page('/docs/');
-  assert.ok(html.includes('markdown-alert-note'));
-  assert.ok(textOf(html).includes("isn't released yet") || textOf(html).includes('isn’t released yet'));
+  // security.md's warning stays after launch, unlike the index's "not released yet" note.
+  assert.ok(page('/docs/security/').includes('markdown-alert-warning'));
   assert.ok(source('src/styles/starlight.css').includes('.markdown-alert'));
 });
 
@@ -81,8 +80,8 @@ test('docs header uses the Klavo logo', () => {
   assert.ok(html.includes('<a class="logo" href="/"'), 'logo links home');
 });
 
-test('doc pages carry noindex before launch', () => {
-  for (const p of docPaths()) assert.match(page(p), NOINDEX, p);
+test('doc pages follow the LAUNCHED switch', () => {
+  for (const p of docPaths()) assert.equal(NOINDEX.test(page(p)), !LAUNCHED, p);
 });
 
 test('starlight theme maps the focus token in both schemes', () => {
@@ -92,4 +91,10 @@ test('starlight theme maps the focus token in both schemes', () => {
   const tokens = source('src/styles/tokens.css');
   const [focus, bg] = [tokenValues(tokens, '--focus'), tokenValues(tokens, '--bg')];
   focus.forEach((f, i) => assert.ok(contrast(f, bg[i]) >= 3, `${f} on ${bg[i]}`));
+});
+
+test('every doc file is in the sidebar', () => {
+  // A page missing from DOC_PAGES would be published but unreachable from the sidebar.
+  const pages = docFiles().filter((f) => f !== 'README.md').map((f) => f.replace(/\.md$/, '')).sort();
+  assert.deepEqual(pages, [...DOC_PAGES].sort());
 });

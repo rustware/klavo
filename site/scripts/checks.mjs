@@ -18,6 +18,9 @@ export const JS_URL_ALLOWLIST = [
   // Pagefind: a dummy base for parsing result URLs (`new URL(`https://example.com${…}`)`).
   'https://example.com${normalized}',
   'https://example.com${anchored_url}',
+  // …and the regex literals that strip that base again (/^https:\/\/example\.com/), as the JS check tokenizes them.
+  'https:\\/\\/example.com/,',
+  'https:\\/\\/example',
   // Pagefind UI: translator credits (`thanks_to` strings), shown as text, never fetched.
   'https://github.com/pvillaverde',
   'https://github.com/dallyh',
@@ -88,6 +91,8 @@ function tagUrls(tag) {
       found.push({ url: value, request: !navigation });
     } else if (REQUEST_ATTRS.includes(name)) {
       found.push({ url: value, request: true });
+    } else if (name === 'ping') {
+      for (const url of value.split(/\s+/).filter(Boolean)) found.push({ url, request: true });
     } else if (name === 'srcset' || name === 'imagesrcset') {
       for (const candidate of value.split(',')) {
         const url = candidate.trim().split(/\s+/)[0];
@@ -115,9 +120,16 @@ export function thirdPartyInCss(css) {
 }
 
 export function thirdPartyInJs(js, allow = JS_URL_ALLOWLIST) {
+  const patterns = [
+    /(?:https?|wss?):\/\/[^\s"'`)<>\\]*/gi, // https://host/…, wss://host/…
+    /(?:https?|wss?):\\\/\\\/(?:[^\s"'`)<>\\]|\\\/)*/gi, // JSON-escaped https:\/\/host\/…
+    /(?<=["'`])\/\/[a-z0-9-]+\.[a-z][^\s"'`)<>\\]*/gi, // protocol-relative "//host/…" in a string
+  ];
   const problems = [];
-  for (const m of js.matchAll(/https?:\/\/[^\s"'`)<>\\]*/gi)) {
-    if (!allow.includes(m[0])) problems.push(`script has ${m[0]}, which may load from another host`);
+  for (const re of patterns) {
+    for (const m of js.matchAll(re)) {
+      if (!allow.includes(m[0])) problems.push(`script has ${m[0]}, which may load from another host`);
+    }
   }
   return problems;
 }
@@ -131,6 +143,9 @@ export function thirdPartyInHtml(html, allow = JS_URL_ALLOWLIST) {
     }
     const style = tag.attrs.get('style');
     if (style) problems.push(...thirdPartyInCss(style));
+    for (const [name, value] of tag.attrs) {
+      if (name.startsWith('on')) problems.push(...thirdPartyInJs(value, allow));
+    }
   }
   for (const css of styles) problems.push(...thirdPartyInCss(css));
   for (const js of scripts) problems.push(...thirdPartyInJs(js, allow));

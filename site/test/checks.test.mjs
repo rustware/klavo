@@ -94,3 +94,21 @@ test('inline data: images in CSS are not requests', () => {
   assert.deepEqual(thirdPartyInCss("a{mask:url('data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>')}"), []);
   assert.equal(thirdPartyInCss('a{background:url("data:x") , url(https://x.test/a.png)}').length, 1);
 });
+
+test('more request forms in scripts are caught', () => {
+  for (const js of [
+    's.src="//cdn.test/a.js"',
+    "new WebSocket('wss://live.test/socket')",
+    "new WebSocket('ws://live.test/socket')",
+    '{"u":"https:\\/\\/cdn.test\\/a.js"}',
+  ]) {
+    assert.equal(thirdPartyInJs(js, JS_URL_ALLOWLIST).length, 1, js);
+  }
+  // Comments and regex-free code that merely contain `//` aren't URLs.
+  assert.deepEqual(thirdPartyInJs('a = b // comment\nc = "a//b"', JS_URL_ALLOWLIST), []);
+});
+
+test('event handlers and pings in HTML are checked', () => {
+  assert.equal(thirdPartyInHtml('<img src="/a.png" alt="" onerror="fetch(\'https://x.test/\')">').length, 1);
+  assert.equal(thirdPartyInHtml('<a href="/" ping="https://x.test/track">x</a>').length, 1);
+});

@@ -80,12 +80,11 @@ test('robots follow the LAUNCHED switch', () => {
   assert.match(robotsTxt(true), /Sitemap: https:\/\/klavo\.dev\/sitemap-index\.xml/);
 });
 
-test('pages carry noindex before launch', () => {
-  assert.equal(LAUNCHED, false);
+test('pages follow the LAUNCHED switch', () => {
   for (const p of ['/', '/404.html']) {
-    assert.ok(page(p).includes('<meta name="robots" content="noindex">'), p);
+    assert.equal(/<meta name="robots" content="noindex"\s*\/?>/.test(page(p)), !LAUNCHED, p);
   }
-  assert.match(readFileSync(new URL('robots.txt', dist), 'utf8'), /Disallow: \//);
+  assert.equal(readFileSync(new URL('robots.txt', dist), 'utf8'), robotsTxt(LAUNCHED));
 });
 
 test('wrangler config serves the 404 page', () => {
