@@ -1,5 +1,7 @@
 //! A client for SSH agents (OpenSSH, 1Password, Bitwarden, Windows OpenSSH).
 
+pub mod discover;
+pub mod stream;
 pub mod wire;
 
 use crate::Error;
