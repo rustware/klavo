@@ -183,3 +183,74 @@ fn sops_edits_klavo_file() {
         }
     }
 }
+
+/// Non-default rules, as Klavo's rules and as a `.sops.yaml` creation rule.
+fn rule_sets() -> Vec<(Rules, &'static str)> {
+    vec![
+        (
+            Rules {
+                mac_only_encrypted: true,
+                ..Rules::sops_default()
+            },
+            "mac_only_encrypted: true",
+        ),
+        (
+            Rules {
+                encrypted_comment_regex: Some("note [0-4]".into()),
+                ..Rules::default()
+            },
+            "encrypted_comment_regex: note [0-4]",
+        ),
+        (
+            Rules {
+                unencrypted_comment_regex: Some("note [0-4]".into()),
+                ..Rules::default()
+            },
+            "unencrypted_comment_regex: note [0-4]",
+        ),
+    ]
+}
+
+#[test]
+fn rules_both_ways() {
+    if !live() {
+        return;
+    }
+    for (r, (rules, rule)) in rule_sets().into_iter().enumerate() {
+        let dir = workdir(&format!("rules-{r}"));
+        let config = format!(
+            "creation_rules:\n  - age: {}\n    {rule}\n",
+            test_recipient()
+        );
+        std::fs::write(dir.join(".sops.yaml"), config).unwrap();
+        for (format, ext) in [(Format::Yaml, "yaml"), (Format::Dotenv, "env")] {
+            for (i, doc) in docs(format).take(60) {
+                // Klavo encrypts, sops decrypts.
+                let now = time::OffsetDateTime::now_utc();
+                let file = SopsFile::encrypt(&doc, &rules, &[test_recipient()], now).unwrap();
+                let path = dir.join(format!("klavo{i}.{ext}"));
+                std::fs::write(&path, file.to_string()).unwrap();
+                let from_sops = sops(&["decrypt", "--output-type", "json"], &path);
+                let mine = file.decrypt(&test_identity()).unwrap();
+                assert_eq!(
+                    from_sops,
+                    json::emit(&mine.tree, None),
+                    "{}",
+                    path.display()
+                );
+                // sops encrypts, Klavo decrypts.
+                let path = dir.join(format!("sops{i}.{ext}"));
+                std::fs::write(&path, doc.to_string()).unwrap();
+                let encrypted = sops(&["encrypt"], &path);
+                let kept = dir.join(format!("sops{i}.encrypted.{ext}"));
+                std::fs::write(&kept, &encrypted).unwrap();
+                let file = SopsFile::parse(format, &encrypted).unwrap();
+                assert_eq!(file.metadata.rules, rules, "{}", kept.display());
+                let mine = file
+                    .decrypt(&test_identity())
+                    .unwrap_or_else(|e| panic!("{}: {e}", kept.display()));
+                assert_eq!(values(&mine.tree), values(&doc.tree), "{}", path.display());
+            }
+        }
+    }
+}

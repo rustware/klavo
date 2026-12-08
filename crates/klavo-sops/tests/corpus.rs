@@ -176,18 +176,12 @@ fn layout(src: &str) -> String {
 
 #[test]
 fn yaml_encrypt_layout_like_sops() {
-    use klavo_sops::{Format, PlainDoc, Rules, SopsFile};
+    use klavo_sops::{Format, PlainDoc, SopsFile};
     let recipients = [common::test_recipient()];
     let now = time::OffsetDateTime::now_utc();
     for name in corpus(&[".yaml"]) {
-        let rules = if name.ends_with(".regex.yaml") {
-            Rules {
-                encrypted_regex: Some("^(data|stringData)$".into()),
-                ..Rules::default()
-            }
-        } else {
-            Rules::sops_default()
-        };
+        let encrypted = SopsFile::parse(Format::Yaml, &read("encrypted", &name)).unwrap();
+        let rules = encrypted.metadata.rules.clone();
         let doc = PlainDoc::parse(Format::Yaml, &read("plain", &name)).unwrap();
         let file = SopsFile::encrypt(&doc, &rules, &recipients, now).unwrap();
         assert_eq!(
@@ -196,4 +190,28 @@ fn yaml_encrypt_layout_like_sops() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn refuses_what_sops_refuses() {
+    let dir = common::corpus_dir().join("encrypted");
+    let mut refused = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        let Some(name) = file.strip_suffix(".error") else {
+            continue;
+        };
+        refused += 1;
+        let format = klavo_sops::Format::from_path(std::path::Path::new(name)).unwrap();
+        let result = klavo_sops::PlainDoc::parse(format, &read("plain", name)).and_then(|doc| {
+            klavo_sops::SopsFile::encrypt(
+                &doc,
+                &klavo_sops::Rules::sops_default(),
+                &[common::test_recipient()],
+                time::OffsetDateTime::now_utc(),
+            )
+        });
+        assert!(result.is_err(), "{name}: sops refuses it, Klavo didn't");
+    }
+    assert!(refused > 0);
 }

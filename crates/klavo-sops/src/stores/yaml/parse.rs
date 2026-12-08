@@ -1,11 +1,17 @@
 //! Building the tree from YAML events, with comments put where sops puts them.
 
 use super::comments::{self, Found};
+use super::resolve::Plain;
 use crate::Error;
 use crate::cipher::is_enc;
 use crate::tree::{Comment, Entry, Node, Scalar};
 use saphyr_parser::{Event, Parser, ScalarStyle, Span, SpannedEventReceiver};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// How many values YAML aliases may expand to in one file. go-yaml refuses
+/// "excessive aliasing" too: a few nested aliases can otherwise expand to
+/// billions of values.
+const MAX_ALIAS_EXPANSION: usize = 100_000;
 
 /// Parses a YAML document; returns it without its `sops` key, and that key's value.
 pub fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
@@ -16,17 +22,28 @@ pub fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
             line: e.marker().line(),
             message: e.info().to_string(),
         })?;
+    let chars: Vec<char> = src.chars().collect();
     let masked: Vec<(usize, usize)> = collector
         .events
         .iter()
-        .filter(|(ev, _)| matches!(ev, Ev::Scalar { .. } | Ev::Alias(_)))
-        .map(|(_, span)| (span.start.index(), span.end.index()))
+        .filter_map(|(ev, span)| {
+            let (start, end) = (span.start.index(), span.end.index());
+            match ev {
+                Ev::Scalar {
+                    style: ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted,
+                    ..
+                } => Some((start, quoted_end(&chars, start).unwrap_or(end))),
+                Ev::Scalar { .. } | Ev::Alias(_) => Some((start, end)),
+                _ => None,
+            }
+        })
         .collect();
     let mut builder = Builder {
         events: collector.events,
         pos: 0,
         comments: comments::find(src, &masked).into(),
         anchors: HashMap::new(),
+        expanded: 0,
     };
     let mut root = builder.document()?;
     let Node::Map(entries) = &mut root else {
@@ -99,6 +116,8 @@ struct Builder {
     pos: usize,
     comments: VecDeque<Found>,
     anchors: HashMap<usize, Node>,
+    /// Values copied so far by aliases.
+    expanded: usize,
 }
 
 impl Builder {
@@ -123,7 +142,7 @@ impl Builder {
                             "files with several YAML documents".into(),
                         ));
                     }
-                    root = Some(self.node(ev, span)?);
+                    root = Some(self.node(ev, span, 0)?);
                 }
                 _ => {}
             }
@@ -134,23 +153,33 @@ impl Builder {
         })
     }
 
-    fn node(&mut self, ev: Ev, span: Span) -> Result<Node, Error> {
+    fn node(&mut self, ev: Ev, span: Span, depth: usize) -> Result<Node, Error> {
+        let line = span.start.line();
         let (node, anchor) = match ev {
             Ev::Scalar {
                 value,
                 style,
                 anchor,
                 tag,
-            } => (Node::Scalar(resolve(&value, style, tag.as_deref())), anchor),
+            } => (
+                Node::Scalar(resolve(&value, style, tag.as_deref(), line)?),
+                anchor,
+            ),
             Ev::Alias(id) => {
-                let n = self.anchors.get(&id).cloned().ok_or_else(|| Error::Parse {
-                    line: span.start.line(),
+                let n = self.anchors.get(&id).ok_or_else(|| Error::Parse {
+                    line,
                     message: "alias to an unknown anchor".into(),
                 })?;
-                (n, 0)
+                self.expanded += size(n);
+                if self.expanded > MAX_ALIAS_EXPANSION {
+                    return Err(Error::Unsupported(format!(
+                        "line {line}: YAML aliases that expand to more than {MAX_ALIAS_EXPANSION} values"
+                    )));
+                }
+                (n.clone(), 0)
             }
-            Ev::MapStart { anchor } => (self.container(true)?, anchor),
-            Ev::SeqStart { anchor } => (self.container(false)?, anchor),
+            Ev::MapStart { anchor } => (self.container(true, depth)?, anchor),
+            Ev::SeqStart { anchor } => (self.container(false, depth)?, anchor),
             _ => {
                 return Err(Error::Parse {
                     line: span.start.line(),
@@ -164,9 +193,10 @@ impl Builder {
         Ok(node)
     }
 
-    fn container(&mut self, is_map: bool) -> Result<Node, Error> {
+    fn container(&mut self, is_map: bool, depth: usize) -> Result<Node, Error> {
         let start_col = self.events[self.pos - 1].1.start.col();
         let mut entries = Vec::new();
+        let mut keys = HashSet::new();
         let mut entry_col: Option<usize> = None;
         loop {
             let Some((ev, span)) = self.next() else {
@@ -180,7 +210,17 @@ impl Builder {
                 while let Some(c) = self.comments.front() {
                     if c.index < span.start.index() && !c.inline && c.col >= col {
                         let c = self.comments.pop_front().unwrap();
-                        entries.push(comment(c));
+                        // Like go-yaml and sops: a comment after a nested
+                        // map's last key, at that key's column, belongs at
+                        // the end of that key's value (outside the root).
+                        match entries.last_mut() {
+                            Some(Entry::Pair(_, Node::Map(child) | Node::List(child)))
+                                if depth > 0 && is_map && !child.is_empty() =>
+                            {
+                                child.push(comment(c))
+                            }
+                            _ => entries.push(comment(c)),
+                        }
                     } else {
                         break;
                     }
@@ -208,10 +248,16 @@ impl Builder {
                     line: start.line(),
                     message: "a key without a value".into(),
                 })?;
-                let value = self.node(vev, vspan)?;
+                if !keys.insert(key.clone()) {
+                    return Err(Error::Parse {
+                        line: start.line(),
+                        message: format!("the key `{key}` appears twice in the same map"),
+                    });
+                }
+                let value = self.node(vev, vspan, depth + 1)?;
                 entries.push(Entry::Pair(key, value));
             } else {
-                match self.node(ev, span)? {
+                match self.node(ev, span, depth + 1)? {
                     Node::Scalar(Scalar::Str(s)) if is_enc(&s) && s.ends_with(",type:comment]") => {
                         entries.push(Entry::Comment(Comment {
                             text: s,
@@ -224,10 +270,16 @@ impl Builder {
             if let Some(c) = self.comments.front() {
                 if c.inline && c.line == start.line() && c.index > start.index() {
                     let c = self.comments.pop_front().unwrap();
-                    entries.push(Entry::Comment(Comment {
-                        text: c.text,
-                        inline: true,
-                    }));
+                    match entries.last_mut() {
+                        // sops keeps `key: [] # note` as a comment inside the list.
+                        Some(Entry::Pair(_, Node::List(items))) if items.is_empty() => {
+                            items.push(comment(c))
+                        }
+                        _ => entries.push(Entry::Comment(Comment {
+                            text: c.text,
+                            inline: true,
+                        })),
+                    }
                 }
             }
         }
@@ -248,81 +300,60 @@ fn comment(c: Found) -> Entry {
 }
 
 /// Resolves a scalar the way go-yaml v3 does for sops.
-fn resolve(value: &str, style: ScalarStyle, tag: Option<&str>) -> Scalar {
+fn resolve(
+    value: &str,
+    style: ScalarStyle,
+    tag: Option<&str>,
+    line: usize,
+) -> Result<Scalar, Error> {
     if style != ScalarStyle::Plain || tag == Some("str") {
-        return Scalar::Str(value.to_string());
+        return Ok(Scalar::Str(value.to_string()));
     }
-    match value {
-        "" | "~" | "null" | "Null" | "NULL" => return Scalar::Null,
-        "true" | "True" | "TRUE" => return Scalar::Bool(true),
-        "false" | "False" | "FALSE" => return Scalar::Bool(false),
-        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => {
-            return Scalar::Float(f64::INFINITY);
+    Ok(match super::resolve::resolve(value) {
+        Plain::Null => Scalar::Null,
+        Plain::Bool(b) => Scalar::Bool(b),
+        Plain::Int(i) => Scalar::Int(i),
+        Plain::Float(f) => Scalar::Float(f),
+        Plain::Time(t) => Scalar::Time(t),
+        Plain::Str => Scalar::Str(value.to_string()),
+        Plain::TooBig => {
+            return Err(Error::Unsupported(format!(
+                "line {line}: an integer larger than 9223372036854775807, which sops can't store (quote it to keep it as text)"
+            )));
         }
-        "-.inf" | "-.Inf" | "-.INF" => return Scalar::Float(f64::NEG_INFINITY),
-        ".nan" | ".NaN" | ".NAN" => return Scalar::Float(f64::NAN),
-        _ => {}
-    }
-    if let Some(n) = integer(value) {
-        return n;
-    }
-    if is_float(value) {
-        if let Ok(f) = value.parse::<f64>() {
-            if f.is_finite() {
-                return Scalar::Float(f);
-            }
-        }
-    }
-    Scalar::Str(value.to_string())
+    })
 }
 
-fn integer(v: &str) -> Option<Scalar> {
-    let (radix, digits) = if let Some(d) = v.strip_prefix("0x") {
-        (16, d)
-    } else if let Some(d) = v.strip_prefix("0o") {
-        (8, d)
-    } else if let Some(d) = v.strip_prefix("0b") {
-        (2, d)
-    } else {
-        let digits = v.strip_prefix(['-', '+']).unwrap_or(v);
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+/// Where a quoted scalar starting at `start` (its opening quote) really ends:
+/// saphyr's span runs on to the end of the line, over a following comment.
+fn quoted_end(chars: &[char], start: usize) -> Option<usize> {
+    let quote = *chars.get(start)?;
+    let mut i = start + 1;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' if quote == '"' => i += 2,
+            '\'' if quote == '\'' && chars.get(i + 1) == Some(&'\'') => i += 2,
+            c if c == quote => return Some(i + 1),
+            _ => i += 1,
         }
-        return Some(match v.parse::<i64>() {
-            Ok(i) => Scalar::Int(i),
-            Err(_) => Scalar::Float(v.parse::<f64>().ok()?),
-        });
-    };
-    if digits.is_empty() {
-        return None;
     }
-    match i64::from_str_radix(digits, radix) {
-        Ok(i) => Some(Scalar::Int(i)),
-        Err(_) => u64::from_str_radix(digits, radix)
-            .ok()
-            .map(|u| Scalar::Float(u as f64)),
-    }
+    None
 }
 
-fn is_float(v: &str) -> bool {
-    let s = v.strip_prefix(['-', '+']).unwrap_or(v);
-    let (mantissa, exponent) = match s.find(['e', 'E']) {
-        Some(i) => (&s[..i], Some(&s[i + 1..])),
-        None => (s, None),
-    };
-    let mantissa_ok = match mantissa.split_once('.') {
-        Some((a, b)) => {
-            (!a.is_empty() || !b.is_empty())
-                && a.bytes().all(|c| c.is_ascii_digit())
-                && b.bytes().all(|c| c.is_ascii_digit())
+/// The number of values in a node (for the alias limit).
+fn size(node: &Node) -> usize {
+    match node {
+        Node::Scalar(_) => 1,
+        Node::Map(es) | Node::List(es) => {
+            1 + es
+                .iter()
+                .map(|e| match e {
+                    Entry::Pair(_, v) | Entry::Item(v) => size(v),
+                    Entry::Comment(_) => 0,
+                })
+                .sum::<usize>()
         }
-        None => !mantissa.is_empty() && mantissa.bytes().all(|c| c.is_ascii_digit()),
-    };
-    let exponent_ok = exponent.is_none_or(|e| {
-        let e = e.strip_prefix(['-', '+']).unwrap_or(e);
-        !e.is_empty() && e.bytes().all(|c| c.is_ascii_digit())
-    });
-    mantissa_ok && exponent_ok
+    }
 }
 
 #[cfg(test)]
@@ -513,5 +544,155 @@ mod tests {
     #[test]
     fn invalid_yaml_reports_line() {
         assert!(matches!(parse("a: 1\nb: [\n"), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn edge_numbers_resolve_like_go_yaml() {
+        let doc = "a: 017\nb: 1_000\nc: 1_000.5\nd: -0x1F\ne: +0x1F\nf: 0X1F\ng: .5\nh: 08\n";
+        let (Node::Map(es), _) = parse(doc).unwrap() else {
+            panic!()
+        };
+        let values: Vec<Scalar> = es
+            .into_iter()
+            .map(|e| match e {
+                Entry::Pair(_, Node::Scalar(s)) => s,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            values,
+            vec![
+                Scalar::Int(15),
+                Scalar::Int(1000),
+                Scalar::Float(1000.5),
+                Scalar::Int(-31),
+                Scalar::Int(31),
+                Scalar::Int(31),
+                Scalar::Float(0.5),
+                Scalar::Float(8.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn integers_sops_cannot_store_are_refused() {
+        for v in ["18446744073709551615", "0xFFFFFFFFFFFFFFFF"] {
+            let err = parse(&format!("a: {v}\n")).unwrap_err();
+            assert!(matches!(err, Error::Unsupported(_)), "{v}: {err}");
+            assert!(!err.to_string().contains(v));
+        }
+    }
+
+    #[test]
+    fn dates_resolve_to_time_like_go() {
+        let doc = "a: 2001-12-14\nb: 2001-12-14T21:59:43.10-05:00\nc: 2026-12-08t10:00:00+00:00\nd: 2001-12-14 21:59:43.10\ne: \"2001-12-14\"\nf: 2001-13-14\n";
+        let (Node::Map(es), _) = parse(doc).unwrap() else {
+            panic!()
+        };
+        let values: Vec<Node> = es
+            .into_iter()
+            .map(|e| match e {
+                Entry::Pair(_, v) => v,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let t = |s: &str| Node::Scalar(Scalar::Time(s.into()));
+        let s = |s: &str| Node::Scalar(Scalar::Str(s.into()));
+        assert_eq!(
+            values,
+            vec![
+                t("2001-12-14T00:00:00Z"),
+                t("2001-12-14T21:59:43.1-05:00"),
+                t("2026-12-08T10:00:00Z"),
+                t("2001-12-14T21:59:43.1Z"),
+                s("2001-12-14"),
+                s("2001-13-14"),
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_keys_are_refused() {
+        let err = parse("a: 1\nb:\n    c: 1\n    c: 2\n").unwrap_err();
+        assert!(matches!(err, Error::Parse { line: 4, .. }), "{err}");
+    }
+
+    #[test]
+    fn alias_bombs_are_refused() {
+        let mut doc = String::from("a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n");
+        for i in 1..9 {
+            let refs = vec![format!("*a{}", i - 1); 10].join(", ");
+            doc.push_str(&format!("a{i}: &a{i} [{refs}]\n"));
+        }
+        let err = parse(&doc).unwrap_err();
+        assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    }
+
+    #[test]
+    fn trailing_comment_at_a_keys_column_goes_into_its_map() {
+        let (Node::Map(root), _) =
+            parse("top:\n  inner:\n    leaf: 1\n  # at inner\nlast: x\n").unwrap()
+        else {
+            panic!()
+        };
+        let Entry::Pair(_, Node::Map(top)) = &root[0] else {
+            panic!()
+        };
+        assert_eq!(top.len(), 1, "{top:?}");
+        let Entry::Pair(_, Node::Map(inner)) = &top[0] else {
+            panic!()
+        };
+        assert_eq!(
+            inner.last(),
+            Some(&Entry::Comment(Comment {
+                text: " at inner".into(),
+                inline: false
+            }))
+        );
+    }
+
+    #[test]
+    fn inline_comment_on_empty_list_goes_into_it() {
+        let (Node::Map(root), _) = parse("l: [] # note\n").unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            root,
+            vec![Entry::Pair(
+                "l".into(),
+                Node::List(vec![Entry::Comment(Comment {
+                    text: " note".into(),
+                    inline: false
+                })])
+            )]
+        );
+    }
+
+    #[test]
+    fn inline_comment_after_quoted_value() {
+        let (doc, _) =
+            parse("a: \"x\\\" #\" # c1\nb: 'y '' #' # c2\nc: \"multi\n  line\" # c3\n").unwrap();
+        let c = |t: &str| {
+            Entry::Comment(Comment {
+                text: t.into(),
+                inline: true,
+            })
+        };
+        let s = |v: &str| Node::Scalar(Scalar::Str(v.into()));
+        assert_eq!(
+            doc,
+            Node::Map(vec![
+                Entry::Pair("a".into(), s("x\" #")),
+                c(" c1"),
+                Entry::Pair("b".into(), s("y ' #")),
+                c(" c2"),
+                Entry::Pair("c".into(), s("multi line")),
+                // Kept; after a multi-line value it counts as own-line.
+                Entry::Comment(Comment {
+                    text: " c3".into(),
+                    inline: false
+                }),
+            ])
+        );
     }
 }

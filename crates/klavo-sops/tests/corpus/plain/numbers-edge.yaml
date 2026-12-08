@@ -1,0 +1,7 @@
+octal_zero: 017
+underscored: 1_000
+underscored_float: 1_000.5
+neg_hex: -0x1F
+pos_hex: +0x1F
+upper_hex: 0X1F
+leading_dot: .5

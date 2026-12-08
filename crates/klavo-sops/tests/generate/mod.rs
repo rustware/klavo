@@ -99,12 +99,12 @@ fn list(rng: &mut StdRng, depth: usize, comments: bool) -> Node {
 
 fn node(rng: &mut StdRng, depth: usize, comments: bool) -> Node {
     if depth >= 4 {
-        return Node::Scalar(scalar(rng));
+        return Node::Scalar(scalar(rng, comments));
     }
     match rng.gen_range(0..10) {
         0 | 1 => map(rng, depth, comments),
         2 => list(rng, depth, comments),
-        _ => Node::Scalar(scalar(rng)),
+        _ => Node::Scalar(scalar(rng, comments)),
     }
 }
 
@@ -123,8 +123,26 @@ fn text(rng: &mut StdRng, pieces: &[&str]) -> String {
         .join(" ")
 }
 
-/// Integers stay within ±2^53, which every sops store reads exactly.
-fn scalar(rng: &mut StdRng) -> Scalar {
+/// Integers stay within ±2^53, which every sops store reads exactly. YAML
+/// also gets timestamps.
+fn scalar(rng: &mut StdRng, yaml: bool) -> Scalar {
+    if yaml && rng.gen_bool(0.05) {
+        let (y, mo, d) = (
+            rng.gen_range(1990..2100),
+            rng.gen_range(1..13),
+            rng.gen_range(1..29),
+        );
+        return Scalar::Time(match rng.gen_range(0..3) {
+            0 => format!("{y:04}-{mo:02}-{d:02}T00:00:00Z"),
+            1 => format!(
+                "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z",
+                rng.gen_range(0..24),
+                rng.gen_range(0..60),
+                rng.gen_range(0..60)
+            ),
+            _ => format!("{y:04}-{mo:02}-{d:02}T12:30:00.5-05:00"),
+        });
+    }
     match rng.gen_range(0..10) {
         0 => Scalar::Int(rng.gen_range(-(1i64 << 53)..(1i64 << 53))),
         1 => Scalar::Int(rng.gen_range(-1000..1000)),

@@ -24,8 +24,17 @@ impl Rules {
         }
     }
 
-    /// Whether the value at `path` is encrypted.
+    /// Whether the value at `path` is encrypted, when no comment is above it.
     pub fn value_encrypted(&self, path: &[String]) -> bool {
+        self.encrypted(path, &[Vec::new()], false)
+    }
+
+    /// Whether a value (or, with `is_comment`, a comment) at `path` is
+    /// encrypted. `comments` holds, per nesting level, the comments directly
+    /// above the entry being walked there (sops's comments stack); for a
+    /// comment, the last one is the comment itself. Mirrors sops's
+    /// `shouldBeEncrypted`: each rule set overrides the ones before it.
+    pub fn encrypted(&self, path: &[String], comments: &[Vec<String>], is_comment: bool) -> bool {
         let mut encrypted = true;
         if let Some(s) = &self.unencrypted_suffix {
             if path.iter().any(|p| p.ends_with(s.as_str())) {
@@ -43,19 +52,22 @@ impl Rules {
         if let Some(r) = compile(&self.encrypted_regex) {
             encrypted = path.iter().any(|p| r.is_match(p));
         }
-        encrypted
-    }
-
-    /// Whether a comment with `text`, in the map or list at `parent`, is encrypted.
-    pub fn comment_encrypted(&self, parent: &[String], text: &str) -> bool {
-        let mut encrypted = self.value_encrypted(parent);
         if let Some(r) = compile(&self.unencrypted_comment_regex) {
-            if r.is_match(text) {
+            if comments.iter().flatten().any(|c| r.is_match(c)) {
                 encrypted = false;
             }
         }
         if let Some(r) = compile(&self.encrypted_comment_regex) {
-            encrypted = r.is_match(text);
+            // The comment matching the regex isn't encrypted itself: when
+            // `is_comment`, the last comment of the last level is skipped.
+            let last = comments.len().checked_sub(1);
+            encrypted = comments.iter().enumerate().any(|(i, level)| {
+                let skip = (is_comment && Some(i) == last).then(|| level.len().saturating_sub(1));
+                level
+                    .iter()
+                    .enumerate()
+                    .any(|(j, c)| Some(j) != skip && r.is_match(c))
+            });
         }
         encrypted
     }
@@ -68,13 +80,15 @@ impl Rules {
             &self.encrypted_suffix,
             &self.unencrypted_regex,
             &self.encrypted_regex,
+            &self.unencrypted_comment_regex,
+            &self.encrypted_comment_regex,
         ]
         .iter()
         .filter(|s| s.is_some())
         .count();
         if selectors > 1 {
             return Err(Error::InvalidRules(
-                "only one of unencrypted_suffix, encrypted_suffix, unencrypted_regex and encrypted_regex can be set".into(),
+                "only one of unencrypted_suffix, encrypted_suffix, unencrypted_regex, encrypted_regex, unencrypted_comment_regex and encrypted_comment_regex can be set".into(),
             ));
         }
         for r in [
@@ -120,8 +134,8 @@ mod tests {
         };
         assert!(r.value_encrypted(&p(&["stringData", "TOKEN"])));
         assert!(!r.value_encrypted(&p(&["metadata", "name"])));
-        assert!(!r.comment_encrypted(&p(&[]), " top"));
-        assert!(r.comment_encrypted(&p(&["stringData"]), " inside"));
+        assert!(!r.encrypted(&p(&[]), &stack(&[&[" top"]]), true));
+        assert!(r.encrypted(&p(&["stringData"]), &stack(&[&[], &[" inside"]]), true));
     }
 
     #[test]
@@ -144,20 +158,43 @@ mod tests {
         assert!(r.value_encrypted(&p(&["private_key"])));
     }
 
+    fn stack(levels: &[&[&str]]) -> Vec<Vec<String>> {
+        levels
+            .iter()
+            .map(|l| l.iter().map(|c| c.to_string()).collect())
+            .collect()
+    }
+
     #[test]
-    fn comment_regexes() {
+    fn comment_regexes_select_the_values_below_them() {
         let r = Rules {
-            encrypted_comment_regex: Some("^ secret".into()),
-            ..Rules::sops_default()
+            encrypted_comment_regex: Some("sops:enc".into()),
+            ..Rules::default()
         };
-        assert!(r.comment_encrypted(&p(&["a"]), " secret note"));
-        assert!(!r.comment_encrypted(&p(&["a"]), " public note"));
+        assert!(r.encrypted(&p(&["password"]), &stack(&[&[" sops:enc"]]), false));
+        assert!(!r.encrypted(&p(&["user"]), &stack(&[&[]]), false));
+        // The marker itself stays plain; a comment after it is encrypted.
+        assert!(!r.encrypted(&p(&[]), &stack(&[&[" sops:enc"]]), true));
+        assert!(r.encrypted(&p(&[]), &stack(&[&[" sops:enc", " after"]]), true));
+        // A marker above a key covers everything nested under it.
+        assert!(r.encrypted(&p(&["a", "b"]), &stack(&[&[" sops:enc"], &[]]), false));
         let r = Rules {
-            unencrypted_comment_regex: Some("^ public".into()),
-            ..Rules::sops_default()
+            unencrypted_comment_regex: Some("sops:plain".into()),
+            ..Rules::default()
         };
-        assert!(!r.comment_encrypted(&p(&["a"]), " public note"));
-        assert!(r.comment_encrypted(&p(&["a"]), " other"));
+        assert!(!r.encrypted(&p(&["public"]), &stack(&[&[" sops:plain"]]), false));
+        assert!(!r.encrypted(&p(&[]), &stack(&[&[" sops:plain"]]), true));
+        assert!(r.encrypted(&p(&["secret"]), &stack(&[&[]]), false));
+    }
+
+    #[test]
+    fn validate_counts_comment_regexes_as_selectors() {
+        let r = Rules {
+            unencrypted_suffix: Some("_u".into()),
+            encrypted_comment_regex: Some("x".into()),
+            ..Rules::default()
+        };
+        assert!(matches!(r.validate(), Err(Error::InvalidRules(_))));
     }
 
     #[test]

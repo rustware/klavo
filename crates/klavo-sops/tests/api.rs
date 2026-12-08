@@ -214,3 +214,50 @@ fn error_messages_hold_no_values() {
         }
     }
 }
+
+#[test]
+fn mac_only_flag_injection_is_detected() {
+    // Turning on mac_only_encrypted and adding a plaintext key must not pass
+    // the MAC check: sops seeds the MAC differently in that mode.
+    let text = encrypted("basic.yaml", &[]).to_string();
+    let tampered = text
+        .replacen("sops:\n", "evil_unencrypted: injected\nsops:\n", 1)
+        .replacen(
+            "    lastmodified:",
+            "    mac_only_encrypted: true\n    lastmodified:",
+            1,
+        );
+    let file = SopsFile::parse(Format::Yaml, &tampered).unwrap();
+    assert!(file.metadata.rules.mac_only_encrypted);
+    assert!(matches!(
+        file.decrypt(&test_identity()),
+        Err(Error::MacMismatch)
+    ));
+}
+
+#[test]
+fn undecryptable_comment_is_kept() {
+    // Comments aren't covered by the MAC; like sops, a comment that doesn't
+    // decrypt (here: moved to another map) is kept as it is.
+    let src = read("encrypted", "comments.yaml");
+    let line = src
+        .lines()
+        .find(|l| l.starts_with("    #ENC["))
+        .unwrap()
+        .to_string();
+    let moved = src.replacen(&format!("{line}\n"), "", 1).replacen(
+        "other:",
+        &format!("{}\nother:", line.trim_start()),
+        1,
+    );
+    let file = SopsFile::parse(Format::Yaml, &moved).unwrap();
+    let plain = file.decrypt(&test_identity()).unwrap();
+    assert!(plain.to_string().contains(line.trim_start()));
+}
+
+#[test]
+fn plain_doc_debug_hides_values() {
+    let doc = PlainDoc::parse(Format::Yaml, "password: hunter2-secret\n").unwrap();
+    let debug = format!("{doc:?}");
+    assert!(!debug.contains("hunter2-secret"), "{debug}");
+}

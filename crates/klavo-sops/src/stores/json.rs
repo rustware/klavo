@@ -100,7 +100,7 @@ fn write(node: &Node, depth: usize, out: &mut String) {
 
 fn scalar(s: &Scalar) -> String {
     match s {
-        Scalar::Str(v) => go_json_string(v),
+        Scalar::Str(v) | Scalar::Time(v) => go_json_string(v),
         Scalar::Int(i) => i.to_string(),
         Scalar::Float(f) => go_json_float(*f),
         Scalar::Bool(b) => b.to_string(),

@@ -1,0 +1,7 @@
+# sops:plain
+public: hello
+secret: hidden
+group:
+    # sops:plain
+    open: yes-visible
+    closed: hidden-too

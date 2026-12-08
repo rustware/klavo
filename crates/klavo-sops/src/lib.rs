@@ -8,6 +8,7 @@ mod file;
 pub mod metadata;
 pub mod rules;
 pub mod stores;
+mod timestamp;
 pub mod tree;
 pub mod walk;
 

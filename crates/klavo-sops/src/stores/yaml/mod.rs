@@ -3,6 +3,7 @@
 mod comments;
 mod emit;
 mod parse;
+mod resolve;
 
 pub use emit::emit;
 pub use parse::parse;

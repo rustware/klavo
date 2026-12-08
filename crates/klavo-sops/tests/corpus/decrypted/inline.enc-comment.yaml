@@ -1,0 +1,5 @@
+first: one # sops:enc
+second: two
+nested:
+    deep: three # sops:enc
+    other: four

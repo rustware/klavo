@@ -10,8 +10,8 @@ use time::format_description::well_known::Rfc3339;
 /// The sops version Klavo writes into the files it encrypts.
 const SOPS_VERSION: &str = "3.13.3";
 
-/// A document in plaintext.
-#[derive(Clone, Debug, PartialEq)]
+/// A document in plaintext. Its `Debug` output leaves out the values.
+#[derive(Clone, PartialEq)]
 pub struct PlainDoc {
     pub format: Format,
     pub tree: Node,
@@ -26,6 +26,15 @@ impl PlainDoc {
                 "this file is already encrypted with sops".into(),
             )),
         }
+    }
+}
+
+impl std::fmt::Debug for PlainDoc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlainDoc")
+            .field("format", &self.format)
+            .field("tree", &format_args!(".."))
+            .finish()
     }
 }
 

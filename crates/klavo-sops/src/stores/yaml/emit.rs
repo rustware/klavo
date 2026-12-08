@@ -1,5 +1,6 @@
 //! Writing YAML the way sops (go-yaml v3, 4-space indentation) writes it.
 
+use super::resolve::{Plain, resolve};
 use crate::cipher::is_enc;
 use crate::tree::{Comment, Entry, Node, Scalar};
 use regex::Regex;
@@ -9,8 +10,9 @@ use std::sync::LazyLock;
 ///
 /// With metadata the file is encrypted, and comments are placed the way sops
 /// places them there: inline comments stay inline, and encrypted comments in a
-/// list become list items. Without metadata (decrypted output) every comment is
-/// written on its own line, above the entry it belonged to.
+/// list become list items. Without metadata (decrypted output), inline comments
+/// in lists go above their item. (Decrypting a comment makes it own-line: see
+/// [`crate::walk::decrypt_tree`].)
 pub fn emit(doc: &Node, metadata: Option<&Node>) -> String {
     let sops = metadata.map(|m| Entry::Pair("sops".into(), m.clone()));
     let mut w = Writer {
@@ -21,7 +23,7 @@ pub fn emit(doc: &Node, metadata: Option<&Node>) -> String {
         Node::Map(entries) | Node::List(entries) => {
             let all: Vec<&Entry> = entries.iter().chain(sops.as_ref()).collect();
             let is_list = matches!(doc, Node::List(_));
-            if has_values(&all) {
+            if w.has_values(&all, is_list) {
                 w.entries(&all, is_list, 0, None);
             } else {
                 w.comments_only(&all, is_list, 0);
@@ -85,26 +87,28 @@ impl Writer {
 
     fn pair(&mut self, start: String, key: &str, value: &Node, col: usize, inline: &[&Comment]) {
         let line = format!("{start}{}:", scalar_str(key, 0, true).0);
-        self.value(line, value, child_of_map(col), inline);
+        self.value(line, value, col, child_of_map(col), inline);
     }
 
     fn item(&mut self, start: String, value: &Node, col: usize, inline: &[&Comment]) {
         let line = format!("{start}-");
         match value {
-            Node::Map(es) | Node::List(es) if has_values(&refs(es)) => {
+            Node::Map(es) | Node::List(es)
+                if self.has_values(&refs(es), matches!(value, Node::List(_))) =>
+            {
                 for c in inline {
                     self.own_line(c, true, col, &mut None);
                 }
                 let is_list = matches!(value, Node::List(_));
                 self.entries(&refs(es), is_list, col + 2, Some(format!("{line} ")));
             }
-            _ => self.value(line, value, col + 2, inline),
+            _ => self.value(line, value, col, col + 2, inline),
         }
     }
 
-    /// Writes ` value` after `line` (a `key:` or `-`); nested maps and lists
-    /// go on the following lines at column `child`.
-    fn value(&mut self, line: String, value: &Node, child: usize, inline: &[&Comment]) {
+    /// Writes ` value` after `line` (a `key:` or `-` at column `col`); nested
+    /// maps and lists go on the following lines at column `child`.
+    fn value(&mut self, line: String, value: &Node, col: usize, child: usize, inline: &[&Comment]) {
         match value {
             Node::Scalar(s) => {
                 let (head, body) = scalar(s, child, false);
@@ -117,15 +121,16 @@ impl Writer {
             Node::Map(es) | Node::List(es) => {
                 let es = refs(es);
                 let is_list = matches!(value, Node::List(_));
-                if has_values(&es) {
+                if self.has_values(&es, is_list) {
                     self.out.push_str(&line);
                     self.inline(inline);
                     self.entries(&es, is_list, child, None);
                 } else {
-                    self.comments_only(&es, is_list, child);
+                    // Like sops: comments of an empty map or list follow it.
                     self.out.push_str(&line);
                     self.out.push_str(if is_list { " []" } else { " {}" });
                     self.inline(inline);
+                    self.comments_only(&es, false, col);
                 }
             }
         }
@@ -149,8 +154,19 @@ impl Writer {
         }
     }
 
+    /// Whether a map or list has anything written as an entry: a value, or in
+    /// an encrypted file's list, an encrypted comment (written as an item).
+    fn has_values(&self, entries: &[&Entry], is_list: bool) -> bool {
+        entries.iter().any(|e| match e {
+            Entry::Comment(c) => self.encrypted && is_list && is_enc(&c.text),
+            _ => true,
+        })
+    }
+
+    /// Inline comments stay inline in maps. In lists, sops writes an encrypted
+    /// one as an item above, and a plain one (decrypted output) above too.
     fn stays_inline(&self, c: &Comment, is_list: bool) -> bool {
-        self.encrypted && !(is_list && is_enc(&c.text))
+        !is_list || (self.encrypted && !is_enc(&c.text))
     }
 
     /// A comment on its own line; in an encrypted file's list, sops writes an
@@ -175,10 +191,6 @@ fn refs(entries: &[Entry]) -> Vec<&Entry> {
     entries.iter().collect()
 }
 
-fn has_values(entries: &[&Entry]) -> bool {
-    entries.iter().any(|e| !matches!(e, Entry::Comment(_)))
-}
-
 fn indent(col: usize) -> String {
     " ".repeat(col)
 }
@@ -197,6 +209,7 @@ fn scalar(s: &Scalar, block_indent: usize, key: bool) -> (String, Option<String>
         Scalar::Int(i) => (i.to_string(), None),
         Scalar::Float(f) => (go_float(*f), None),
         Scalar::Bool(b) => (b.to_string(), None),
+        Scalar::Time(t) => (t.clone(), None),
         Scalar::Null => ("null".into(), None),
     }
 }
@@ -444,74 +457,11 @@ fn go_float(f: f64) -> String {
 
 /// Whether go-yaml reads `v`, unquoted, as a string.
 fn plain_reads_as_str(v: &str) -> bool {
-    const OTHER: [&str; 23] = [
-        "", "~", "null", "Null", "NULL", "true", "True", "TRUE", "false", "False", "FALSE", ".nan",
-        ".NaN", ".NAN", ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF", "-.inf", "-.Inf",
-        "-.INF",
-    ];
-    if OTHER.contains(&v) {
-        return false;
-    }
-    match v.as_bytes()[0] {
-        b'.' => !parses_as_float(v),
-        b'0'..=b'9' | b'+' | b'-' => {
-            if is_timestamp(v) {
-                return false;
-            }
-            let plain = v.replace('_', "");
-            !(parses_as_int(&plain) || (FLOAT.is_match(&plain) && parses_as_float(&plain)))
-        }
-        _ => true,
-    }
+    matches!(resolve(v), Plain::Str)
 }
-
-static FLOAT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$").unwrap());
 
 static BASE60: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?$").unwrap());
-
-static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})",
-        r"(?:[Tt]([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(?:[.,][0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})",
-        r"| ([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(?:[.,][0-9]+)?)?$"
-    ))
-    .unwrap()
-});
-
-fn parses_as_float(v: &str) -> bool {
-    v.parse::<f64>().is_ok_and(f64::is_finite)
-}
-
-/// Go's `strconv.ParseInt(v, 0, 64)` or `ParseUint`: decimal, `0x`, `0o`, `0b`
-/// or a leading-zero octal.
-fn parses_as_int(v: &str) -> bool {
-    let (negative, body) = match v.as_bytes().first() {
-        Some(b'+') => (false, &v[1..]),
-        Some(b'-') => (true, &v[1..]),
-        _ => (false, v),
-    };
-    let lower = body.to_ascii_lowercase();
-    let (radix, digits) = if let Some(d) = lower.strip_prefix("0x") {
-        (16, d)
-    } else if let Some(d) = lower.strip_prefix("0o") {
-        (8, d)
-    } else if let Some(d) = lower.strip_prefix("0b") {
-        (2, d)
-    } else if lower.len() > 1 && lower.starts_with('0') {
-        (8, &lower[1..])
-    } else {
-        (10, lower.as_str())
-    };
-    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-        return false;
-    }
-    match u64::from_str_radix(digits, radix) {
-        Ok(n) => !negative || n <= 1 << 63,
-        Err(_) => false,
-    }
-}
 
 /// go-yaml quotes strings that YAML 1.1 reads as base-60 numbers (`1:20`).
 fn is_base60_float(v: &str) -> bool {
@@ -538,34 +488,6 @@ fn is_old_bool(v: &str) -> bool {
             | "Off"
             | "OFF"
     )
-}
-
-/// go-yaml's timestamp formats, with Go's range checks.
-fn is_timestamp(v: &str) -> bool {
-    let Some(c) = TIMESTAMP.captures(v) else {
-        return false;
-    };
-    let num = |i: usize| c.get(i).map(|m| m.as_str().parse::<u32>().unwrap_or(99));
-    let (year, month, day) = (
-        num(1).unwrap_or(0),
-        num(2).unwrap_or(0),
-        num(3).unwrap_or(0),
-    );
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        _ => return false,
-    };
-    if day == 0 || day > days {
-        return false;
-    }
-    let time = num(4)
-        .zip(num(5))
-        .zip(num(6))
-        .or(num(7).zip(num(8)).zip(num(9)));
-    time.is_none_or(|((h, m), s)| h < 24 && m < 60 && s < 60)
 }
 
 #[cfg(test)]
@@ -704,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn comments_inline_when_encrypted_and_above_when_plain() {
+    fn comment_placement_encrypted_and_plain() {
         let c = |t: &str, inline| {
             Entry::Comment(Comment {
                 text: t.into(),
@@ -730,7 +652,7 @@ mod tests {
         );
         assert_eq!(
             emit(&doc, None),
-            "# head\n# note\nk: v\nl:\n    #ENC[AES256_GCM,data:a,iv:b,tag:c,type:comment]\n    - x\n"
+            "# head\nk: v # note\nl:\n    #ENC[AES256_GCM,data:a,iv:b,tag:c,type:comment]\n    - x\n"
         );
     }
 }

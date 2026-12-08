@@ -36,6 +36,9 @@ pub enum Scalar {
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// A YAML timestamp, as Go's `time.MarshalText` writes it (RFC 3339 with
+    /// nanoseconds, trailing zeros dropped, `Z` for UTC).
+    Time(String),
     Null,
 }
 
@@ -46,6 +49,7 @@ impl PartialEq for Scalar {
             (Scalar::Int(a), Scalar::Int(b)) => a == b,
             (Scalar::Float(a), Scalar::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
             (Scalar::Bool(a), Scalar::Bool(b)) => a == b,
+            (Scalar::Time(a), Scalar::Time(b)) => a == b,
             (Scalar::Null, Scalar::Null) => true,
             _ => false,
         }
@@ -56,7 +60,7 @@ impl Scalar {
     /// The bytes sops encrypts and hashes for this value.
     pub fn sops_bytes(&self) -> Vec<u8> {
         match self {
-            Scalar::Str(s) => s.as_bytes().to_vec(),
+            Scalar::Str(s) | Scalar::Time(s) => s.as_bytes().to_vec(),
             Scalar::Int(i) => i.to_string().into_bytes(),
             Scalar::Float(f) => format_float(*f).into_bytes(),
             Scalar::Bool(true) => b"True".to_vec(),
@@ -72,6 +76,7 @@ impl Scalar {
             Scalar::Int(_) => "int",
             Scalar::Float(_) => "float",
             Scalar::Bool(_) => "bool",
+            Scalar::Time(_) => "time",
         }
     }
 }

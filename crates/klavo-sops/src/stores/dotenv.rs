@@ -136,7 +136,12 @@ fn insert_path(node: &mut Node, path: &[&str], value: String) -> Result<(), Stri
         let Node::List(items) = node else {
             return Err(format!("`{head}` under a non-list"));
         };
-        while items.len() <= index {
+        // sops writes list indexes in order; anything else is damage (and a
+        // huge index must not allocate a huge list).
+        if index > items.len() {
+            return Err(format!("list index `{head}` skips ahead"));
+        }
+        if index == items.len() {
             items.push(Entry::Item(empty_for(next_kind)));
         }
         let Entry::Item(slot) = &mut items[index] else {
@@ -197,5 +202,11 @@ mod tests {
     fn blank_lines_are_skipped() {
         let (doc, _) = parse("\nA=1\n\n").unwrap();
         assert_eq!(emit(&doc, None), "A=1\n");
+    }
+
+    #[test]
+    fn list_indexes_must_follow_each_other() {
+        let src = "A=1\nsops_age__list_20000000__map_enc=x\nsops_version=3.13.3\n";
+        assert!(parse(src).is_err());
     }
 }
