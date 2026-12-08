@@ -101,22 +101,48 @@ pub fn glob_to_regex(glob: &str) -> Result<String, Error> {
     Ok(out)
 }
 
-/// A path the glob matches, used to spot groups that overlap before any
-/// file exists: wildcards become `w`, and `**/` disappears.
-pub fn sample_path(glob: &str) -> String {
-    let segs: Vec<&str> = glob.split('/').collect();
-    let last = segs.len() - 1;
-    let mut parts = Vec::new();
-    for (i, seg) in segs.iter().enumerate() {
-        if *seg == "**" {
-            if i == last {
-                parts.push("w".to_string());
-            }
-            continue;
+/// Whether some path matches both globs. Exact: both regexes become DFAs,
+/// and a search over pairs of their states looks for one that accepts in
+/// both at the end of the input.
+pub fn globs_overlap(a: &str, b: &str) -> Result<bool, Error> {
+    use regex_automata::dfa::{Automaton, StartKind, dense};
+    use regex_automata::util::start;
+    use regex_automata::{Anchored, util::primitives::StateID};
+    use std::collections::{HashSet, VecDeque};
+
+    let build = |glob: &str| -> Result<dense::DFA<Vec<u32>>, Error> {
+        dense::Builder::new()
+            .configure(dense::Config::new().start_kind(StartKind::Anchored))
+            .build(&glob_to_regex(glob)?)
+            .map_err(|e| bad(glob, &e.to_string()))
+    };
+    let (da, db) = (build(a)?, build(b)?);
+    let config = start::Config::new().anchored(Anchored::Yes);
+    let first = |d: &dense::DFA<Vec<u32>>, glob: &str| {
+        d.start_state(&config)
+            .map_err(|e| bad(glob, &e.to_string()))
+    };
+    let start = (first(&da, a)?, first(&db, b)?);
+    let mut seen: HashSet<(StateID, StateID)> = HashSet::from([start]);
+    let mut queue = VecDeque::from([start]);
+    while let Some((sa, sb)) = queue.pop_front() {
+        // DFA matches are reported one step late: at the end of the input,
+        // the state after the end-of-input transition says.
+        if da.is_match_state(da.next_eoi_state(sa)) && db.is_match_state(db.next_eoi_state(sb)) {
+            return Ok(true);
         }
-        parts.push(seg.replace(['*', '?'], "w"));
+        for byte in 0..=255u8 {
+            let next = (da.next_state(sa, byte), db.next_state(sb, byte));
+            let dead = da.is_dead_state(next.0)
+                || db.is_dead_state(next.1)
+                || da.is_quit_state(next.0)
+                || db.is_quit_state(next.1);
+            if !dead && seen.insert(next) {
+                queue.push_back(next);
+            }
+        }
     }
-    parts.join("/")
+    Ok(false)
 }
 
 /// Whether a `/`-separated, repository-relative path matches.

@@ -26,13 +26,14 @@ clap.workspace = true
 hkdf.workspace = true
 klavo-sops.workspace = true
 regex.workspace = true
+regex-automata.workspace = true
 saphyr-parser.workspace = true
 sha2.workspace = true
-ssh-key.workspace = true
+signature = "2"
+ssh-key = { workspace = true, features = ["ed25519"] }
 thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-signature = "2"
+ed25519-dalek = { version = "2", features = ["hazmat"] }
 similar.workspace = true
-ssh-key = { workspace = true, features = ["ed25519"] }

@@ -4,7 +4,9 @@
 use super::glob::glob_to_regex;
 use super::model::{Group, Klavo, Machine, Person};
 use super::render::{HEADER, klavo_lines, rule_lines};
-use super::splice::{Layout, RulesValue, entry_end, item_start, layout};
+use super::splice::{
+    Layout, RulesValue, blank_or_comment, entry_end, item_start, layout, split_lines,
+};
 use crate::Error;
 use klavo_sops::{Entry, Node, Rules, Scalar};
 
@@ -178,7 +180,13 @@ fn names(node: Option<&Node>, what: &str) -> Result<Vec<String>, Error> {
         Some(list @ Node::List(_)) => items(list)
             .into_iter()
             .flatten()
-            .map(|v| string(v, what))
+            // Strictly text: `007` would read back as 7, so Klavo writes
+            // nothing YAML could take for a number, and accepts nothing
+            // that isn't written as text.
+            .map(|v| match v {
+                Node::Scalar(Scalar::Str(s)) => Ok(s.clone()),
+                _ => Err(err(format!("{what} must be a list of names"))),
+            })
             .collect(),
         Some(_) => Err(err(format!("{what} must be a list"))),
     }
@@ -249,8 +257,8 @@ pub fn generated_rules(klavo: &Klavo) -> Vec<CreationRule> {
 
 impl SopsYaml {
     pub fn parse(text: &str) -> Result<SopsYaml, Error> {
-        let blank = text.lines().all(|l| {
-            let l = l.trim();
+        let blank = split_lines(text).iter().all(|(l, _)| {
+            let l = l.trim_start_matches('\u{feff}').trim();
             l.is_empty() || l.starts_with('#') || l == "---"
         });
         let tree = if blank {
@@ -337,6 +345,18 @@ fn check(reason: impl Into<String>) -> Error {
     }
 }
 
+/// The `creation_rules` entries Klavo doesn't manage: every rule without a
+/// `klavo_group`, and the comments between rules, in order.
+fn unmanaged_entries(tree: &Node) -> Vec<&Entry> {
+    match get(tree, "creation_rules") {
+        Some(Node::List(es)) => es
+            .iter()
+            .filter(|e| !matches!(e, Entry::Item(rule) if get(rule, "klavo_group").is_some()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Top-level entries other than Klavo's, as values.
 fn others(tree: &Node) -> Vec<(&str, &Node)> {
     pairs(tree)
@@ -384,14 +404,7 @@ impl SopsYaml {
         if new.klavo() != Some(klavo) {
             return Err(check("the klavo section didn't come out as intended"));
         }
-        let unmanaged = |s: &SopsYaml| -> Vec<CreationRule> {
-            s.rules
-                .iter()
-                .filter(|r| r.group.is_none())
-                .cloned()
-                .collect()
-        };
-        if unmanaged(&new) != unmanaged(self) {
+        if unmanaged_entries(&new.tree) != unmanaged_entries(&self.tree) {
             return Err(check("the rules Klavo doesn't manage would change"));
         }
         if others(&new.tree) != others(&self.tree) {
@@ -404,24 +417,21 @@ impl SopsYaml {
     }
 
     fn splice(&self, klavo: &Klavo, generated: &[CreationRule]) -> Result<String, Error> {
-        let nl = if self
-            .text
-            .split('\n')
-            .next()
-            .is_some_and(|l| l.ends_with('\r'))
-            && self.text.contains('\n')
-        {
-            "\r\n"
-        } else {
-            "\n"
+        // A byte order mark stays first; line numbers don't change without it.
+        let (bom, text) = match self.text.strip_prefix('\u{feff}') {
+            Some(rest) => ("\u{feff}", rest),
+            None => ("", self.text.as_str()),
         };
-        let trailing = self.text.ends_with('\n');
-        let body = self.text.strip_suffix('\n').unwrap_or(&self.text);
-        let lines: Vec<&str> = body
-            .split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
-            .collect();
-        let layout: Layout = layout(&self.text, &lines)?;
+        let split = split_lines(text);
+        let lines: Vec<&str> = split.iter().map(|(l, _)| *l).collect();
+        // New lines end the way the first line does; existing lines keep theirs.
+        let nl = split
+            .first()
+            .map(|(_, e)| *e)
+            .filter(|e| !e.is_empty())
+            .unwrap_or("\n");
+        let trailing = split.last().is_some_and(|(_, e)| !e.is_empty());
+        let layout: Layout = layout(text, &lines)?;
         // (start, end, replacement), on original line numbers.
         let mut edits: Vec<(usize, usize, Vec<String>)> = Vec::new();
 
@@ -436,9 +446,11 @@ impl SopsYaml {
                 edits.push((start, end, klavo_lines(klavo)));
             }
             None => {
+                // After any directives and the `---` that starts the document.
+                let at = layout.doc_start.map_or(0, |l| l + 1);
                 let mut block = klavo_lines(klavo);
                 block.push(String::new());
-                edits.push((0, 0, block));
+                edits.push((at, at, block));
             }
         }
 
@@ -476,19 +488,30 @@ impl SopsYaml {
                     .iter()
                     .map(|d| item_start(&lines, *d, key + 1))
                     .collect();
-                let ranges: Vec<(usize, usize)> = (0..items.len())
-                    .map(|i| (starts[i], starts.get(i + 1).copied().unwrap_or(end)))
-                    .collect();
-                let col = |i: usize| lines[items[i]].len() - lines[items[i]].trim_start().len();
-                let first_unmanaged = self.rules.iter().position(|r| r.group.is_none());
-                let (at, column) = match first_unmanaged {
-                    Some(i) => (ranges[i].0, col(i)),
-                    None if !items.is_empty() => (ranges[0].0, col(0)),
-                    None => (key + 1, 2),
+                // A rule Klavo generated runs from its `-` to its last line
+                // that isn't blank or a comment: comments around it are the
+                // user's, and stay.
+                let next = |i: usize| starts.get(i + 1).copied().unwrap_or(end);
+                let content_end = |i: usize| {
+                    let mut e = next(i);
+                    while e > items[i] + 1 && blank_or_comment(lines[e - 1]) {
+                        e -= 1;
+                    }
+                    e
+                };
+                let column = items
+                    .first()
+                    .map_or(2, |d| lines[*d].len() - lines[*d].trim_start().len());
+                // Generated rules go first: where the first rule's `-` is if
+                // Klavo made it, else above the first rule and its comments.
+                let at = match self.rules.first() {
+                    None => key + 1,
+                    Some(r) if r.group.is_some() => items[0],
+                    Some(_) => starts[0],
                 };
                 for (i, r) in self.rules.iter().enumerate() {
                     if r.group.is_some() {
-                        edits.push((ranges[i].0, ranges[i].1, Vec::new()));
+                        edits.push((items[i], content_end(i), Vec::new()));
                     }
                 }
                 let mut block = Vec::new();
@@ -501,7 +524,10 @@ impl SopsYaml {
 
         // Apply from the bottom up; at the same line, removals before insertions,
         // and Klavo's own section (pushed first) ends up on top.
-        let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let mut out: Vec<(String, String)> = split
+            .iter()
+            .map(|(l, e)| (l.to_string(), e.to_string()))
+            .collect();
         let mut order: Vec<usize> = (0..edits.len()).collect();
         order.sort_by(|a, b| {
             let (ea, eb) = (&edits[*a], &edits[*b]);
@@ -509,11 +535,17 @@ impl SopsYaml {
         });
         for i in order {
             let (start, end, ref repl) = edits[i];
-            out.splice(start..end, repl.iter().cloned());
+            out.splice(start..end, repl.iter().map(|l| (l.clone(), nl.to_string())));
         }
-        let mut text = out.join(nl);
-        if trailing {
-            text.push_str(nl);
+        let last = out.len().saturating_sub(1);
+        let mut text = bom.to_string();
+        for (i, (line, ending)) in out.iter().enumerate() {
+            text.push_str(line);
+            text.push_str(match (i == last, trailing) {
+                (true, false) => "",
+                _ if ending.is_empty() => nl,
+                _ => ending,
+            });
         }
         Ok(text)
     }

@@ -95,13 +95,68 @@ fn duplicate_age_key() {
 
 #[test]
 fn bad_names() {
-    for name in ["Ana", "-x", "a b", "", &"a".repeat(33)] {
+    for name in [
+        "Ana",
+        "-x",
+        "a b",
+        "",
+        &"a".repeat(33),
+        "null",
+        "true",
+        "false",
+        "007",
+        "1e3",
+        "0x1f",
+        "1_0",
+        "_a",
+    ] {
         let mut k = team();
         let r = k.add_person(person(name, 3));
         assert!(matches!(r, Err(Error::BadName { .. })), "{name:?}");
     }
     let mut k = team();
     k.add_person(person(&"a".repeat(32), 3)).unwrap();
+}
+
+#[test]
+fn bad_group_names() {
+    for name in ["null", "007", "true"] {
+        let mut k = team();
+        let r = k.add_group(group(name, &["other/**"], &["ana"]));
+        assert!(matches!(r, Err(Error::BadName { .. })), "{name:?}");
+    }
+}
+
+#[test]
+fn overlaps_the_samples_missed() {
+    for (a, b) in [
+        ("**/*.yaml", "secrets/**"),
+        ("**/prod/*", "secrets/**"),
+        ("a/*-prod.yaml", "a/db-*.yaml"),
+        ("s/?x", "s/x?"),
+        ("x/*.yaml", "*/a.yaml"),
+    ] {
+        let mut k = Klavo::new();
+        k.add_person(person("ana", 1)).unwrap();
+        k.add_group(group("one", &[a], &["ana"])).unwrap();
+        let r = k.add_group(group("two", &[b], &["ana"]));
+        assert!(matches!(r, Err(Error::GroupsOverlap { .. })), "{a} vs {b}");
+    }
+}
+
+#[test]
+fn disjoint_groups_accepted() {
+    for (a, b) in [
+        ("secrets/staging/**", "secrets/prod/**"),
+        ("a/*.yaml", "a/*.json"),
+        ("a/*.yaml", "a/x/*.yaml"),
+        ("deploy/*.yaml", "deploy/sub/**"),
+    ] {
+        let mut k = Klavo::new();
+        k.add_person(person("ana", 1)).unwrap();
+        k.add_group(group("one", &[a], &["ana"])).unwrap();
+        k.add_group(group("two", &[b], &["ana"])).unwrap();
+    }
 }
 
 #[test]
@@ -188,15 +243,15 @@ fn overlap_by_sample_path() {
 
 #[test]
 fn overlap_by_file() {
-    // Sample paths miss this pair; the file finds it.
+    // A hand-edited section with overlapping groups: overlaps() names the file.
     let mut k = Klavo::new();
     k.add_person(person("ana", 1)).unwrap();
-    k.add_group(group("a", &["x/*.yaml"], &["ana"])).unwrap();
-    k.add_group(group("b", &["*/a.yaml"], &["ana"])).unwrap();
+    k.groups.push(group("a", &["x/*.yaml"], &["ana"]));
+    k.groups.push(group("b", &["*/a.yaml"], &["ana"]));
     let found = k.overlaps(&["x/a.yaml".into(), "y/a.yaml".into()]);
-    assert_eq!(found.len(), 1);
     assert_eq!(found[0].file.as_deref(), Some("x/a.yaml"));
     assert_eq!(found[0].groups, ("a".to_string(), "b".to_string()));
+    assert!(found.iter().filter(|o| o.file.is_some()).count() == 1);
 }
 
 #[test]

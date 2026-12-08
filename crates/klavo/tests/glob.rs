@@ -1,5 +1,5 @@
 use klavo::Error;
-use klavo::config::{glob_to_regex, path_matches, sample_path};
+use klavo::config::{glob_to_regex, globs_overlap, path_matches};
 use regex::Regex;
 
 fn re(glob: &str) -> Regex {
@@ -66,8 +66,9 @@ fn refused() {
 }
 
 #[test]
-fn samples() {
-    assert_eq!(sample_path("secrets/**/*.yaml"), "secrets/w.yaml");
-    assert_eq!(sample_path("secrets/**"), "secrets/w");
-    assert_eq!(sample_path("a/?.env"), "a/w.env");
+fn overlap_is_exact() {
+    assert!(globs_overlap("**/*.yaml", "secrets/**").unwrap());
+    assert!(globs_overlap("s/?x", "s/x?").unwrap());
+    assert!(!globs_overlap("a/*.yaml", "a/x/*.yaml").unwrap());
+    assert!(!globs_overlap("a/?", "a/??").unwrap());
 }

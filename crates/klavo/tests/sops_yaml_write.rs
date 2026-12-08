@@ -220,3 +220,74 @@ fn invalid_model_refused() {
     let r = SopsYaml::parse("").unwrap().with_klavo(&k);
     assert!(matches!(r, Err(Error::UnknownMember { .. })));
 }
+
+// Final review fixes.
+
+#[test]
+fn lone_cr_does_not_panic() {
+    for text in [
+        format!("creation_rules:\r  - age: {BEN}\r"),
+        format!("# a\r# b\ncreation_rules:\n  - age: {BEN}\n"),
+        format!("creation_rules:\n  # a\r  # b\n  - age: {BEN}\n"),
+    ] {
+        let s = SopsYaml::parse(&text).unwrap();
+        let out = s.with_klavo(&ana_default()).unwrap();
+        let new = SopsYaml::parse(&out).unwrap();
+        assert_eq!(new.rules().last().unwrap().age, [BEN], "{text:?}");
+    }
+}
+
+#[test]
+fn adopt_with_document_start_directive_or_bom() {
+    let rules = format!("creation_rules:\n  - age: {BEN}\n");
+    for (prefix, keep) in [
+        ("---\n", "---\n"),
+        ("%YAML 1.2\n---\n", "%YAML 1.2\n---\n"),
+        ("\u{feff}", "\u{feff}"),
+        ("\u{feff}---\n", "\u{feff}---\n"),
+    ] {
+        let text = format!("{prefix}{rules}");
+        let out = SopsYaml::parse(&text)
+            .unwrap()
+            .with_klavo(&ana_default())
+            .unwrap();
+        assert!(
+            out.starts_with(&format!("{keep}# Managed by Klavo")),
+            "{prefix:?}: {out}"
+        );
+    }
+}
+
+#[test]
+fn comment_between_generated_and_unmanaged_kept() {
+    let before = fixture("managed.yaml").replace(
+        "  # everything else\n",
+        "  # Production: ask ops first\n\n  # everything else\n",
+    );
+    let s = SopsYaml::parse(&before).unwrap();
+    let mut k = s.klavo().unwrap().clone();
+    k.grant("ben", "staging").unwrap();
+    let after = s.with_klavo(&k).unwrap();
+    assert!(after.contains("  # Production: ask ops first\n"), "{after}");
+}
+
+#[test]
+fn trailing_comment_after_generated_kept() {
+    let managed = fixture("managed.yaml");
+    let cut = managed.find("  # everything else\n").unwrap();
+    let before = format!("{}    # - path_regex: ^old/ (disabled)\n", &managed[..cut]);
+    let s = SopsYaml::parse(&before).unwrap();
+    let k = s.klavo().unwrap().clone();
+    let after = s.with_klavo(&k).unwrap();
+    assert!(
+        after.contains("# - path_regex: ^old/ (disabled)"),
+        "{after}"
+    );
+}
+
+#[test]
+fn numeric_member_in_klavo_section_refused() {
+    let text = fixture("managed.yaml").replace("        - ci\n", "        - 007\n");
+    let r = SopsYaml::parse(&text);
+    assert!(matches!(r, Err(Error::SopsYaml { .. })), "{r:?}");
+}

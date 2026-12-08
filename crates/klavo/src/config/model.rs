@@ -1,6 +1,6 @@
 //! The `klavo:` section of `.sops.yaml`: people, machines and groups.
 
-use super::glob::{glob_to_regex, sample_path};
+use super::glob::{glob_to_regex, globs_overlap};
 use crate::Error;
 use std::str::FromStr;
 
@@ -52,11 +52,14 @@ impl Default for Klavo {
     }
 }
 
+/// `[a-z][a-z0-9_-]{0,31}`, and not a word YAML reads as something other
+/// than text: names are written unquoted, so they must read back as names.
 fn valid_name(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
         && b.len() <= 32
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b[0].is_ascii_lowercase()
+        && !matches!(name, "null" | "true" | "false")
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
@@ -223,7 +226,7 @@ impl Klavo {
                 }
             }
         }
-        if let Some(o) = self.sample_overlaps().into_iter().next() {
+        if let Some(o) = self.pattern_overlaps()?.into_iter().next() {
             return Err(Error::GroupsOverlap {
                 a: o.groups.0,
                 b: o.groups.1,
@@ -233,12 +236,17 @@ impl Klavo {
         Ok(())
     }
 
-    fn sample_overlaps(&self) -> Vec<Overlap> {
+    /// Pairs of groups whose patterns can claim the same file.
+    fn pattern_overlaps(&self) -> Result<Vec<Overlap>, Error> {
         let mut out = Vec::new();
         for (i, a) in self.groups.iter().enumerate() {
             for b in &self.groups[i + 1..] {
-                let hit = a.paths.iter().any(|p| b.matches(&sample_path(p)))
-                    || b.paths.iter().any(|p| a.matches(&sample_path(p)));
+                let mut hit = false;
+                for p in &a.paths {
+                    for q in &b.paths {
+                        hit = hit || globs_overlap(p, q)?;
+                    }
+                }
                 if hit {
                     out.push(Overlap {
                         file: None,
@@ -247,7 +255,7 @@ impl Klavo {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// Applies `change` to a copy and keeps it only if the result is valid.
@@ -395,7 +403,9 @@ impl Klavo {
                 });
             }
         }
-        out.extend(self.sample_overlaps());
+        // A valid model has no pattern overlaps; an invalid glob has none
+        // to report here (validation refuses it).
+        out.extend(self.pattern_overlaps().unwrap_or_default());
         out
     }
 }

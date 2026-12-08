@@ -60,7 +60,7 @@ pub enum Error {
     UnsupportedVersion { found: u32 },
     /// A name with characters Klavo doesn't allow.
     #[error(
-        "`{name}` can't be used as a name: use lowercase letters, digits, `-` and `_`, starting with a letter or digit, at most 32 characters"
+        "`{name}` can't be used as a name: use lowercase letters, digits, `-` and `_`, starting with a letter, at most 32 characters (and not `null`, `true` or `false`)"
     )]
     BadName { name: String },
     /// The name is taken.

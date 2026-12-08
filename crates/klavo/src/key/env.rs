@@ -30,7 +30,9 @@ pub fn user_config_dir(os: Os, var: &dyn Fn(&str) -> Option<String>) -> Option<P
 fn parse_keys(text: &str, origin: &str, out: &mut Vec<age::x25519::Identity>) -> Result<(), Error> {
     for (i, line) in text.lines().enumerate() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        // Only native age keys are Klavo's; plugin identities
+        // (`AGE-PLUGIN-…`) and anything else are left to sops.
+        if !line.starts_with("AGE-SECRET-KEY-1") {
             continue;
         }
         let id = age::x25519::Identity::from_str(line).map_err(|_| Error::BadAgeKey {

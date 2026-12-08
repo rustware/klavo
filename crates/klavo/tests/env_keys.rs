@@ -116,3 +116,22 @@ fn user_config_dir_per_os() {
     assert_eq!(user_config_dir(Os::Linux, &xdg), Some(PathBuf::from("/x")));
     assert_eq!(user_config_dir(Os::MacOs, &xdg), Some(PathBuf::from("/x")));
 }
+
+#[test]
+fn plugin_identity_lines_skipped() {
+    let (a, a_pub) = secret();
+    let read = |p: &Path| {
+        if p == Path::new("/cfg/sops/age/keys.txt") {
+            Ok("# yubikey\nAGE-PLUGIN-YUBIKEY-1QQQQQQ\n".to_string())
+        } else {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+    };
+    let ids = env_identities(
+        &vars(&[("KLAVO_AGE_KEY", &a)]),
+        &read,
+        Some(Path::new("/cfg")),
+    )
+    .unwrap();
+    assert_eq!(publics(&ids), [a_pub]);
+}

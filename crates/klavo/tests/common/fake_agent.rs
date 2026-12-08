@@ -37,7 +37,8 @@ impl FakeAgent {
         self
     }
 
-    /// Flips one byte of every second signature.
+    /// Signs every second request with a different nonce: still a valid
+    /// signature, but not the same bytes (like a randomized signer).
     pub fn nondeterministic(mut self) -> FakeAgent {
         self.nondeterministic = true;
         self
@@ -79,10 +80,11 @@ impl FakeAgent {
                 match key {
                     Some(key) if !self.refuse => {
                         let sig: ssh_key::Signature = key.try_sign(&data).unwrap();
-                        let mut raw = sig.as_bytes().to_vec();
-                        if self.nondeterministic && n % 2 == 0 {
-                            raw[0] ^= 1;
-                        }
+                        let raw = if self.nondeterministic && n % 2 == 0 {
+                            other_nonce_signature(key, &data)
+                        } else {
+                            sig.as_bytes().to_vec()
+                        };
                         let mut blob = Vec::new();
                         wire::put_string(&mut blob, sig.algorithm().as_str().as_bytes());
                         wire::put_string(&mut blob, &raw);
@@ -114,4 +116,18 @@ pub fn fixture_key() -> PrivateKey {
 pub fn seeded_key(seed: u8) -> PrivateKey {
     let kp = Ed25519Keypair::from_seed(&[seed; 32]);
     PrivateKey::new(kp.into(), format!("key-{seed}")).unwrap()
+}
+
+/// A valid Ed25519 signature of `data` by `key` whose nonce differs from the
+/// deterministic one.
+fn other_nonce_signature(key: &PrivateKey, data: &[u8]) -> Vec<u8> {
+    use ed25519_dalek::hazmat::{ExpandedSecretKey, raw_sign};
+    let pair = key.key_data().ed25519().unwrap();
+    let seed = pair.private.to_bytes();
+    let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let mut esk = ExpandedSecretKey::from(&seed);
+    esk.hash_prefix[0] ^= 1;
+    raw_sign::<sha2::Sha512>(&esk, data, &signing.verifying_key())
+        .to_bytes()
+        .to_vec()
 }

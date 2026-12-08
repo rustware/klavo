@@ -141,3 +141,12 @@ fn debug_hides_secret() {
     assert!(!shown.contains("AGE-SECRET-KEY"));
     assert!(shown.contains(RECIPIENT));
 }
+
+#[test]
+fn wellformed_but_invalid_signature_refused() {
+    let mut a = agent(FakeAgent::new(vec![]).reply_with(sign_reply(b"ssh-ed25519", &[7; 64])));
+    assert!(matches!(
+        derive(&mut a, &fixture_agent_key()),
+        Err(Error::BadSignature { .. })
+    ));
+}

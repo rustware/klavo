@@ -8,6 +8,7 @@ use crate::Error;
 use crate::agent::wire::{self, Reader};
 use crate::agent::{Agent, AgentKey};
 use sha2::{Digest, Sha256, Sha512};
+use signature::Verifier;
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
@@ -62,7 +63,14 @@ pub fn identity_from_signature(sig: &[u8; 64]) -> age::x25519::Identity {
     age::x25519::Identity::from_str(&encoded).expect("a well-formed age identity")
 }
 
-fn ed25519_signature(agent: &Agent, blob: &[u8]) -> Result<Zeroizing<[u8; 64]>, Error> {
+/// The 64 signature bytes from the agent's reply, checked against the key:
+/// a reply that isn't a valid signature by `key` would derive someone else's
+/// (or nobody's) age key.
+fn ed25519_signature(
+    agent: &Agent,
+    key: &AgentKey,
+    blob: &[u8],
+) -> Result<Zeroizing<[u8; 64]>, Error> {
     let bad = || Error::BadSignature {
         location: agent.location().to_string(),
     };
@@ -72,6 +80,13 @@ fn ed25519_signature(agent: &Agent, blob: &[u8]) -> Result<Zeroizing<[u8; 64]>, 
     if alg != b"ssh-ed25519" || sig.len() != 64 || !r.is_empty() {
         return Err(bad());
     }
+    let public = ssh_key::PublicKey::from_bytes(&key.blob).map_err(|_| bad())?;
+    let signature =
+        ssh_key::Signature::new(ssh_key::Algorithm::Ed25519, sig.to_vec()).map_err(|_| bad())?;
+    public
+        .key_data()
+        .verify(&signed_data(), &signature)
+        .map_err(|_| bad())?;
     let mut out = Zeroizing::new([0u8; 64]);
     out.copy_from_slice(sig);
     Ok(out)
@@ -84,7 +99,7 @@ fn sign_once(agent: &mut Agent, key: &AgentKey) -> Result<Zeroizing<[u8; 64]>, E
         });
     }
     let blob = Zeroizing::new(agent.sign(key, &signed_data())?);
-    ed25519_signature(agent, &blob)
+    ed25519_signature(agent, key, &blob)
 }
 
 /// Asks the agent for the signature (one approval) and derives the age key.

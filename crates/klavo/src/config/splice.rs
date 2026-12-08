@@ -7,6 +7,8 @@ use saphyr_parser::{Event, Parser, Span, SpannedEventReceiver};
 /// Top-level entries and the shape of `creation_rules`, by 0-based line.
 #[derive(Debug)]
 pub struct Layout {
+    /// The line of an explicit `---` that starts the document.
+    pub doc_start: Option<usize>,
     /// Each top-level key and the line it's on, in file order.
     pub top: Vec<(String, usize)>,
     pub rules: RulesValue,
@@ -103,6 +105,10 @@ pub fn layout(text: &str, lines: &[&str]) -> Result<Layout, Error> {
             line: None,
             reason: "the top level must be a map".into(),
         })?;
+    let doc_start = ev[..root].iter().find_map(|(e, span)| match e {
+        Event::DocumentStart(true) => Some(span.start.line() - 1),
+        _ => None,
+    });
     let mut top = Vec::new();
     let mut rules = RulesValue::Missing;
     let mut i = root + 1;
@@ -149,7 +155,39 @@ pub fn layout(text: &str, lines: &[&str]) -> Result<Layout, Error> {
         }
         i = end;
     }
-    Ok(Layout { top, rules })
+    Ok(Layout {
+        doc_start,
+        top,
+        rules,
+    })
+}
+
+/// The lines of `text` as YAML reads them (ended by `\r\n`, `\r` or
+/// `\n`), each with its own ending; the last one's is empty if the text
+/// doesn't end with a line break.
+pub fn split_lines(text: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        match rest.find(['\r', '\n']) {
+            None => {
+                out.push((rest, ""));
+                break;
+            }
+            Some(i) => {
+                let len = if rest[i..].starts_with("\r\n") { 2 } else { 1 };
+                out.push((&rest[..i], &rest[i..i + len]));
+                rest = &rest[i + len..];
+            }
+        }
+    }
+    out
+}
+
+/// Whether a line is blank or a comment (at any indentation).
+pub fn blank_or_comment(line: &str) -> bool {
+    let t = line.trim_start();
+    t.is_empty() || t.starts_with('#')
 }
 
 /// Whether a line is blank or a comment starting at column 0.
