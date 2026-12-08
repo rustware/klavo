@@ -77,6 +77,56 @@ fn values(node: &Node) -> Node {
     }
 }
 
+/// The `sops` binary's version, e.g. `(3, 13, 3)`.
+fn sops_version() -> (u32, u32, u32) {
+    let out = Command::new("sops")
+        .args(["--version", "--check-for-updates=false"])
+        .output()
+        .expect("sops must be on the PATH");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let version = text
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("unexpected `sops --version` output: {text}"));
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap());
+    (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    )
+}
+
+/// What `doc` holds once sops has read it. Before 3.13.2, sops's JSON store
+/// decoded every number as a float, so integers come back as floats.
+fn as_sops_reads(doc: &PlainDoc, version: (u32, u32, u32)) -> Node {
+    fn floats(node: &Node) -> Node {
+        match node {
+            Node::Map(es) | Node::List(es) => {
+                let kept = es
+                    .iter()
+                    .map(|e| match e {
+                        Entry::Pair(k, v) => Entry::Pair(k.clone(), floats(v)),
+                        Entry::Item(v) => Entry::Item(floats(v)),
+                        Entry::Comment(c) => Entry::Comment(c.clone()),
+                    })
+                    .collect();
+                match node {
+                    Node::Map(_) => Node::Map(kept),
+                    _ => Node::List(kept),
+                }
+            }
+            Node::Scalar(Scalar::Int(i)) => Node::Scalar(Scalar::Float(*i as f64)),
+            scalar => scalar.clone(),
+        }
+    }
+    let tree = values(&doc.tree);
+    if doc.format == Format::Json && version < (3, 13, 2) {
+        floats(&tree)
+    } else {
+        tree
+    }
+}
+
 fn docs(format: Format) -> impl Iterator<Item = (usize, PlainDoc)> {
     let mut rng = StdRng::seed_from_u64(0x6b6c61766f);
     (0..DOCS).map(move |i| {
@@ -116,6 +166,7 @@ fn sops_to_klavo() {
         return;
     }
     let dir = workdir("sops-to-klavo");
+    let version = sops_version();
     for (format, ext) in FORMATS {
         for (i, doc) in docs(format) {
             let path = dir.join(format!("doc{i}.{ext}"));
@@ -123,7 +174,12 @@ fn sops_to_klavo() {
             let encrypted = sops(&["encrypt", "--age", &test_recipient()], &path);
             let file = SopsFile::parse(format, &encrypted).unwrap();
             let mine = file.decrypt(&test_identity()).unwrap();
-            assert_eq!(values(&mine.tree), values(&doc.tree), "{}", path.display());
+            assert_eq!(
+                values(&mine.tree),
+                as_sops_reads(&doc, version),
+                "{}",
+                path.display()
+            );
         }
     }
 }

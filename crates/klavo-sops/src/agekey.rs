@@ -5,7 +5,8 @@ use std::io::{Read, Write};
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
-/// The data key, age-encrypted for `recipient` and ASCII-armored, as sops stores it.
+/// The data key, age-encrypted for `recipient` and ASCII-armored, as sops stores it:
+/// with LF line endings, though the age crate writes CRLF on Windows.
 pub fn wrap_data_key(key: &DataKey, recipient: &str) -> Result<String, Error> {
     let r = age::x25519::Recipient::from_str(recipient)
         .map_err(|e| Error::Age(format!("`{recipient}` isn't an age recipient: {e}")))?;
@@ -22,7 +23,8 @@ pub fn wrap_data_key(key: &DataKey, recipient: &str) -> Result<String, Error> {
     w.finish()
         .and_then(|armor| armor.finish())
         .map_err(|e| Error::Age(e.to_string()))?;
-    String::from_utf8(out).map_err(|e| Error::Age(e.to_string()))
+    let armored = String::from_utf8(out).map_err(|e| Error::Age(e.to_string()))?;
+    Ok(armored.replace("\r\n", "\n"))
 }
 
 /// The data key from whichever stanza `identity` can open.
@@ -64,6 +66,10 @@ mod tests {
         let k = DataKey::generate();
         let enc = wrap_data_key(&k, &recipient).unwrap();
         assert!(enc.starts_with("-----BEGIN AGE ENCRYPTED FILE-----\n"));
+        assert!(
+            !enc.contains('\r'),
+            "sops writes LF line endings on every OS"
+        );
         let back = unwrap_data_key(&[AgeStanza { recipient, enc }], &id).unwrap();
         assert_eq!(back.as_bytes(), k.as_bytes());
         let _ = id.to_string().expose_secret().len();
