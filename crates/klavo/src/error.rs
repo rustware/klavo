@@ -50,4 +50,7 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    /// A group path isn't a glob Klavo supports.
+    #[error("the path pattern `{glob}` can't be used: {reason}")]
+    BadGlob { glob: String, reason: String },
 }
