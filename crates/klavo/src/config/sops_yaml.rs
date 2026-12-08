@@ -3,6 +3,8 @@
 
 use super::glob::glob_to_regex;
 use super::model::{Group, Klavo, Machine, Person};
+use super::render::{HEADER, klavo_lines, rule_lines};
+use super::splice::{Layout, RulesValue, entry_end, item_start, layout};
 use crate::Error;
 use klavo_sops::{Entry, Node, Rules, Scalar};
 
@@ -26,6 +28,7 @@ pub struct CreationRule {
 #[derive(Clone, Debug)]
 pub struct SopsYaml {
     text: String,
+    tree: Node,
     klavo: Option<Klavo>,
     rules: Vec<CreationRule>,
 }
@@ -279,6 +282,7 @@ impl SopsYaml {
         };
         Ok(SopsYaml {
             text: text.to_string(),
+            tree,
             klavo,
             rules,
         })
@@ -324,5 +328,193 @@ impl SopsYaml {
         }
         let expected = self.klavo.as_ref().map(generated_rules).unwrap_or_default();
         self.rules[..tagged] == expected[..]
+    }
+}
+
+fn check(reason: impl Into<String>) -> Error {
+    Error::EditCheck {
+        reason: reason.into(),
+    }
+}
+
+/// Top-level entries other than Klavo's, as values.
+fn others(tree: &Node) -> Vec<(&str, &Node)> {
+    pairs(tree)
+        .map(|ps| {
+            ps.filter(|(k, _)| *k != "klavo" && *k != "creation_rules")
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl SopsYaml {
+    /// A new `.sops.yaml` holding only Klavo's section and its rules.
+    pub fn new_file(klavo: &Klavo) -> Result<String, Error> {
+        SopsYaml::parse("")?.with_klavo(klavo)
+    }
+
+    fn is_blank(&self) -> bool {
+        matches!(&self.tree, Node::Map(es) if es.is_empty())
+    }
+
+    /// This file with `klavo` as its Klavo section and the generated rules
+    /// to match, changing no other line. The result is parsed again and
+    /// checked before it's returned.
+    pub fn with_klavo(&self, klavo: &Klavo) -> Result<String, Error> {
+        klavo.validate()?;
+        let generated = generated_rules(klavo);
+        let out = if self.is_blank() {
+            let mut lines = klavo_lines(klavo);
+            lines.push(String::new());
+            lines.push("creation_rules:".into());
+            for r in &generated {
+                lines.extend(rule_lines(r, 2));
+            }
+            let nl = if self.text.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            lines.join(nl) + nl
+        } else {
+            self.splice(klavo, &generated)?
+        };
+        let new =
+            SopsYaml::parse(&out).map_err(|e| check(format!("the result doesn't parse ({e})")))?;
+        if new.klavo() != Some(klavo) {
+            return Err(check("the klavo section didn't come out as intended"));
+        }
+        let unmanaged = |s: &SopsYaml| -> Vec<CreationRule> {
+            s.rules
+                .iter()
+                .filter(|r| r.group.is_none())
+                .cloned()
+                .collect()
+        };
+        if unmanaged(&new) != unmanaged(self) {
+            return Err(check("the rules Klavo doesn't manage would change"));
+        }
+        if others(&new.tree) != others(&self.tree) {
+            return Err(check("other settings in the file would change"));
+        }
+        if !new.generated_up_to_date() {
+            return Err(check("the generated rules didn't come out as intended"));
+        }
+        Ok(out)
+    }
+
+    fn splice(&self, klavo: &Klavo, generated: &[CreationRule]) -> Result<String, Error> {
+        let nl = if self
+            .text
+            .split('\n')
+            .next()
+            .is_some_and(|l| l.ends_with('\r'))
+            && self.text.contains('\n')
+        {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let trailing = self.text.ends_with('\n');
+        let body = self.text.strip_suffix('\n').unwrap_or(&self.text);
+        let lines: Vec<&str> = body
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let layout: Layout = layout(&self.text, &lines)?;
+        // (start, end, replacement), on original line numbers.
+        let mut edits: Vec<(usize, usize, Vec<String>)> = Vec::new();
+
+        match layout.top.iter().find(|(k, _)| k == "klavo") {
+            Some((_, line)) => {
+                let start = if *line > 0 && lines[line - 1] == HEADER {
+                    line - 1
+                } else {
+                    *line
+                };
+                let end = entry_end(&layout, &lines, *line);
+                edits.push((start, end, klavo_lines(klavo)));
+            }
+            None => {
+                let mut block = klavo_lines(klavo);
+                block.push(String::new());
+                edits.push((0, 0, block));
+            }
+        }
+
+        let rules_line = layout
+            .top
+            .iter()
+            .find(|(k, _)| k == "creation_rules")
+            .map(|(_, l)| *l);
+        match (&layout.rules, rules_line) {
+            (RulesValue::Flow { empty: false }, _) => return Err(Error::FlowRules),
+            (RulesValue::Missing, _) | (_, None) => {
+                let mut block = Vec::new();
+                if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                    block.push(String::new());
+                }
+                block.push("creation_rules:".into());
+                for r in generated {
+                    block.extend(rule_lines(r, 2));
+                }
+                edits.push((lines.len(), lines.len(), block));
+            }
+            (RulesValue::Null | RulesValue::Flow { .. }, Some(key)) => {
+                let mut block = vec!["creation_rules:".to_string()];
+                for r in generated {
+                    block.extend(rule_lines(r, 2));
+                }
+                edits.push((key, key + 1, block));
+            }
+            (RulesValue::Block { items }, Some(key)) => {
+                if items.len() != self.rules.len() {
+                    return Err(check("creation_rules couldn't be matched line by line"));
+                }
+                let end = entry_end(&layout, &lines, key);
+                let starts: Vec<usize> = items
+                    .iter()
+                    .map(|d| item_start(&lines, *d, key + 1))
+                    .collect();
+                let ranges: Vec<(usize, usize)> = (0..items.len())
+                    .map(|i| (starts[i], starts.get(i + 1).copied().unwrap_or(end)))
+                    .collect();
+                let col = |i: usize| lines[items[i]].len() - lines[items[i]].trim_start().len();
+                let first_unmanaged = self.rules.iter().position(|r| r.group.is_none());
+                let (at, column) = match first_unmanaged {
+                    Some(i) => (ranges[i].0, col(i)),
+                    None if !items.is_empty() => (ranges[0].0, col(0)),
+                    None => (key + 1, 2),
+                };
+                for (i, r) in self.rules.iter().enumerate() {
+                    if r.group.is_some() {
+                        edits.push((ranges[i].0, ranges[i].1, Vec::new()));
+                    }
+                }
+                let mut block = Vec::new();
+                for r in generated {
+                    block.extend(rule_lines(r, column));
+                }
+                edits.push((at, at, block));
+            }
+        }
+
+        // Apply from the bottom up; at the same line, removals before insertions,
+        // and Klavo's own section (pushed first) ends up on top.
+        let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let mut order: Vec<usize> = (0..edits.len()).collect();
+        order.sort_by(|a, b| {
+            let (ea, eb) = (&edits[*a], &edits[*b]);
+            eb.0.cmp(&ea.0).then(eb.1.cmp(&ea.1)).then(b.cmp(a))
+        });
+        for i in order {
+            let (start, end, ref repl) = edits[i];
+            out.splice(start..end, repl.iter().cloned());
+        }
+        let mut text = out.join(nl);
+        if trailing {
+            text.push_str(nl);
+        }
+        Ok(text)
     }
 }

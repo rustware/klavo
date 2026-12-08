@@ -102,4 +102,12 @@ pub enum Error {
     /// A creation rule's `path_regex` doesn't compile.
     #[error(".sops.yaml: creation rule {} has a path_regex that isn't a valid regex: {reason}", index + 1)]
     BadRegex { index: usize, reason: String },
+    /// The rewritten `.sops.yaml` didn't come out as intended; nothing was written.
+    #[error("Klavo stopped before changing .sops.yaml: {reason}. Nothing was written")]
+    EditCheck { reason: String },
+    /// `creation_rules` is written as a flow list (`[ … ]`).
+    #[error(
+        ".sops.yaml writes creation_rules as `[ … ]`; rewrite it as a list with one `- ` item per line so Klavo can add its rules"
+    )]
+    FlowRules,
 }
