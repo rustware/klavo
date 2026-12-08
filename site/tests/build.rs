@@ -420,3 +420,71 @@ fn repo_site_builds() {
     let errors = errors_text(&check_output(&out.path().join("site")));
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// Builds the repository's real site into a temp dir and returns it with the HTML of `site_path`.
+fn repo_page(site_path: &str) -> String {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let out = TempDir::new().unwrap();
+    build(&Config {
+        root,
+        out: out.path().join("site"),
+    })
+    .map_err(|e| errors_text(&e))
+    .unwrap();
+    let mut p = out.path().join("site");
+    p.extend(site_path.split('/').filter(|s| !s.is_empty()));
+    if site_path.ends_with('/') {
+        p.push("index.html");
+    }
+    fs::read_to_string(p).unwrap()
+}
+
+/// Text with tags removed and whitespace collapsed, for asserting on copy.
+fn text_of(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn homepage_first_screen() {
+    let home = repo_page("/");
+    let text = text_of(&home);
+    assert!(home.contains("<h1>Team secrets that live in <em>your repo,</em> unlocked by <em>your fingerprint.</em></h1>"), "{home}");
+    assert!(text.contains(
+        "Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves each use. No key files on disk."
+    ));
+    assert!(
+        home.contains(r#"<code id="install-npm">npm i -g klavo</code>"#),
+        "install command is selectable text"
+    );
+    for label in [
+        "In your repo",
+        "Secrets sit next to your code",
+        "On your laptop",
+        "Your password manager unlocks",
+        "Touch ID approves. No key file ever touches your disk.",
+        "In your process",
+        "Your app gets the values",
+        "klavo run -g staging -- npm run dev",
+    ] {
+        assert!(text.contains(label), "missing {label:?}");
+    }
+    assert!(
+        text.contains("Nothing else to run: vault server SaaS cloud KMS"),
+        "{text}"
+    );
+    assert_eq!(home.matches("<s>").count(), 3);
+    assert!(home.contains(r#"<a href="/docs/">Docs</a>"#));
+    assert!(home.contains(r##"href="/#how""##));
+    assert!(home.contains(r#"href="https://github.com/rustware/klavo""#));
+    assert!(home.contains(r#"rel="icon" href="/favicon.svg""#));
+}
