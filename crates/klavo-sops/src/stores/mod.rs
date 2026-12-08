@@ -2,6 +2,7 @@
 
 pub mod dotenv;
 pub mod json;
+pub mod yaml;
 
 use std::path::Path;
 

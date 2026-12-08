@@ -28,14 +28,28 @@ pub struct Comment {
     pub inline: bool,
 }
 
-/// A scalar value.
-#[derive(Clone, Debug, PartialEq)]
+/// A scalar value. Two NaN floats compare equal: a document holding `.nan`
+/// equals itself.
+#[derive(Clone, Debug)]
 pub enum Scalar {
     Str(String),
     Int(i64),
     Float(f64),
     Bool(bool),
     Null,
+}
+
+impl PartialEq for Scalar {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Scalar::Str(a), Scalar::Str(b)) => a == b,
+            (Scalar::Int(a), Scalar::Int(b)) => a == b,
+            (Scalar::Float(a), Scalar::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            (Scalar::Bool(a), Scalar::Bool(b)) => a == b,
+            (Scalar::Null, Scalar::Null) => true,
+            _ => false,
+        }
+    }
 }
 
 impl Scalar {
@@ -78,6 +92,13 @@ fn format_float(f: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nan_equals_nan() {
+        assert_eq!(Scalar::Float(f64::NAN), Scalar::Float(f64::NAN));
+        assert_ne!(Scalar::Float(f64::NAN), Scalar::Float(1.0));
+        assert_ne!(Scalar::Int(1), Scalar::Float(1.0));
+    }
 
     #[test]
     fn scalar_bytes() {

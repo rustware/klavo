@@ -2,7 +2,7 @@
 
 use klavo_sops::agekey::unwrap_data_key;
 use klavo_sops::cipher::decrypt_value;
-use klavo_sops::stores::{dotenv, json};
+use klavo_sops::stores::{dotenv, json, yaml};
 use klavo_sops::walk::decrypt_tree;
 use klavo_sops::{Metadata, Node};
 use std::path::PathBuf;
@@ -100,4 +100,67 @@ fn env_quotes_are_part_of_value() {
         _ => None,
     });
     assert_eq!(quoted.as_deref(), Some("\"has spaces\""));
+}
+
+/// The values of a tree without its comments, and its comments' texts, sorted.
+fn values_and_comments(node: &Node) -> (Node, Vec<String>) {
+    fn strip(n: &Node, comments: &mut Vec<String>) -> Node {
+        match n {
+            Node::Map(es) | Node::List(es) => {
+                let kept = es
+                    .iter()
+                    .filter_map(|e| match e {
+                        klavo_sops::Entry::Comment(c) => {
+                            comments.push(c.text.clone());
+                            None
+                        }
+                        klavo_sops::Entry::Pair(k, v) => {
+                            Some(klavo_sops::Entry::Pair(k.clone(), strip(v, comments)))
+                        }
+                        klavo_sops::Entry::Item(v) => {
+                            Some(klavo_sops::Entry::Item(strip(v, comments)))
+                        }
+                    })
+                    .collect();
+                if matches!(n, Node::Map(_)) {
+                    Node::Map(kept)
+                } else {
+                    Node::List(kept)
+                }
+            }
+            other => other.clone(),
+        }
+    }
+    let mut comments = Vec::new();
+    let values = strip(node, &mut comments);
+    comments.sort();
+    (values, comments)
+}
+
+#[test]
+fn yaml_decrypts_like_sops() {
+    for name in corpus(&[".yaml"]) {
+        let (mut doc, meta) = yaml::parse(&read("encrypted", &name)).unwrap();
+        decrypt_and_verify(&name, &mut doc, meta.as_ref().unwrap());
+        let (expected, _) = yaml::parse(&read("decrypted", &name)).unwrap();
+        assert_eq!(
+            values_and_comments(&doc),
+            values_and_comments(&expected),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn yaml_plain_fixtures_parse_like_sops_decrypted() {
+    // The original plaintext and sops's decrypted output hold the same values.
+    for name in corpus(&[".yaml"]) {
+        let (plain, _) = yaml::parse(&read("plain", &name)).unwrap();
+        let (decrypted, _) = yaml::parse(&read("decrypted", &name)).unwrap();
+        assert_eq!(
+            values_and_comments(&plain).0,
+            values_and_comments(&decrypted).0,
+            "{name}"
+        );
+    }
 }
