@@ -488,3 +488,75 @@ fn homepage_first_screen() {
     assert!(home.contains(r#"href="https://github.com/rustware/klavo""#));
     assert!(home.contains(r#"rel="icon" href="/favicon.svg""#));
 }
+
+#[test]
+fn homepage_sections() {
+    let home = repo_page("/");
+    for id in ["how", "tui", "install"] {
+        assert!(home.contains(&format!(r#"id="{id}""#)), "missing #{id}");
+    }
+    assert!(home.contains("cargo install klavo"));
+    assert!(home.contains("npx klavo"));
+    assert!(home.contains("https://github.com/rustware/klavo/releases"));
+    assert!(home.contains(r#"href="/docs/getting-started/""#));
+    assert!(home.contains(r#"href="/docs/existing-sops/""#));
+}
+
+/// The opening tags in `html` named `name`, e.g. every `<pre ...>`.
+fn opening_tags<'a>(html: &'a str, name: &str) -> Vec<&'a str> {
+    let open = format!("<{name}");
+    html.match_indices(&open)
+        .filter(|(i, _)| {
+            html[i + open.len()..].starts_with(|c: char| c == '>' || c.is_whitespace())
+        })
+        .map(|(i, _)| &html[i..i + html[i..].find('>').unwrap() + 1])
+        .collect()
+}
+
+#[test]
+fn homepage_accessibility_basics() {
+    let home = repo_page("/");
+    assert!(home.contains(r#"<html lang="en">"#));
+    assert_eq!(opening_tags(&home, "h1").len(), 1, "exactly one h1");
+    assert!(
+        home.contains(r##"<a class="skip" href="#main">"##) && home.contains(r#"<main id="main">"#)
+    );
+    // Terminal and TUI drawings are hidden from assistive tech and described by a caption.
+    let figures: Vec<&str> = home
+        .split("<figure")
+        .skip(1)
+        .map(|f| &f[..f.find("</figure>").unwrap()])
+        .collect();
+    assert!(figures.len() >= 2, "hero demo and TUI are figures");
+    for f in &figures {
+        let caption = &f[f.find("<figcaption").expect("figcaption")..];
+        assert!(
+            text_of(caption).len() > 20,
+            "caption describes the drawing: {caption}"
+        );
+        assert!(
+            f.contains(r#"aria-hidden="true""#),
+            "drawing is hidden: {f}"
+        );
+    }
+    let pres_in_figures: usize = figures.iter().map(|f| f.matches("<pre").count()).sum();
+    assert_eq!(
+        home.matches("<pre").count(),
+        pres_in_figures,
+        "every terminal <pre> sits in a captioned figure"
+    );
+    for button in home.split("<button").skip(1) {
+        let inner = &button[button.find('>').unwrap() + 1..button.find("</button>").unwrap()];
+        assert!(!inner.trim().is_empty(), "button has text");
+    }
+    for img in opening_tags(&home, "img") {
+        assert!(img.contains("alt="), "{img}");
+    }
+}
+
+#[test]
+fn not_found_page() {
+    let page = repo_page("/404.html");
+    assert!(page.contains(r#"href="/""#) && page.contains(r#"href="/docs/""#));
+    assert!(text_of(&page).contains("This page doesn’t exist."));
+}
