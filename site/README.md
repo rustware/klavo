@@ -1,31 +1,44 @@
 # klavo.dev
 
-The website, built by a small generator in this crate from `site/` and `../docs/`.
+The website: an [Astro](https://astro.build) site with the docs on [Starlight](https://starlight.astro.build). Cloudflare Workers Builds builds it from this folder and deploys it as static assets on every push to `main`; pull requests get a preview build.
+
+Needs Node 24 (see `.node-version`).
 
 ```sh
-cargo run -p klavo-site                          # builds into target/site
-python3 -m http.server -d target/site 8000       # preview at http://localhost:8000
+npm ci
+npm run dev       # live preview at http://localhost:4321
+npm run build     # builds into dist/, then runs the checks and tests
+npm run preview   # serves dist/ the way Cloudflare does (wrangler dev)
 ```
-
-`cargo test -p klavo-site` builds the real site too and fails on any broken link.
 
 ## Where things live
 
-- `templates/layout.html`: the page shell (header, footer). Placeholders: `{{title}}`, `{{description}}`, `{{canonical}}`, `{{body_class}}`, `{{body}}`.
-- `templates/doc.html`: the docs layout. Placeholders: `{{nav}}`, `{{content}}`, `{{prev_next}}`, `{{edit_url}}`.
-- `pages/*.html`: hand-written pages. Each starts with `<!-- title: … -->` and `<!-- description: … -->`. `index.html` is `/`, `404.html` is `/404.html`, `x.html` is `/x/`.
-- `static/`: copied as is (styles, script, fonts, favicon, `CNAME`).
-- `../docs/*.md`: the documentation, each at `/docs/<name>/`; `docs/README.md` is `/docs/`.
+- `src/pages/index.astro`, `src/pages/404.astro`: the homepage and the 404 page, in `src/layouts/Base.astro`.
+- `src/content/docs/docs/*.md`: the documentation, each at `/docs/<name>/`; `README.md` is `/docs/`.
+- `src/site.config.mjs`: the site URL, the docs sidebar order (`DOC_PAGES`) and the `LAUNCHED` switch.
+- `src/styles/tokens.css`: fonts and color tokens shared by the homepage (`home.css`) and the docs (`starlight.css`).
+- `public/`: copied as is (fonts, favicon, the copy-button script).
+- `wrangler.jsonc`: the Cloudflare deploy (static assets only, no Worker script).
+- `scripts/check.mjs`, `test/`: checks and tests that `npm run build` runs.
 
 ## Writing docs
 
-Docs are plain GitHub Markdown, so they read the same on GitHub and on the site:
+Docs are Markdown that reads well on GitHub too:
 
-- The first `# ` heading is the page title.
-- The first list in `docs/README.md` sets the sidebar order. Every doc must be in it.
-- Link to other docs by file (`run.md#denied-names`) and to the rest of the repository with `../` (`../README.md`). The build checks every link and anchor.
+- Each page starts with front matter: `title` (shown as the page heading) and `description`. Don't add a `# ` heading.
+- A new page also goes in `DOC_PAGES` in `src/site.config.mjs`, which sets the sidebar order.
+- Link to other docs by file (`run.md#denied-names`); the build turns these into site links and fails on a broken link or anchor. Link to the rest of the repository with a full GitHub URL.
 - `> [!NOTE]` and `> [!WARNING]` render as callouts.
+- Every command needs a heading in `commands.md` (the build checks the list in `scripts/checks.mjs`).
+
+## Before launch
+
+Until 0.1, `LAUNCHED` in `src/site.config.mjs` is `false`: every page carries `noindex` and `robots.txt` turns crawlers away, so the site can be reviewed at its workers.dev address without showing up in search. At launch, set it to `true` and remove the "isn't released yet" note from the docs index.
+
+## What the build checks
+
+`npm run build` fails if a page, stylesheet or script would load anything from another host, if a site link or anchor points nowhere, if the docs or pages contain a machine path or an email address, or if a command is undocumented. URL-shaped strings in generated JavaScript that are never fetched are listed, with the reason, in `scripts/checks.mjs`.
 
 ## Fonts
 
-Inter, Instrument Serif and JetBrains Mono, latin subsets from Fontsource 5.3.1, under the SIL Open Font License (see `static/fonts/LICENSE-*.txt`). The site loads nothing from other hosts.
+Inter, Instrument Serif and JetBrains Mono, latin subsets from Fontsource 5.3.1, under the SIL Open Font License (see `public/fonts/LICENSE-*.txt`). The site loads nothing from other hosts.
