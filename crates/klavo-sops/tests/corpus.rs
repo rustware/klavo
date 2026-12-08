@@ -164,3 +164,21 @@ fn yaml_plain_fixtures_parse_like_sops_decrypted() {
         );
     }
 }
+
+#[test]
+fn yaml_reemits_byte_identical() {
+    for name in corpus(&[".yaml"]) {
+        let src = read("encrypted", &name);
+        let (doc, meta) = yaml::parse(&src).unwrap();
+        assert_eq!(yaml::emit(&doc, meta.as_ref()), src, "{name}");
+    }
+}
+
+#[test]
+fn yaml_plain_output_like_sops() {
+    for name in corpus(&[".yaml"]) {
+        let (mut doc, meta) = yaml::parse(&read("encrypted", &name)).unwrap();
+        decrypt_and_verify(&name, &mut doc, meta.as_ref().unwrap());
+        assert_eq!(yaml::emit(&doc, None), read("decrypted", &name), "{name}");
+    }
+}
