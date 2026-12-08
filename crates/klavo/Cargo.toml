@@ -11,6 +11,28 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "klavo"
+path = "src/main.rs"
+
 [dependencies]
+age.workspace = true
+base64.workspace = true
+bech32.workspace = true
 clap.workspace = true
+hkdf.workspace = true
 klavo-sops.workspace = true
+regex.workspace = true
+saphyr-parser.workspace = true
+sha2.workspace = true
+ssh-key.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+signature = "2"
+similar.workspace = true
+ssh-key = { workspace = true, features = ["ed25519"] }
