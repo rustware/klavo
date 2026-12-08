@@ -1,6 +1,16 @@
-<div class="docs">
+<div class="container docs-layout">
+  <aside class="docs-side">
 {{nav}}
-<article class="prose">{{content}}</article>
+  </aside>
+  <details class="docs-menu">
+    <summary>Docs menu</summary>
+{{nav}}
+  </details>
+  <article class="prose">
+{{content}}
+    <footer class="doc-footer">
 {{prev_next}}
-<a href="{{edit_url}}">Edit this page on GitHub</a>
+      <p class="edit"><a href="{{edit_url}}">Edit this page on GitHub</a></p>
+    </footer>
+  </article>
 </div>

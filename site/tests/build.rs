@@ -560,3 +560,87 @@ fn not_found_page() {
     assert!(page.contains(r#"href="/""#) && page.contains(r#"href="/docs/""#));
     assert!(text_of(&page).contains("This page doesn’t exist."));
 }
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+#[test]
+fn docs_cover_every_command() {
+    let commands =
+        fs::read_to_string(repo_root().join("docs/commands.md")).expect("docs/commands.md");
+    let headings: Vec<&str> = commands.lines().filter(|l| l.starts_with('#')).collect();
+    for name in [
+        "klavo init",
+        "klavo onboard",
+        "klavo whoami",
+        "klavo add",
+        "klavo remove",
+        "klavo grant",
+        "klavo revoke",
+        "klavo group",
+        "klavo machine add",
+        "klavo sync",
+        "klavo status",
+        "klavo set",
+        "klavo edit",
+        "klavo run",
+        "klavo key",
+        "klavo completions",
+    ] {
+        assert!(
+            headings.iter().any(|h| h.contains(name)),
+            "docs/commands.md has no heading for `{name}`"
+        );
+    }
+}
+
+/// Every file under `dir`, recursively.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            out.extend(files_under(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn docs_and_pages_hold_nothing_personal() {
+    let root = repo_root();
+    let mut files = files_under(&root.join("docs"));
+    files.extend(files_under(&root.join("site/pages")));
+    files.extend(files_under(&root.join("site/templates")));
+    // user@host.tld, where the TLD is letters (so `app@1.4.0` isn't one).
+    let email = |w: &str| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+        w.split_once('@').is_some_and(|(user, host)| {
+            let tld = host.rsplit('.').next().unwrap_or_default();
+            !user.is_empty()
+                && host.contains('.')
+                && tld.len() >= 2
+                && tld.chars().all(|c| c.is_ascii_alphabetic())
+                && !user.starts_with("noreply")
+        })
+    };
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        for needle in ["/Users/", "/home/", "C:\\Users"] {
+            assert!(
+                !text.contains(needle),
+                "{} contains {needle}",
+                file.display()
+            );
+        }
+        let found: Vec<&str> = text.split_whitespace().filter(|w| email(w)).collect();
+        assert!(
+            found.is_empty(),
+            "{} contains an email address: {found:?}",
+            file.display()
+        );
+    }
+}

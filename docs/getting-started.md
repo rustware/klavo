@@ -1,1 +1,83 @@
 # Getting started
+
+This page takes you from nothing to an encrypted secret your app can use. It takes about five minutes.
+
+## Install
+
+Pick one:
+
+```sh
+npm i -g klavo        # or run it once with: npx klavo
+cargo install klavo   # builds from source
+```
+
+Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://github.com/rustware/klavo/releases), with checksums. Klavo is a single program: you don't need to install `sops` or `age`.
+
+## Set up a key in your password manager
+
+Klavo doesn't store a key on your disk. Instead, your password manager holds an SSH key, and Klavo asks it to sign a fixed message. Your encryption key is calculated from that signature each time and only kept in memory. Your password manager asks you to approve every signature, with Touch ID, Windows Hello or your master password.
+
+Create a **new Ed25519 SSH key just for Klavo**:
+
+- **1Password:** create an *SSH Key* item of type Ed25519 and turn on 1Password's SSH agent in its developer settings.
+- **Bitwarden:** create an *SSH key* item and turn on the SSH agent in the desktop app's settings.
+- **OpenSSH:** run `ssh-keygen -t ed25519 -f ~/.ssh/klavo` and `ssh-add ~/.ssh/klavo`. This keeps a key file on disk, protected by its passphrase; a password manager is the better choice.
+
+Why a separate key? Your encryption key is derived from it, so replacing it means being onboarded again. A key used for nothing else is also never offered to servers you log in to.
+
+Klavo finds the key on its own: it looks at `SSH_AUTH_SOCK` and at the usual places 1Password and Bitwarden put their agents. Run `klavo key list` to see what it found.
+
+## Set up your repository
+
+In the root of your repository:
+
+```sh
+klavo init
+```
+
+This creates:
+
+- `.sops.yaml`, with a group named `default` that covers `secrets/**`, and you as its only member.
+- `secrets/README.md`, a short note for your teammates on how secrets work in this repo.
+
+Klavo asks your password manager for approval twice: once to derive your key and once to check that your password manager signs the same way every time (see [How Klavo works](concepts.md#your-key)).
+
+Like every command that changes who can read what, `init` creates a branch, commits, pushes it, and prints a link to open a pull request. Merge it. (If you'd rather commit yourself, add `--no-commit`.)
+
+Already using SOPS? `init` adopts your existing `.sops.yaml` instead; see [Adopting an existing `.sops.yaml`](existing-sops.md).
+
+## Add a secret
+
+Create a file and edit it in your editor:
+
+```sh
+klavo edit secrets/app.env
+```
+
+Klavo opens `$EDITOR` on a temporary decrypted copy. Write your values:
+
+```sh
+DATABASE_URL=postgres://app:s3cret@db.internal/app
+STRIPE_KEY=sk_test_123
+```
+
+When you close the editor, Klavo encrypts the file for every member of its group and deletes the temporary copy. To set one value without an editor, use `klavo set` and type the value (it isn't shown) or pipe it in:
+
+```sh
+klavo set secrets/app.env SENTRY_DSN
+```
+
+Commit the encrypted file like any other. It's a standard SOPS file: keys stay readable, values look like `ENC[AES256_GCM,data:…]`.
+
+## Run your app
+
+```sh
+klavo run -- npm run dev
+```
+
+Klavo asks for one approval, decrypts the secrets you can read, and starts your command with them as environment variables. Nothing is written to disk. See [Running your app](run.md) for the details.
+
+## Next
+
+- Invite your team: [Working as a team](team.md).
+- Give CI its own key: [Machines and CI](ci.md).
