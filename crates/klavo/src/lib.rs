@@ -5,5 +5,6 @@
 
 pub mod agent;
 mod error;
+pub mod key;
 
 pub use error::Error;
