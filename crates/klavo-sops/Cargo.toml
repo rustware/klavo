@@ -1,0 +1,13 @@
+[package]
+name = "klavo-sops"
+description = "Read and write SOPS files encrypted for age recipients, compatible with sops"
+keywords = ["sops", "age", "encryption", "secrets"]
+categories = ["cryptography", "encoding"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]

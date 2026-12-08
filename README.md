@@ -1,0 +1,24 @@
+# Klavo
+
+Team secrets that live in your repo, unlocked by your fingerprint.
+
+Klavo keeps your team's secrets encrypted in git with [SOPS](https://github.com/getsops/sops)
+and [age](https://age-encryption.org). Each person's key comes from their password
+manager's SSH agent, so every use is approved with Touch ID or Windows Hello and no key
+file ever sits on disk. Machines such as CI use plain age keys. Klavo manages who can read
+which files, onboarding by pull request, and running your app with the right values.
+
+> **Work in progress.** Klavo isn't released yet.
+
+## Install
+
+Coming soon: `npm i -g klavo` or `cargo install klavo`.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in Klavo by you, as defined in the Apache-2.0 license, shall be dual licensed
+as above, without any additional terms or conditions.

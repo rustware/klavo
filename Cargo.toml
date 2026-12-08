@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/klavo", "crates/klavo-sops"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rustware/klavo"
+homepage = "https://klavo.dev"
+
+[workspace.dependencies]
+klavo-sops = { path = "crates/klavo-sops", version = "0.0.0" }
+aes-gcm = "0.10"
+age = { version = "0.11", features = ["armor"] }
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+rand = "0.8"
+regex = "1"
+saphyr-parser = "0.4"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+zeroize = "1"
