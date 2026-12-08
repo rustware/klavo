@@ -1,5 +1,6 @@
 // Copy buttons: <button data-copy="ID" hidden> copies the text of #ID.
 // Without JavaScript the buttons stay hidden and the command is plain, selectable text.
+// If the clipboard is blocked, the button selects the text so it can be copied by hand.
 (function () {
   if (!navigator.clipboard) return;
   var status = document.createElement("span");
@@ -12,15 +13,23 @@
     var label = button.textContent;
     button.hidden = false;
     button.setAttribute("aria-label", "Copy " + target.textContent);
+    function say(text) {
+      button.textContent = text;
+      status.textContent = text;
+      setTimeout(function () {
+        button.textContent = label;
+        status.textContent = "";
+      }, 2000);
+    }
     button.addEventListener("click", function () {
-      navigator.clipboard.writeText(target.textContent).then(function () {
-        button.textContent = "Copied";
-        status.textContent = "Copied";
-        setTimeout(function () {
-          button.textContent = label;
-          status.textContent = "";
-        }, 2000);
-      });
+      navigator.clipboard.writeText(target.textContent).then(
+        function () { say("Copied"); },
+        function () {
+          // Clipboard blocked (permissions, embedded frames): select the text instead.
+          window.getSelection().selectAllChildren(target);
+          say("Selected");
+        }
+      );
     });
   });
 })();
