@@ -5,39 +5,9 @@ use klavo_sops::cipher::decrypt_value;
 use klavo_sops::stores::{dotenv, json, yaml};
 use klavo_sops::walk::decrypt_tree;
 use klavo_sops::{Metadata, Node};
-use std::path::PathBuf;
-use std::str::FromStr;
+mod common;
 
-fn corpus_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
-}
-
-/// Fixture names with an `encrypted/` file, for the given extensions.
-fn corpus(exts: &[&str]) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(corpus_dir().join("encrypted"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| exts.iter().any(|x| n.ends_with(x)))
-        .collect();
-    names.sort();
-    assert!(!names.is_empty(), "no corpus files for {exts:?}");
-    names
-}
-
-fn read(dir: &str, name: &str) -> String {
-    std::fs::read_to_string(corpus_dir().join(dir).join(name)).unwrap()
-}
-
-/// The test-only identity the corpus is encrypted for.
-fn test_identity() -> age::x25519::Identity {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/compat/test-key.txt");
-    let text = std::fs::read_to_string(path).unwrap();
-    let line = text
-        .lines()
-        .find(|l| l.starts_with("AGE-SECRET-KEY-"))
-        .unwrap();
-    age::x25519::Identity::from_str(line).unwrap()
-}
+use common::{corpus, read, test_identity};
 
 /// Decrypts a parsed document in place and checks its MAC.
 fn decrypt_and_verify(name: &str, doc: &mut Node, meta: &Node) {
@@ -180,5 +150,50 @@ fn yaml_plain_output_like_sops() {
         let (mut doc, meta) = yaml::parse(&read("encrypted", &name)).unwrap();
         decrypt_and_verify(&name, &mut doc, meta.as_ref().unwrap());
         assert_eq!(yaml::emit(&doc, None), read("decrypted", &name), "{name}");
+    }
+}
+
+/// A file with everything random (values, data key, MAC, time) replaced by placeholders.
+fn layout(src: &str) -> String {
+    let enc = regex::Regex::new(r"ENC\[AES256_GCM,[^\]]*\]").unwrap();
+    let stamp = regex::Regex::new(r#"lastmodified: "[^"]*""#).unwrap();
+    let mut out = String::new();
+    let mut in_armor = false;
+    for line in src.lines() {
+        if line.trim() == "-----BEGIN AGE ENCRYPTED FILE-----" {
+            in_armor = true;
+        }
+        if !in_armor {
+            out.push_str(&stamp.replace_all(&enc.replace_all(line, "ENC[]"), "lastmodified: T"));
+            out.push('\n');
+        }
+        if line.trim() == "-----END AGE ENCRYPTED FILE-----" {
+            in_armor = false;
+        }
+    }
+    out
+}
+
+#[test]
+fn yaml_encrypt_layout_like_sops() {
+    use klavo_sops::{Format, PlainDoc, Rules, SopsFile};
+    let recipients = [common::test_recipient()];
+    let now = time::OffsetDateTime::now_utc();
+    for name in corpus(&[".yaml"]) {
+        let rules = if name.ends_with(".regex.yaml") {
+            Rules {
+                encrypted_regex: Some("^(data|stringData)$".into()),
+                ..Rules::default()
+            }
+        } else {
+            Rules::sops_default()
+        };
+        let doc = PlainDoc::parse(Format::Yaml, &read("plain", &name)).unwrap();
+        let file = SopsFile::encrypt(&doc, &rules, &recipients, now).unwrap();
+        assert_eq!(
+            layout(&file.to_string()),
+            layout(&read("encrypted", &name)),
+            "{name}"
+        );
     }
 }
