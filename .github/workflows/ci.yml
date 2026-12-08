@@ -54,3 +54,6 @@ jobs:
       - run: cargo test -p klavo-sops --test live_sops
         env:
           KLAVO_LIVE_SOPS: "1"
+      - run: cargo test -p klavo --test live_sops_config
+        env:
+          KLAVO_LIVE_SOPS: "1"

@@ -13,15 +13,20 @@ homepage = "https://klavo.dev"
 [workspace.dependencies]
 klavo-sops = { path = "crates/klavo-sops", version = "0.0.0" }
 aes-gcm = "0.10"
+bech32 = "0.11"
 age = { version = "0.11", features = ["armor"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
+hkdf = "0.12"
 rand = "0.8"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 regex = "1"
+regex-automata = "0.4"
 saphyr-parser = "0.4"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+similar = "2"
+ssh-key = { version = "0.6", default-features = false, features = ["std"] }
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }

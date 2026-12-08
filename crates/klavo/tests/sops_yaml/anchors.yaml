@@ -1,0 +1,5 @@
+keys:
+  - &ops age19yc6mv45nd86kd5fkjuu7rj0d2hk2pnarcxkz8wsjltaz79lj4us4p540a
+creation_rules:
+  - path_regex: ^ops/
+    age: *ops

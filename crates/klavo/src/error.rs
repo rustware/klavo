@@ -1,0 +1,113 @@
+//! Errors. None of them carries a secret value or a private key.
+
+/// Everything that can go wrong in Klavo's library.
+#[derive(thiserror::Error, Debug)]
+pub enum Error {
+    /// Talking to an SSH agent failed.
+    #[error("can't talk to the SSH agent at {location}: {source}")]
+    AgentIo {
+        location: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The SSH agent answered something that isn't valid.
+    #[error("the SSH agent at {location} sent an answer Klavo can't read: {reason}")]
+    AgentProtocol { location: String, reason: String },
+    /// The SSH agent declined to sign (often: the approval prompt was cancelled).
+    #[error(
+        "the SSH agent at {location} didn't sign: the approval was declined or the key isn't available"
+    )]
+    SignRefused { location: String },
+    /// Only Ed25519 SSH keys can hold an age key.
+    #[error("the SSH key {fingerprint} isn't an Ed25519 key; Klavo needs an Ed25519 key")]
+    NotEd25519 { fingerprint: String },
+    /// The agent's signature isn't an Ed25519 signature.
+    #[error(
+        "the SSH agent at {location} returned a signature that isn't a valid Ed25519 signature"
+    )]
+    BadSignature { location: String },
+    /// Two signatures of the same message differ.
+    #[error(
+        "the SSH agent signs differently each time with {fingerprint}, so it can't hold a stable age key"
+    )]
+    NotDeterministic { fingerprint: String },
+    /// Keys of more than one listed person are in the agents.
+    #[error("your SSH agents hold keys of several people listed in .sops.yaml ({}); Klavo won't guess which one is you", names.join(", "))]
+    KeysOfSeveralPeople { names: Vec<String> },
+    /// The requested key isn't in any agent.
+    #[error("no SSH agent holds the key {fingerprint}")]
+    KeyNotFound { fingerprint: String },
+    /// The derived key isn't the one listed for this person.
+    #[error("the age key derived from your SSH key isn't the one .sops.yaml lists for {name}")]
+    KeyMismatch { name: String },
+    /// A line that should be an age secret key isn't one.
+    #[error("{origin}, line {line}: not an age secret key (AGE-SECRET-KEY-1…)")]
+    BadAgeKey { origin: String, line: usize },
+    /// An age key file can't be read.
+    #[error("can't read the age key file {path}: {source}")]
+    KeyFile {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// A group path isn't a glob Klavo supports.
+    #[error("the path pattern `{glob}` can't be used: {reason}")]
+    BadGlob { glob: String, reason: String },
+    /// The `klavo:` section is from a newer Klavo.
+    #[error(
+        "the klavo section of .sops.yaml is version {found}; this Klavo understands version 1, so update Klavo"
+    )]
+    UnsupportedVersion { found: u32 },
+    /// A name with characters Klavo doesn't allow.
+    #[error(
+        "`{name}` can't be used as a name: use lowercase letters, digits, `-` and `_`, starting with a letter, at most 32 characters (and not `null`, `true` or `false`)"
+    )]
+    BadName { name: String },
+    /// The name is taken.
+    #[error("the name `{name}` is already used")]
+    DuplicateName { name: String },
+    /// The key is already listed for someone else.
+    #[error("{name}'s key is already listed for {other}")]
+    DuplicateKey { name: String, other: String },
+    /// A key that isn't valid.
+    #[error("{name}: {reason}")]
+    BadKey { name: String, reason: String },
+    /// No person or machine by that name.
+    #[error("no person or machine named `{name}`")]
+    UnknownMember { name: String },
+    /// No group by that name.
+    #[error("no group named `{name}`")]
+    UnknownGroup { name: String },
+    #[error("{name} is already in {group}")]
+    AlreadyMember { name: String, group: String },
+    #[error("{name} isn't in {group}")]
+    NotMember { name: String, group: String },
+    /// Removing them would leave a group nobody can decrypt.
+    #[error("{name} is the last member of {group}; add someone else to {group} first")]
+    LastMember { name: String, group: String },
+    #[error("the group {group} has no members")]
+    EmptyGroup { group: String },
+    #[error("the group {group} has no paths")]
+    NoPaths { group: String },
+    /// A file would belong to two groups.
+    #[error("the groups {a} and {b} overlap{}", file.as_ref().map(|f| format!(": `{f}` matches both")).unwrap_or_else(|| ": a file could match both".into()))]
+    GroupsOverlap {
+        a: String,
+        b: String,
+        file: Option<String>,
+    },
+    /// `.sops.yaml` isn't something Klavo can read.
+    #[error(".sops.yaml{}: {reason}", line.map(|l| format!(", line {l}")).unwrap_or_default())]
+    SopsYaml { line: Option<usize>, reason: String },
+    /// A creation rule's `path_regex` doesn't compile.
+    #[error(".sops.yaml: creation rule {} has a path_regex that isn't a valid regex: {reason}", index + 1)]
+    BadRegex { index: usize, reason: String },
+    /// The rewritten `.sops.yaml` didn't come out as intended; nothing was written.
+    #[error("Klavo stopped before changing .sops.yaml: {reason}. Nothing was written")]
+    EditCheck { reason: String },
+    /// `creation_rules` is written as a flow list (`[ … ]`).
+    #[error(
+        ".sops.yaml writes creation_rules as `[ … ]`; rewrite it as a list with one `- ` item per line so Klavo can add its rules"
+    )]
+    FlowRules,
+}

@@ -1,0 +1,8 @@
+creation_rules:
+  - path_regex: ^prod/
+    kms: arn:aws:kms:eu-west-1:000000000000:key/00000000-0000-0000-0000-000000000000
+  - path_regex: ^shared/
+    key_groups:
+      - age:
+          - age1lnn4jyawqaqn6cytq3lqdfymkwut8nyqft9e298p5hwfemyr9elq2gqlnj
+  - age: age1u69qe8vxc932u2hf2d4uf7z4hxddah2ml93yc3ghya7y0j6zsa9q8r4q0d
