@@ -59,7 +59,7 @@ impl Writer {
             let entry = entries[i];
             i += 1;
             if let Entry::Comment(c) = entry {
-                self.own_line(c, is_list, col);
+                self.own_line(c, is_list, col, &mut prefix);
                 continue;
             }
             let mut inline = Vec::new();
@@ -71,7 +71,7 @@ impl Writer {
                 if self.stays_inline(c, is_list) {
                     inline.push(c);
                 } else {
-                    self.own_line(c, is_list, col);
+                    self.own_line(c, is_list, col, &mut prefix);
                 }
             }
             let start = prefix.take().unwrap_or_else(|| indent(col));
@@ -93,7 +93,7 @@ impl Writer {
         match value {
             Node::Map(es) | Node::List(es) if has_values(&refs(es)) => {
                 for c in inline {
-                    self.own_line(c, true, col);
+                    self.own_line(c, true, col, &mut None);
                 }
                 let is_list = matches!(value, Node::List(_));
                 self.entries(&refs(es), is_list, col + 2, Some(format!("{line} ")));
@@ -144,7 +144,7 @@ impl Writer {
     fn comments_only(&mut self, entries: &[&Entry], is_list: bool, col: usize) {
         for e in entries {
             if let Entry::Comment(c) = e {
-                self.own_line(c, is_list, col);
+                self.own_line(c, is_list, col, &mut None);
             }
         }
     }
@@ -154,13 +154,16 @@ impl Writer {
     }
 
     /// A comment on its own line; in an encrypted file's list, sops writes an
-    /// encrypted comment as a list item.
-    fn own_line(&mut self, c: &Comment, is_list: bool, col: usize) {
-        self.out.push_str(&indent(col));
+    /// encrypted comment as a list item, which then takes a pending `prefix`
+    /// (the parent's `- `) like any other item.
+    fn own_line(&mut self, c: &Comment, is_list: bool, col: usize, prefix: &mut Option<String>) {
         if self.encrypted && is_list && is_enc(&c.text) {
+            let start = prefix.take().unwrap_or_else(|| indent(col));
+            self.out.push_str(&start);
             self.out.push_str("- ");
             self.out.push_str(&scalar_str(&c.text, col + 2, false).0);
         } else {
+            self.out.push_str(&indent(col));
             self.out.push('#');
             self.out.push_str(&c.text);
         }
@@ -677,6 +680,27 @@ mod tests {
             "m:\n    a: 1x\nl:\n    - name: x\n      deep:\n        z: v\n    - - a\n      - b\ne: []\nf: {}\n"
         );
         assert_eq!(emit(&Node::Map(vec![]), None), "{}\n");
+    }
+
+    #[test]
+    fn encrypted_comment_first_in_nested_list_takes_the_dash() {
+        let enc = "ENC[AES256_GCM,data:a,iv:b,tag:c,type:comment]";
+        let inner = Node::List(vec![
+            Entry::Comment(Comment {
+                text: enc.into(),
+                inline: false,
+            }),
+            Entry::Item(s("x")),
+        ]);
+        let doc = Node::Map(vec![Entry::Pair(
+            "l".into(),
+            Node::List(vec![Entry::Item(inner)]),
+        )]);
+        let meta = Node::Map(vec![Entry::Pair("version".into(), s("3.13.3"))]);
+        assert_eq!(
+            emit(&doc, Some(&meta)),
+            format!("l:\n    - - {enc}\n      - x\nsops:\n    version: 3.13.3\n")
+        );
     }
 
     #[test]
