@@ -8,4 +8,4 @@ pub use install::{Source, from_override, install, installed_path, klavo_home};
 pub use pin::Pin;
 
 #[doc(hidden)]
-pub use install::install_with_cap;
+pub use install::{install_with_body_timeout, install_with_cap};

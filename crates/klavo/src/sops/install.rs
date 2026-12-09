@@ -22,6 +22,11 @@ const DEFAULT_BASE_URL: &str = "https://github.com/getsops/sops/releases/downloa
 /// The most Klavo reads from a download: far above any real release.
 const MAX_DOWNLOAD: u64 = 200 * 1024 * 1024;
 
+/// How long the whole body may take to arrive. 15 minutes allows about
+/// 55 KB/s for the roughly 48 MB release file; a server that stalls after
+/// its headers is given up on after that.
+const BODY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 /// Unfinished downloads older than this are leftovers of a crashed run.
 const STALE_PART: Duration = Duration::from_secs(60 * 60);
 
@@ -84,6 +89,18 @@ pub fn install(
     install_with_cap(home, pin, source, on_download, MAX_DOWNLOAD)
 }
 
+/// [`install`] with a shorter limit on how long the body may take, for tests.
+#[doc(hidden)]
+pub fn install_with_body_timeout(
+    home: &Path,
+    pin: &Pin,
+    source: &Source,
+    on_download: &mut dyn FnMut(u64),
+    body_timeout: Duration,
+) -> Result<PathBuf, Error> {
+    install_with_limits(home, pin, source, on_download, MAX_DOWNLOAD, body_timeout)
+}
+
 /// [`install`] with a lower size limit, for tests.
 #[doc(hidden)]
 pub fn install_with_cap(
@@ -92,6 +109,17 @@ pub fn install_with_cap(
     source: &Source,
     on_download: &mut dyn FnMut(u64),
     max_bytes: u64,
+) -> Result<PathBuf, Error> {
+    install_with_limits(home, pin, source, on_download, max_bytes, BODY_TIMEOUT)
+}
+
+fn install_with_limits(
+    home: &Path,
+    pin: &Pin,
+    source: &Source,
+    on_download: &mut dyn FnMut(u64),
+    max_bytes: u64,
+    body_timeout: Duration,
 ) -> Result<PathBuf, Error> {
     let dest = installed_path(home, pin);
     if dest.is_file() {
@@ -115,7 +143,10 @@ pub fn install_with_cap(
         cause: term::clean_line(cause).into_owned(),
     };
 
-    let response = agent().get(&url).call().map_err(|e| fail(&e.to_string()))?;
+    let response = agent(body_timeout)
+        .get(&url)
+        .call()
+        .map_err(|e| fail(&e.to_string()))?;
     let length = response.body().content_length();
     if length.is_some_and(|n| n > max_bytes) {
         return Err(fail(&format!(
@@ -191,7 +222,7 @@ impl Drop for Part {
     }
 }
 
-fn agent() -> ureq::Agent {
+fn agent(body_timeout: Duration) -> ureq::Agent {
     // Newer rustls versions mark this provider deprecated for lacking
     // post-quantum key exchange, which a checksum-pinned download doesn't need.
     #[allow(deprecated)]
@@ -205,6 +236,7 @@ fn agent() -> ureq::Agent {
         .tls_config(tls)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_recv_body(Some(body_timeout))
         .build()
         .into()
 }

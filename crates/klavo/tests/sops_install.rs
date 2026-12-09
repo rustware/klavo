@@ -4,7 +4,10 @@ mod common;
 
 use common::http::{Reply, Server, refused_url};
 use klavo::Error;
-use klavo::sops::{Pin, Source, from_override, install, install_with_cap, installed_path, pin};
+use klavo::sops::{
+    Pin, Source, from_override, install, install_with_body_timeout, install_with_cap,
+    installed_path, pin,
+};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -132,6 +135,29 @@ fn oversized_download_is_refused() {
     let err =
         install_with_cap(&home, &pin, &source(&server), &mut no_progress(), 1024).unwrap_err();
     assert!(matches!(err, Error::SopsDownload { .. }), "{err}");
+    assert!(!installed_path(&home, &pin).exists());
+    assert_eq!(
+        entries(installed_path(&home, &pin).parent().unwrap()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn stalled_body_times_out() {
+    let server = Server::start(Reply::Stall);
+    let home = home("sops-stall");
+    let pin = test_pin();
+    let started = std::time::Instant::now();
+    let err = install_with_body_timeout(
+        &home,
+        &pin,
+        &source(&server),
+        &mut no_progress(),
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::SopsDownload { .. }), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
     assert!(!installed_path(&home, &pin).exists());
     assert_eq!(
         entries(installed_path(&home, &pin).parent().unwrap()),

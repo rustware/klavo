@@ -15,6 +15,9 @@ pub enum Reply {
     NotFound,
     /// Close the connection without answering.
     Drop,
+    /// Send headers promising a body and a few bytes of it, then go quiet
+    /// for a few seconds.
+    Stall,
 }
 
 pub struct Server {
@@ -109,6 +112,14 @@ fn handle(mut stream: TcpStream, reply: &Reply, seen: &Mutex<Vec<String>>) -> st
             )?;
         }
         Reply::Drop => {}
+        Reply::Stall => {
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nabc"
+            )?;
+            stream.flush()?;
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
     }
     Ok(())
 }
