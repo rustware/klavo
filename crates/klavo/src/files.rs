@@ -99,32 +99,37 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
     for path in ws.files()? {
         let group = klavo.group_for(&path).map(|g| g.name.clone());
         let format = Format::from_path(Path::new(&path));
-        let text = match ws.read(&path) {
-            Ok(Some(text)) => text,
-            Ok(None) => continue,
-            // Not text. Files sops stores whole or as INI are any kind of
-            // file, so a binary one is no sops file and not Klavo's business.
-            Err(Error::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::InvalidData
-                    && matches!(format, Format::Ini | Format::Binary) =>
-            {
-                continue;
+        let text = if matches!(format, Format::Ini | Format::Binary) {
+            // Any file can be INI or binary to sops, so most of them are not
+            // sops files: look at the size and the first bytes before reading.
+            match ws.read_candidate(&path, format == Format::Binary)? {
+                Some(text) => text,
+                None => continue,
             }
-            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData => {
-                let reason = reason_of(format, &klavo_sops::Error::Unsupported("not text".into()));
-                if group.is_none() {
+        } else {
+            match ws.read(&path) {
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
+                // Not text: it can't be a sops file.
+                Err(Error::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::InvalidData =>
+                {
+                    let reason =
+                        reason_of(format, &klavo_sops::Error::Unsupported("not text".into()));
+                    if group.is_none() {
+                        continue;
+                    }
+                    out.push(SecretFile {
+                        path,
+                        format,
+                        group,
+                        recipients: Vec::new(),
+                        state: FileState::Unreadable { reason },
+                    });
                     continue;
                 }
-                out.push(SecretFile {
-                    path,
-                    format,
-                    group,
-                    recipients: Vec::new(),
-                    state: FileState::Unreadable { reason },
-                });
-                continue;
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
         };
         let (recipients, state) = match Metadata::read(format, &text) {
             Ok(meta) => (

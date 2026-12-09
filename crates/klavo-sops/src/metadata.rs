@@ -166,7 +166,7 @@ fn ini(text: &str) -> Result<Metadata, Error> {
             continue;
         }
         if let Some((key, value)) = line.split_once('=') {
-            fields.push((key.trim(), value.trim()));
+            fields.push((key.trim(), unquote(value.trim())));
         }
     }
     if !found {
@@ -245,6 +245,20 @@ fn ini(text: &str) -> Result<Metadata, Error> {
         non_age,
         extra: Vec::new(),
     })
+}
+
+/// An INI value without the quotes sops's INI writer adds around values that
+/// hold `#`, `;` or a backtick: `` `…` `` or `"""…"""`.
+fn unquote(value: &str) -> &str {
+    for quote in ["\"\"\"", "`"] {
+        if let Some(inner) = value
+            .strip_prefix(quote)
+            .and_then(|v| v.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    value
 }
 
 fn scalar_text(n: &Node) -> Option<String> {
@@ -365,6 +379,25 @@ mod tests {
         assert!(!m.age_only());
         assert_eq!(m.non_age, vec!["kms".to_string()]);
         assert_eq!(m.to_node(), n);
+    }
+
+    #[test]
+    fn ini_with_crlf_and_sops_section_not_last() {
+        let text = "[sops]\r\nage__list_0__map_recipient = age1abc\r\nage__list_0__map_enc = x\\ny\r\nencrypted_regex = `^(a#b)$`\r\nlastmodified = 2026-01-02T03:04:05Z\r\nmac = ENC[m]\r\nversion = 3.13.3\r\n\r\n[db]\r\nage__list_9__map_recipient = age1other\r\nA = 1\r\n";
+        let m = Metadata::read(Format::Ini, text).unwrap();
+        assert_eq!(m.age.len(), 1);
+        assert_eq!(m.age[0].recipient, "age1abc");
+        assert_eq!(m.age[0].enc, "x\ny");
+        assert_eq!(m.rules.encrypted_regex.as_deref(), Some("^(a#b)$"));
+        assert_eq!(m.version, "3.13.3");
+    }
+
+    #[test]
+    fn ini_values_are_unquoted() {
+        assert_eq!(unquote("`a#b`"), "a#b");
+        assert_eq!(unquote("\"\"\"a`b\"\"\""), "a`b");
+        assert_eq!(unquote("plain"), "plain");
+        assert_eq!(unquote("`"), "`");
     }
 
     #[test]

@@ -26,3 +26,13 @@ sops encrypt --age $K1,$K2 --input-type binary --output-type binary plain.key > 
 
 `sample.key` carries no rules: sops ignores every encryption selector for a file it stores
 whole, and writes none of them into its metadata.
+
+Two more INI files, from the same plaintext (`[db]`, `A = one`, `C = three`):
+
+```sh
+sops encrypt --age $K1,$K2 plain.ini > default.ini
+sops encrypt --age $K1,$K2 --encrypted-regex '^(A#B|C)$' plain.ini > hash.ini
+```
+
+`default.ini` has sops's default rules. In `hash.ini` sops wraps the regex in backticks
+(``encrypted_regex = `^(A#B|C)$` ``), because it contains `#`; the reader removes them.

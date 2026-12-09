@@ -353,3 +353,45 @@ fn ini_and_binary_files_for_unknown_or_non_age_keys() {
         &FileState::NonAge
     );
 }
+
+/// What real sops writes for an INI file with default rules, with its two
+/// recipients swapped for the group's members.
+#[test]
+fn ini_written_by_sops_with_default_rules_is_up_to_date() {
+    let (repo, t) = repo_with_config();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../klavo-sops/tests/metadata/default.ini");
+    let text = std::fs::read_to_string(fixture)
+        .unwrap()
+        .replace(
+            "age19knczmy3u95jdm3x3g2ghhr70ec4g75y5dd3artc2e0cnw40sazsdpxtem",
+            &Team::pub_of(&t.ana),
+        )
+        .replace(
+            "age1rzg9nf5epv8csjq29fdg4ym77jm2kq5ffsa660q4naq2k0lddfws0hl4pl",
+            &Team::pub_of(&t.ci),
+        );
+    repo.write("secrets/staging/app.ini", &text);
+    let files = scan_repo(&repo);
+    assert_eq!(
+        state_of(&files, "secrets/staging/app.ini"),
+        &FileState::UpToDate
+    );
+}
+
+#[test]
+fn large_and_non_json_files_are_skipped_without_reading() {
+    let (repo, t) = repo_with_config();
+    repo.write(
+        "secrets/staging/ok.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci]),
+    );
+    let dir = repo.path().join("secrets/staging");
+    // 20 MiB of `{`: over the limit, and it would parse as nothing useful.
+    std::fs::write(dir.join("big.bin"), vec![b'{'; 20 * 1024 * 1024]).unwrap();
+    std::fs::write(dir.join("logo.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+    std::fs::write(dir.join("big.ini"), vec![b'a'; 20 * 1024 * 1024]).unwrap();
+    let files = scan_repo(&repo);
+    let listed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(listed, ["secrets/staging/ok.yaml"]);
+}

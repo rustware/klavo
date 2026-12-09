@@ -89,3 +89,12 @@ fn from_path_follows_sops() {
         assert_eq!(Format::from_path(Path::new(name)), format, "{name}");
     }
 }
+
+#[test]
+fn ini_default_rules_and_quoted_regex_read_back_exactly() {
+    let default = Metadata::read(Format::Ini, &fixture("default.ini")).unwrap();
+    assert_eq!(default.rules, Rules::sops_default());
+    let hash = Metadata::read(Format::Ini, &fixture("hash.ini")).unwrap();
+    assert_eq!(hash.rules.encrypted_regex.as_deref(), Some("^(A#B|C)$"));
+    assert_eq!(hash.rules.unencrypted_suffix, None);
+}
