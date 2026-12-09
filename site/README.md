@@ -18,7 +18,7 @@ npm run preview   # serves dist/ the way Cloudflare does (wrangler dev)
 - `src/site.config.mjs`: the site URL, the docs sidebar order (`DOC_PAGES`) and the `LAUNCHED` switch.
 - `src/styles/tokens.css`: fonts and color tokens shared by the homepage (`home.css`) and the docs (`starlight.css`).
 - `public/`: copied as is (fonts, favicon, the copy-button script).
-- `wrangler.jsonc`: the Cloudflare deploy (static assets only, no Worker script).
+- `wrangler.jsonc`: the Cloudflare deploy (static assets only, no Worker script), served at `klavo.dev`.
 - `scripts/check.mjs`, `test/`: checks and tests that `npm run build` runs.
 
 ## Writing docs
