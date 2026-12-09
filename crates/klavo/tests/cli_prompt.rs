@@ -1,5 +1,6 @@
 use klavo::cli::prompt::{
     TermEvent::*, confirm_answer, edit_again_answer, pick_answer, read_secret_line, settle,
+    wait_steps,
 };
 use std::time::Duration;
 
@@ -136,4 +137,75 @@ fn edit_again_is_yes_unless_n_is_typed() {
     assert!(!edit_again_answer(&[Key('n'), Enter]));
     assert!(!edit_again_answer(&[Key('N'), Enter]));
     assert!(edit_again_answer(&[Key('n'), Backspace, Enter]));
+}
+
+/// Off Unix there is no terminal check, so crossterm itself must wait out
+/// the time: one poll with (nearly) the whole timeout, not a spin.
+#[test]
+fn off_unix_crossterm_waits_the_whole_time() {
+    let mut polls: Vec<Duration> = Vec::new();
+    let mut checks = 0;
+    let got = wait_steps(
+        false,
+        Duration::from_millis(100),
+        &mut |_| {
+            checks += 1;
+            Ok(true)
+        },
+        &mut |d| {
+            polls.push(d);
+            Ok(false)
+        },
+    )
+    .unwrap();
+    assert!(!got);
+    assert_eq!(polls.len(), 1, "{} polls", polls.len());
+    assert!(polls[0] >= Duration::from_millis(90), "{:?}", polls[0]);
+    assert_eq!(checks, 0);
+}
+
+/// On Unix crossterm is never left to wait (it can spin on a dead
+/// terminal); the terminal check does the waiting.
+#[test]
+fn on_unix_the_terminal_check_waits_and_crossterm_never_does() {
+    let mut polls: Vec<Duration> = Vec::new();
+    let mut waits: Vec<Duration> = Vec::new();
+    let got = wait_steps(
+        true,
+        Duration::from_millis(30),
+        &mut |d| {
+            waits.push(d);
+            std::thread::sleep(d);
+            Ok(false)
+        },
+        &mut |d| {
+            polls.push(d);
+            Ok(false)
+        },
+    )
+    .unwrap();
+    assert!(!got);
+    assert!(polls.iter().all(|d| d.is_zero()), "{polls:?}");
+    assert!(waits.iter().any(|d| !d.is_zero()), "{waits:?}");
+    assert!(polls.len() <= 3, "{} polls", polls.len());
+}
+
+#[test]
+fn a_ready_event_or_a_hang_up_ends_the_wait() {
+    for unix in [true, false] {
+        let got = wait_steps(
+            unix,
+            Duration::from_secs(5),
+            &mut |_| Ok(false),
+            &mut |_| Ok(true),
+        );
+        assert!(got.unwrap());
+    }
+    let hung_up = wait_steps(
+        true,
+        Duration::from_secs(5),
+        &mut |_| Err(klavo::Error::Cancelled),
+        &mut |_| panic!("crossterm asked after a hang-up"),
+    );
+    assert!(matches!(hung_up, Err(klavo::Error::Cancelled)));
 }

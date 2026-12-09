@@ -219,27 +219,49 @@ fn terminal_ready(timeout: Duration) -> Result<bool, Error> {
     Ok(fd.revents & libc::POLLIN != 0)
 }
 
-/// Elsewhere crossterm's own wait is used.
+/// Elsewhere there is no terminal check: [`wait_steps`] never calls this,
+/// and crossterm's own wait is used.
 #[cfg(not(unix))]
 fn terminal_ready(_timeout: Duration) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Whether an event can be read within `timeout`, checking the terminal
-/// before every call into crossterm. Events crossterm already holds come
-/// first, without waiting.
+/// Whether an event can be read within `timeout`. On Unix the terminal is
+/// checked before every call into crossterm; see [`wait_steps`].
 fn wait_event(timeout: Duration) -> Result<bool, Error> {
+    wait_steps(cfg!(unix), timeout, &mut terminal_ready, &mut |t| {
+        event::poll(t).map_err(io_err)
+    })
+}
+
+/// The steps of [`wait_event`], with the terminal check (`ready`) and
+/// crossterm's poll (`poll`) passed in.
+///
+/// - On Unix, crossterm can spin forever on a hung-up terminal, so it is
+///   only ever polled without waiting: events it already holds come first,
+///   and the terminal check does the waiting and notices a hang-up.
+/// - Elsewhere there is no terminal check: crossterm waits, once, for the
+///   whole `timeout`.
+pub fn wait_steps(
+    unix: bool,
+    timeout: Duration,
+    ready: &mut dyn FnMut(Duration) -> Result<bool, Error>,
+    poll: &mut dyn FnMut(Duration) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    if !unix {
+        return poll(timeout);
+    }
     let deadline = Instant::now() + timeout;
     loop {
-        terminal_ready(Duration::ZERO)?;
-        if event::poll(Duration::ZERO).map_err(io_err)? {
+        ready(Duration::ZERO)?;
+        if poll(Duration::ZERO)? {
             return Ok(true);
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Ok(false);
         }
-        terminal_ready(left)?;
+        ready(left)?;
     }
 }
 
