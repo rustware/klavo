@@ -55,6 +55,10 @@ fn round_trips_every_format() {
             // sops normalises YAML; a second round trip must agree with the first.
             let again = encrypt(&sops, &back, format, &[&id]);
             assert_eq!(decrypt(&sops, &again, format, &id).unwrap(), back);
+        } else if format == Format::Ini {
+            // sops ends INI lines with `\r\n` on Windows.
+            let back = String::from_utf8(back).unwrap().replace("\r\n", "\n");
+            assert_eq!(back.as_bytes(), plain, "{format:?}");
         } else {
             assert_eq!(back, plain, "{format:?}");
         }

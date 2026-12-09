@@ -120,6 +120,9 @@ pub fn sops_binary(content: &str, keys: &[String]) -> String {
 
 /// What sops writes for an `.ini` file: values encrypted in place, and the
 /// metadata flattened into a `[sops]` section.
+///
+/// sops ends INI lines with `\r\n` on Windows; the text is returned with
+/// `\n` everywhere, so tests can edit it the same way on every system.
 pub fn sops_ini(keys: &[String]) -> String {
     encrypt_for_keys(
         Format::Ini,
@@ -127,6 +130,7 @@ pub fn sops_ini(keys: &[String]) -> String {
         &Rules::sops_default(),
         keys,
     )
+    .replace("\r\n", "\n")
 }
 
 /// The file at `path` decrypted by the real `sops` with `id`, as text; the
