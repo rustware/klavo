@@ -18,8 +18,12 @@ use crate::term::clean_line;
 
 /// Why a file wasn't decrypted.
 pub(super) enum Refused {
-    /// Its metadata lists keys that aren't age keys, which `sops` would try.
-    NonAge,
+    /// Its metadata lists keys that aren't age keys, which `sops` would try,
+    /// or, with `unchecked_syntax`, it is an INI file whose key list Klavo
+    /// can't check.
+    NonAge {
+        unchecked_syntax: bool,
+    },
     /// It has no sops metadata Klavo can read.
     NotSops,
     Sops(SopsFailure),
@@ -55,7 +59,9 @@ pub(super) fn decrypt(
 fn checked_copy(format: Format, text: &str) -> Result<tempfile::NamedTempFile, Refused> {
     let meta = Metadata::read(format, text).map_err(|_| Refused::NotSops)?;
     if !meta.age_only() {
-        return Err(Refused::NonAge);
+        return Err(Refused::NonAge {
+            unchecked_syntax: meta.unchecked_syntax_only(),
+        });
     }
     let failed = |e: std::io::Error| {
         Refused::Sops(SopsFailure::Failed {
@@ -173,7 +179,7 @@ fn check_output(
 ) -> Result<(), &'static str> {
     let meta = Metadata::read(format, text).map_err(|_| "has no sops metadata Klavo can read")?;
     if !meta.age_only() {
-        return Err("is also encrypted for keys that aren't age keys");
+        return Err(crate::files::non_age_reason(meta.unchecked_syntax_only()));
     }
     let have: BTreeSet<&str> = meta.age.iter().map(|s| s.recipient.as_str()).collect();
     let want: BTreeSet<&str> = recipients.iter().map(String::as_str).collect();
@@ -312,7 +318,9 @@ mod tests {
             assert!(
                 matches!(
                     decrypt(&sops, Format::Yaml, &text, &keys),
-                    Err(Refused::NonAge)
+                    Err(Refused::NonAge {
+                        unchecked_syntax: false
+                    })
                 ),
                 "{extra}"
             );
@@ -326,7 +334,12 @@ mod tests {
                 &keys,
             );
             assert!(
-                matches!(rekeyed, Err(Rekey::Refused(Refused::NonAge))),
+                matches!(
+                    rekeyed,
+                    Err(Rekey::Refused(Refused::NonAge {
+                        unchecked_syntax: false
+                    }))
+                ),
                 "{extra}"
             );
         }

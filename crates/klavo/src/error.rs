@@ -130,9 +130,13 @@ pub enum Error {
     },
     /// A file with non-age keys would fall into a group Klavo manages.
     #[error(
-        "`{file}` is also encrypted for keys that aren't age keys (KMS, PGP), so Klavo can't manage it in the group {group}: move it out of {group}'s paths or narrow the paths, then run the command again"
+        "`{file}` {why}, so Klavo can't manage it in the group {group}: move it out of {group}'s paths or narrow the paths, then run the command again"
     )]
-    NonAgeInGroup { group: String, file: String },
+    NonAgeInGroup {
+        group: String,
+        file: String,
+        why: &'static str,
+    },
     /// Removing a group would leave its files with their old recipients.
     #[error(
         "the group {group} still has files ({}): move or delete these files first, or give another group their paths, then run the command again",

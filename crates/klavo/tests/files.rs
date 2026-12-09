@@ -151,10 +151,22 @@ fn non_age_files() {
     let files = scan_repo(&repo);
     assert_eq!(
         state_of(&files, "secrets/staging/kms.yaml"),
-        &FileState::NonAge
+        &FileState::NonAge {
+            unchecked_syntax: false
+        }
     );
-    assert_eq!(state_of(&files, "other/kms.yaml"), &FileState::NonAge);
-    assert!(!FileState::NonAge.needs_attention());
+    assert_eq!(
+        state_of(&files, "other/kms.yaml"),
+        &FileState::NonAge {
+            unchecked_syntax: false
+        }
+    );
+    assert!(
+        !FileState::NonAge {
+            unchecked_syntax: false
+        }
+        .needs_attention()
+    );
     // In a group's paths, it needs a person's attention; outside, it doesn't.
     let file = |p: &str| files.iter().find(|f| f.path == p).unwrap();
     assert_eq!(
@@ -350,7 +362,9 @@ fn ini_and_binary_files_for_unknown_or_non_age_keys() {
     }
     assert_eq!(
         state_of(&files, "secrets/staging/kms.ini"),
-        &FileState::NonAge
+        &FileState::NonAge {
+            unchecked_syntax: false
+        }
     );
 }
 

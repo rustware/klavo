@@ -1762,7 +1762,12 @@ fn an_unknown_key_type_is_the_same_to_every_command() {
     let (mut unlock, _) = unlock_as(1);
     let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
     let file = status.files.iter().find(|f| f.path == path).unwrap();
-    assert_eq!(file.state, FileState::NonAge);
+    assert_eq!(
+        file.state,
+        FileState::NonAge {
+            unchecked_syntax: false
+        }
+    );
     let p = plan(&fx, &mut unlock);
     let blocked: Vec<&str> = p.blocked.iter().map(|(f, _)| f.as_str()).collect();
     assert_eq!(blocked, [path]);
@@ -1818,7 +1823,12 @@ fn ini_with_a_kms_key_behind_a_lookalike_section_never_reaches_sops() {
     let (mut unlock, _) = unlock_as(1);
     let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
     let file = status.files.iter().find(|f| f.path == path).unwrap();
-    assert_eq!(file.state, FileState::NonAge);
+    assert_eq!(
+        file.state,
+        FileState::NonAge {
+            unchecked_syntax: false
+        }
+    );
 
     let asked = Cell::new(0);
     let mut sops = counted(&asked);
@@ -1835,4 +1845,34 @@ fn ini_with_a_kms_key_behind_a_lookalike_section_never_reaches_sops() {
     .unwrap();
     assert_eq!(asked.get(), 0, "sops was asked for");
     assert_eq!(fx.read(path), before);
+}
+
+/// A file refused only for INI syntax Klavo can't check is blocked with that
+/// reason, never one that names other keys.
+#[test]
+fn ini_with_syntax_klavo_cant_check_is_blocked_for_that_reason() {
+    let fx = Fx::new(&["ana", "ci"]);
+    let path = "secrets/staging/app.ini";
+    fx.repo.write(
+        path,
+        &common::secrets::sops_ini_with_multiline_value(&[fx.key_of("ana"), fx.key_of("ci")]),
+    );
+    fx.commit("files");
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+
+    let (mut unlock, _) = unlock_as(1);
+    let asked = Cell::new(0);
+    let mut sops = counted(&asked);
+    let p = run_with(&fx.repo, &mut unlock, &mut sops, |ctx| {
+        ops::plan(ctx, false)
+    })
+    .unwrap();
+    let (_, reason) = p
+        .blocked
+        .iter()
+        .find(|(f, _)| f == path)
+        .expect("not blocked");
+    assert!(reason.contains("INI syntax Klavo can't check"), "{reason}");
+    assert!(!reason.contains("KMS"), "{reason}");
+    assert_eq!(asked.get(), 0, "sops was asked for");
 }

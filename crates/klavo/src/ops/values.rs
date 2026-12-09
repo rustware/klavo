@@ -138,7 +138,7 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
                     "it isn't a file Klavo can read: restore it with git",
                 ));
             }
-            FileState::NonAge | FileState::NotManaged | FileState::NoGroup => {
+            FileState::NonAge { .. } | FileState::NotManaged | FileState::NoGroup => {
                 return Err(not_klavos());
             }
         }
@@ -193,7 +193,7 @@ fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<Zeroizing<String>, Erro
     let plain = crypt::decrypt(&sops, t.format, text, &keys).map_err(|refused| match refused {
         // The guard refuses these with the same checks, so the file
         // changed since it was looked at.
-        Refused::NonAge => Error::NotKlavos {
+        Refused::NonAge { .. } => Error::NotKlavos {
             path: clean_line(&t.path).into_owned(),
         },
         Refused::NotSops => cant_use(

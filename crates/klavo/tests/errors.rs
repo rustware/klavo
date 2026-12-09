@@ -112,6 +112,12 @@ fn every_error() -> Vec<Error> {
         Error::NonAgeInGroup {
             group: s("staging"),
             file: s("secrets/kms.yaml"),
+            why: klavo::files::non_age_reason(false),
+        },
+        Error::NonAgeInGroup {
+            group: s("staging"),
+            file: s("secrets/app.ini"),
+            why: klavo::files::non_age_reason(true),
         },
         Error::GroupHasFiles {
             group: s("staging"),

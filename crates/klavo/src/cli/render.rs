@@ -136,19 +136,25 @@ fn state_word(f: &SecretFile) -> &'static str {
         FileState::UnknownRecipients { .. } => "has recipients Klavo doesn't know",
         FileState::Plaintext => "not encrypted",
         FileState::Unreadable { .. } => "can't be read",
-        FileState::NonAge => "uses keys other than age (not managed by Klavo)",
+        FileState::NonAge {
+            unchecked_syntax: false,
+        } => "uses keys other than age (not managed by Klavo)",
+        FileState::NonAge {
+            unchecked_syntax: true,
+        } => "uses INI syntax Klavo can't check (not managed by Klavo)",
         FileState::NotManaged => "not managed by Klavo",
         FileState::NoGroup => "no group",
     }
 }
 
 /// The order of the states in `status`: what needs attention first.
-const STATE_ORDER: [&str; 8] = [
+const STATE_ORDER: [&str; 9] = [
     "needs sync",
     "has recipients Klavo doesn't know",
     "not encrypted",
     "can't be read",
     "uses keys other than age (not managed by Klavo)",
+    "uses INI syntax Klavo can't check (not managed by Klavo)",
     "up to date",
     "not managed by Klavo",
     "no group",

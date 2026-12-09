@@ -176,3 +176,10 @@ pub fn sops_ini_with_hidden_kms(keys: &[String]) -> String {
         "{text}\n[SOPS]\nkms__list_0__map_arn =\nkms__list_0__map_created_at =\nkms__list_0__map_enc =\n"
     )
 }
+
+/// Real `sops` INI output for `keys`, with a value spanning lines added in a
+/// data section: a file Klavo can't check, though it lists only age keys.
+#[allow(dead_code)]
+pub fn sops_ini_with_multiline_value(keys: &[String]) -> String {
+    format!("{}\n[notes]\ntext = `two\nlines`\n", sops_ini(keys))
+}

@@ -352,12 +352,13 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             continue;
         };
         let shown = clean_line(&file.path).into_owned();
-        let non_age = || {
-            format!("`{shown}` is also encrypted for keys that aren't age keys, so it was skipped")
+        let non_age = |unchecked_syntax| {
+            let why = crate::files::non_age_reason(unchecked_syntax);
+            format!("`{shown}` {why}, so it was skipped")
         };
         match &file.state {
-            FileState::NonAge => {
-                notes.push(non_age());
+            FileState::NonAge { unchecked_syntax } => {
+                notes.push(non_age(*unchecked_syntax));
                 continue;
             }
             FileState::NotManaged | FileState::NoGroup => continue,
@@ -395,8 +396,8 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
         let plain = match crypt::decrypt(sops, format, &text, &keys) {
             Ok(plain) => plain,
             // The file changed since it was looked at.
-            Err(Refused::NonAge) => {
-                notes.push(non_age());
+            Err(Refused::NonAge { unchecked_syntax }) => {
+                notes.push(non_age(unchecked_syntax));
                 continue;
             }
             Err(Refused::NotSops) => {

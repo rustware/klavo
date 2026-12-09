@@ -67,10 +67,14 @@ fn scan_with(ws: &Workspace, klavo: &Klavo) -> Result<Vec<SecretFile>, Error> {
 /// INI and binary included, are re-keyed by `sync`.
 fn check_foreign(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<(), Error> {
     for f in scan_with(ws, klavo)? {
-        if f.group.as_deref() == Some(group) && f.state == FileState::NonAge {
+        if f.group.as_deref() != Some(group) {
+            continue;
+        }
+        if let FileState::NonAge { unchecked_syntax } = f.state {
             return Err(Error::NonAgeInGroup {
                 group: group.to_string(),
                 file: clean_line(&f.path).into_owned(),
+                why: crate::files::non_age_reason(unchecked_syntax),
             });
         }
     }

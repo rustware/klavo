@@ -46,8 +46,9 @@ pub enum FileState {
     Plaintext,
     /// In a group's paths, but it doesn't parse.
     Unreadable { reason: String },
-    /// Also encrypted for KMS, PGP or other non-age keys.
-    NonAge,
+    /// Not age-only: also encrypted for KMS, PGP or other non-age keys, or,
+    /// with `unchecked_syntax`, an INI file whose key list Klavo can't check.
+    NonAge { unchecked_syntax: bool },
     /// The first rule that matches isn't one Klavo generates.
     NotManaged,
     /// Encrypted, but no rule matches it.
@@ -83,7 +84,17 @@ impl SecretFile {
     /// A file in a group that also uses KMS or PGP keys counts: Klavo
     /// can't keep its recipients in line with the group.
     pub fn needs_attention(&self) -> bool {
-        self.state.needs_attention() || (self.state == FileState::NonAge && self.group.is_some())
+        self.state.needs_attention()
+            || (matches!(self.state, FileState::NonAge { .. }) && self.group.is_some())
+    }
+}
+
+/// Why a file that isn't age-only is left alone, to follow its name.
+pub fn non_age_reason(unchecked_syntax: bool) -> &'static str {
+    if unchecked_syntax {
+        "uses INI syntax Klavo can't check (a multi-line value, a quoted key, or a line ending in \\)"
+    } else {
+        "is also encrypted for keys that aren't age keys (KMS, PGP)"
     }
 }
 
@@ -217,7 +228,9 @@ fn classify(
     meta: &Metadata,
 ) -> Result<FileState, Error> {
     if !meta.age_only() {
-        return Ok(FileState::NonAge);
+        return Ok(FileState::NonAge {
+            unchecked_syntax: meta.unchecked_syntax_only(),
+        });
     }
     let rule = cfg.rule_for(path)?;
     let (Some(group), Some(rule)) = (group, rule) else {

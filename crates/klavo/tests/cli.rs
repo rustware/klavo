@@ -1364,3 +1364,29 @@ fn status_sees_a_kms_key_behind_a_lookalike_ini_section() {
         .join("\n");
     assert!(line.contains("app.ini"), "{}", out.stdout);
 }
+
+#[test]
+fn status_names_ini_files_with_syntax_klavo_cant_check() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/app.ini",
+        &common::secrets::sops_ini_with_multiline_value(&[
+            Team::pub_of(&fx.team.ana),
+            Team::pub_of(&fx.team.ci),
+        ]),
+    );
+    let out = fx.klavo(&["status"]);
+    let line = out
+        .stdout
+        .lines()
+        .skip_while(|l| !l.contains("uses INI syntax Klavo can't check"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(line.contains("app.ini"), "{}", out.stdout);
+    assert!(
+        !out.stdout.contains("keys other than age"),
+        "{}",
+        out.stdout
+    );
+}

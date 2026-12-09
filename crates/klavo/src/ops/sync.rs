@@ -192,6 +192,18 @@ const NOT_SOPS: &str = "it isn't a SOPS file Klavo can read; restore it with git
 
 const NON_AGE: &str = "it is also encrypted for KMS or PGP keys, which Klavo doesn't manage: update its recipients with sops, or move it out of its group's paths";
 
+const UNCHECKED_INI: &str = "it uses INI syntax Klavo can't check (a multi-line value, a quoted key, or a line ending in \\): rewrite that line, or move it out of its group's paths and manage it with sops directly";
+
+/// Why a file that isn't age-only is blocked.
+fn non_age(unchecked_syntax: bool) -> String {
+    if unchecked_syntax {
+        UNCHECKED_INI
+    } else {
+        NON_AGE
+    }
+    .to_string()
+}
+
 const RULES_UNCHECKABLE: &str = "its encryption rules differ from its group's, and Klavo can't check what new rules would expose in an INI or binary file: re-encrypt it with `sops` by hand, or move it out of the group's paths";
 
 const NOT_AN_AGE_KEY: &str = "it lists a recipient that isn't a valid age key: fix or remove it with `sops`, then run `klavo sync` again";
@@ -214,7 +226,7 @@ fn read_meta(ws: &Workspace, path: &str, format: Format) -> Result<(String, Meta
 /// `action` is what `sops` was asked to do (`decrypt it`, `re-key it`).
 fn refused_reason(path: &str, action: &str, refused: Refused) -> String {
     match refused {
-        Refused::NonAge => NON_AGE.to_string(),
+        Refused::NonAge { unchecked_syntax } => non_age(unchecked_syntax),
         Refused::NotSops => again(NOT_SOPS),
         Refused::Sops(SopsFailure::NotARecipient) => NOT_MINE.to_string(),
         Refused::Sops(failure) => crypt::failure_reason(path, action, failure),
@@ -461,8 +473,8 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
                 ));
                 continue;
             }
-            FileState::NonAge if f.group.is_some() => {
-                out.blocked.push((path, NON_AGE.to_string()));
+            FileState::NonAge { unchecked_syntax } if f.group.is_some() => {
+                out.blocked.push((path, non_age(unchecked_syntax)));
                 continue;
             }
             FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. } => {}
@@ -478,7 +490,8 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         // `sops` acts on every key the file lists, and may reach the
         // network for one that isn't an age key: it never sees such a file.
         if !meta.age_only() {
-            out.blocked.push((path, NON_AGE.to_string()));
+            out.blocked
+                .push((path, non_age(meta.unchecked_syntax_only())));
             continue;
         }
         let have: Vec<String> = meta.age.iter().map(|s| s.recipient.clone()).collect();

@@ -270,9 +270,10 @@ fn group_refuses_non_age_file() {
     })
     .unwrap_err();
     match err {
-        Error::NonAgeInGroup { group, file } => {
+        Error::NonAgeInGroup { group, file, why } => {
             assert_eq!(group, "deploy");
             assert_eq!(file, "deploy/kms.yaml");
+            assert!(why.contains("KMS"), "{why}");
         }
         e => panic!("{e}"),
     }
@@ -283,6 +284,28 @@ fn group_refuses_non_age_file() {
     })
     .unwrap_err();
     assert!(matches!(err, Error::NonAgeInGroup { .. }), "{err}");
+}
+
+/// A file refused only for INI syntax Klavo can't check says so.
+#[test]
+fn group_refuses_ini_file_with_syntax_klavo_cant_check() {
+    let repo = team();
+    let ana = age::x25519::Identity::generate().to_public().to_string();
+    repo.write(
+        "deploy/app.ini",
+        &common::secrets::sops_ini_with_multiline_value(&[ana]),
+    );
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "ini"]);
+    let mut u = unlock_with(&[1]);
+    let globs = vec!["deploy/**".to_string()];
+    let err = run(&repo, &mut u, |ctx| {
+        ops::group_add(ctx, "deploy", &globs, &[], false)
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("INI syntax Klavo can't check"), "{err}");
+    assert!(!err.contains("KMS"), "{err}");
 }
 
 #[test]
