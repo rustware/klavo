@@ -16,7 +16,7 @@ use crate::Error;
 use crate::agent::AgentKey;
 use crate::config::{Klavo, SopsYaml};
 use crate::files::{self, FileState, effective_rules};
-use crate::git::{Change, Git, Published};
+use crate::git::{Change, FormerMember, Git, Published};
 use crate::term::clean;
 use crate::workspace::Workspace;
 
@@ -79,70 +79,88 @@ pub struct Synced {
 
 const COMMIT_MESSAGE: &str = "Re-encrypt secret files for their groups";
 
+/// Everyone who holds or held a key: the current `klavo:` section, and the
+/// people and machines earlier committed versions listed.
+struct Roster {
+    klavo: Klavo,
+    former: Vec<FormerMember>,
+}
+
+impl Roster {
+    /// Whether anyone is or was listed with this key.
+    fn knows(&self, key: &str) -> bool {
+        self.klavo.people.iter().any(|p| p.age == key)
+            || self.klavo.machines.iter().any(|m| m.age == key)
+            || self.former.iter().any(|f| f.age == key)
+    }
+
+    fn access_of(&self, key: &str) -> Access {
+        let person = |name: &str, ssh: &str| {
+            (
+                name.to_string(),
+                MemberKind::Person {
+                    fingerprint: fingerprint_of(ssh),
+                },
+            )
+        };
+        let (who, kind) = if let Some(p) = self.klavo.people.iter().find(|p| p.age == key) {
+            person(&p.name, &p.ssh)
+        } else if let Some(m) = self.klavo.machines.iter().find(|m| m.age == key) {
+            (m.name.clone(), MemberKind::Machine)
+        } else if let Some(f) = self.former.iter().find(|f| f.age == key) {
+            match &f.ssh {
+                Some(ssh) => person(&f.name, ssh),
+                None => (f.name.clone(), MemberKind::Machine),
+            }
+        } else {
+            (key.to_string(), MemberKind::Unknown)
+        };
+        Access {
+            who,
+            kind,
+            key: key.to_string(),
+        }
+    }
+}
+
 /// What a file's group asks of it.
 struct Target {
     group: String,
     rules: Rules,
     /// The members' keys, in member order.
     members: Vec<String>,
-    /// Keys in the file that no person or machine has.
+    /// Keys in the file that nobody is or was listed with.
     unknown: Vec<String>,
 }
 
 /// The group's members and rules for a file in a group Klavo manages.
 fn target(
     cfg: &SopsYaml,
-    klavo: &Klavo,
+    roster: &Roster,
     path: &str,
     file: &SopsFile,
 ) -> Result<Option<Target>, Error> {
     let Some(rule) = cfg.rule_for(path)? else {
         return Ok(None);
     };
-    let Some(group) = klavo.group_for(path).map(|g| g.name.clone()) else {
+    let Some(group) = roster.klavo.group_for(path).map(|g| g.name.clone()) else {
         return Ok(None);
     };
     if rule.group.as_ref() != Some(&group) {
         return Ok(None);
     }
-    let known: Vec<&str> = klavo
-        .people
-        .iter()
-        .map(|p| p.age.as_str())
-        .chain(klavo.machines.iter().map(|m| m.age.as_str()))
-        .collect();
     let mut unknown: Vec<String> = Vec::new();
     for key in file.recipients() {
-        if !known.contains(&key.as_str()) && !unknown.contains(&key) {
+        if !roster.knows(&key) && !unknown.contains(&key) {
             unknown.push(key);
         }
     }
     Ok(Some(Target {
-        members: klavo.recipients(&group),
+        members: roster.klavo.recipients(&group),
         rules: effective_rules(rule),
         group,
         unknown,
     }))
-}
-
-fn access_of(klavo: &Klavo, key: &str) -> Access {
-    let (who, kind) = if let Some(p) = klavo.people.iter().find(|p| p.age == key) {
-        (
-            p.name.clone(),
-            MemberKind::Person {
-                fingerprint: fingerprint_of(&p.ssh),
-            },
-        )
-    } else if let Some(m) = klavo.machines.iter().find(|m| m.age == key) {
-        (m.name.clone(), MemberKind::Machine)
-    } else {
-        (key.to_string(), MemberKind::Unknown)
-    };
-    Access {
-        who,
-        kind,
-        key: key.to_string(),
-    }
 }
 
 /// The fingerprint of an `ssh-ed25519 AAAA…` line, as agents' keys have it.
@@ -321,12 +339,23 @@ fn again(reason: &str) -> String {
     format!("{reason}, then run `klavo sync` again")
 }
 
-/// Works out what `sync` would change. Decrypts the files that change (one
-/// approval, only if there are any) to check that they can be read and that
-/// new rules wouldn't expose a value. Writes nothing.
-pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
+/// A file in the plan, with what `apply` needs to re-encrypt it.
+struct Prepared {
+    file: SopsFile,
+    /// The group's member keys, in member order.
+    members: Vec<String>,
+    rules: Rules,
+}
+
+/// The plan, and per planned file (same order) what re-encrypting it needs.
+fn survey(ctx: &mut Ctx) -> Result<(SyncPlan, Vec<Prepared>), Error> {
     let (cfg, klavo) = load(ctx)?;
+    let roster = Roster {
+        klavo,
+        former: Git::new(ctx.ws).former_members()?,
+    };
     let mut out = SyncPlan::default();
+    let mut prepared: Vec<(FilePlan, Prepared)> = Vec::new();
     let mut ids: Option<Vec<Identity>> = None;
     for f in files::scan(ctx.ws, &cfg)? {
         let path = f.path;
@@ -334,7 +363,9 @@ pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
             FileState::Plaintext => {
                 out.blocked.push((
                     path,
-                    again("it isn't encrypted: encrypt it with sops, or move it out of its group's paths"),
+                    again(
+                        "it isn't encrypted: encrypt it with sops, or move it out of its group's paths",
+                    ),
                 ));
                 continue;
             }
@@ -344,6 +375,13 @@ pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
                     again(&format!(
                         "it can't be read ({reason}): fix it or restore it with git"
                     )),
+                ));
+                continue;
+            }
+            FileState::NonAge if f.group.is_some() => {
+                out.blocked.push((
+                    path,
+                    "it is also encrypted for KMS or PGP keys, which Klavo doesn't manage: update its recipients with sops, or move it out of its group's paths".to_string(),
                 ));
                 continue;
             }
@@ -357,7 +395,7 @@ pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
                 continue;
             }
         };
-        let Some(t) = target(&cfg, &klavo, &path, &file)? else {
+        let Some(t) = target(&cfg, &roster, &path, &file)? else {
             continue;
         };
         let have = file.recipients();
@@ -365,15 +403,16 @@ pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
             .members
             .iter()
             .filter(|k| !have.contains(k))
-            .map(|k| access_of(&klavo, k))
+            .map(|k| roster.access_of(k))
             .collect();
+        // Everyone listed now or before who isn't a member any more.
         let mut loses: Vec<Access> = Vec::new();
         for k in &have {
             if !t.members.contains(k)
                 && !t.unknown.contains(k)
                 && !loses.iter().any(|a| &a.key == k)
             {
-                loses.push(access_of(&klavo, k));
+                loses.push(roster.access_of(k));
             }
         }
         let rules_change = file.metadata.rules != t.rules;
@@ -383,16 +422,19 @@ pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
         if t.rules.validate().is_err() {
             out.blocked.push((
                 path,
-                again("its group's encryption rules in .sops.yaml can't be used: fix that rule in .sops.yaml"),
+                again(
+                    "its group's encryption rules in .sops.yaml can't be used: fix that rule in .sops.yaml",
+                ),
             ));
             continue;
         }
         let ids = match &mut ids {
             Some(ids) => ids,
-            none => none.insert(
-                ctx.unlock
-                    .identities(&klavo.people, ctx.key, &mut *ctx.prompt)?,
-            ),
+            none => none.insert(ctx.unlock.identities(
+                &roster.klavo.people,
+                ctx.key,
+                &mut *ctx.prompt,
+            )?),
         };
         let doc = match open(&file, ids) {
             Ok((doc, _)) => doc,
@@ -411,118 +453,133 @@ pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
                 continue;
             }
         }
-        out.files.push(FilePlan {
-            path,
-            group: t.group,
-            new_data_key: rules_change || !loses.is_empty(),
-            gains,
-            loses,
-            unknown: t.unknown,
-            rules_change,
-        });
+        prepared.push((
+            FilePlan {
+                path,
+                group: t.group,
+                new_data_key: rules_change || !loses.is_empty(),
+                gains,
+                loses,
+                unknown: t.unknown,
+                rules_change,
+            },
+            Prepared {
+                file,
+                members: t.members,
+                rules: t.rules,
+            },
+        ));
     }
-    out.files.sort_by(|a, b| a.path.cmp(&b.path));
+    prepared.sort_by(|a, b| a.0.path.cmp(&b.0.path));
     out.unreadable.sort();
     out.blocked.sort();
-    Ok(out)
+    let (files, prepared) = prepared.into_iter().unzip();
+    out.files = files;
+    Ok((out, prepared))
 }
 
-/// One file `apply` rewrites.
-struct Job {
-    path: String,
-    file: SopsFile,
-    recipients: Vec<String>,
-    rules: Rules,
-    rotate: bool,
+/// Works out what `sync` would change. Decrypts the files that change (one
+/// approval, only if there are any) to check that they can be read and that
+/// new rules wouldn't expose a value. Writes nothing.
+///
+/// A key that an earlier committed `.sops.yaml` listed for a person or
+/// machine who is no longer a member is a loss, not an unknown key.
+pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
+    survey(ctx).map(|(plan, _)| plan)
+}
+
+/// Whether `apply` writes this file, and whether with a new data key.
+fn writes(f: &FilePlan, drop_unknown: bool) -> Option<bool> {
+    let drops = drop_unknown && !f.unknown.is_empty();
+    let rotate = f.new_data_key || drops;
+    (rotate || !f.gains.is_empty()).then_some(rotate)
 }
 
 fn failed(written: &[String], path: &str, reason: String) -> Error {
     Error::SyncFailed {
-        written: written.iter().map(|p| clean(p).into_owned()).collect(),
+        written: cleaned(written),
         failed: clean(path).into_owned(),
         reason,
     }
+}
+
+fn cleaned(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|p| clean(p).into_owned()).collect()
 }
 
 /// Re-encrypts the plan's files for their groups, in path order, then
 /// commits them: on a new `klavo/sync-<date>` branch when on the default
 /// branch, else on the current branch. Unknown keys stay recipients unless
 /// `drop_unknown`; a file whose only change would be dropping them is left
-/// alone otherwise. Every file is encrypted before the first is written;
-/// if a write fails, the files already written stay (each write is atomic)
-/// and nothing is committed.
+/// alone otherwise.
+///
+/// Before writing, the plan is worked out again and must equal `plan` (what
+/// the person confirmed); otherwise [`Error::PlanChanged`]. Every file is
+/// encrypted before the first is written. If a write fails, the files
+/// already written stay (each write is atomic) and nothing is committed.
 pub fn apply(
     ctx: &mut Ctx,
     plan: &SyncPlan,
     drop_unknown: bool,
     no_commit: bool,
 ) -> Result<Synced, Error> {
-    let (cfg, klavo) = load(ctx)?;
-    let mut paths: Vec<&str> = plan.files.iter().map(|f| f.path.as_str()).collect();
+    let mut paths: Vec<&str> = plan
+        .files
+        .iter()
+        .filter(|f| writes(f, drop_unknown).is_some())
+        .map(|f| f.path.as_str())
+        .collect();
     paths.sort();
-    paths.dedup();
-
-    // Which files change, from their metadata alone.
-    let mut jobs: Vec<Job> = Vec::new();
-    for path in paths {
-        let file = read_sops(ctx.ws, path).map_err(|reason| failed(&[], path, reason))?;
-        let Some(t) = target(&cfg, &klavo, path, &file)? else {
-            return Err(failed(
-                &[],
-                path,
-                "it no longer belongs to a group Klavo manages".into(),
-            ));
-        };
-        let have = file.recipients();
-        let mut recipients = t.members;
-        if !drop_unknown {
-            recipients.extend(t.unknown);
-        }
-        let rules_change = file.metadata.rules != t.rules;
-        let rotate = rules_change || have.iter().any(|k| !recipients.contains(k));
-        let grows = recipients.iter().any(|k| !have.contains(k));
-        if rotate || grows {
-            jobs.push(Job {
-                path: path.to_string(),
-                file,
-                recipients,
-                rules: t.rules,
-                rotate,
-            });
-        }
-    }
-    if jobs.is_empty() {
+    if paths.is_empty() {
         return Ok(Synced {
             written: Vec::new(),
             published: None,
         });
     }
-
-    let mut check: Vec<String> = jobs.iter().map(|j| j.path.clone()).collect();
+    let mut check: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
     check.push(SOPS_YAML.to_string());
     ensure_clean(ctx, &check, no_commit)?;
 
+    // Where to commit is settled before anything is written.
+    let on_current_branch = if no_commit {
+        false
+    } else {
+        let git = Git::new(ctx.ws);
+        match git.current_branch()? {
+            Some(branch) => branch != git.default_branch()?,
+            None => false,
+        }
+    };
+
+    let (now, prepared) = survey(ctx)?;
+    if now != *plan {
+        return Err(Error::PlanChanged);
+    }
+
     // Everything is encrypted before anything is written.
-    let ids = ctx
-        .unlock
-        .identities(&klavo.people, ctx.key, &mut *ctx.prompt)?;
-    let mut texts: Vec<(&str, String)> = Vec::with_capacity(jobs.len());
-    for job in &jobs {
-        let fail = |reason: &str| failed(&[], &job.path, reason.to_string());
+    let people = load(ctx)?.1.people;
+    let ids = ctx.unlock.identities(&people, ctx.key, &mut *ctx.prompt)?;
+    let mut texts: Vec<(&str, String)> = Vec::with_capacity(paths.len());
+    for (f, job) in now.files.iter().zip(&prepared) {
+        let Some(rotate) = writes(f, drop_unknown) else {
+            continue;
+        };
+        let fail = |reason: &str| failed(&[], &f.path, reason.to_string());
+        let mut recipients = job.members.clone();
+        if !drop_unknown {
+            recipients.extend(f.unknown.iter().cloned());
+        }
         let (doc, id) = open(&job.file, &ids).map_err(|p| match p {
             Problem::NotMine => fail(sops_reason(&klavo_sops::Error::NotARecipient)),
             Problem::Broken(reason) => fail(&reason),
         })?;
-        let new = if job.rotate {
-            if let Some(spot) = exposed(&doc.tree, &job.file.metadata.rules, &job.rules) {
-                return Err(fail(&exposed_reason(&spot)));
-            }
-            SopsFile::encrypt(&doc, &job.rules, &job.recipients, ctx.now)
+        let new = if rotate {
+            SopsFile::encrypt(&doc, &job.rules, &recipients, ctx.now)
         } else {
-            job.file.rewrap(id, &job.recipients)
+            job.file.rewrap(id, &recipients)
         }
         .map_err(|e| fail(sops_reason(&e)))?;
-        texts.push((&job.path, new.to_string()));
+        texts.push((&f.path, new.to_string()));
     }
 
     let mut written: Vec<String> = Vec::new();
@@ -539,19 +596,19 @@ pub fn apply(
         });
     }
 
-    let git = Git::new(ctx.ws);
-    let on_default = match git.current_branch()? {
-        Some(branch) => branch == git.default_branch()?,
-        None => true,
-    };
-    let published = git.publish(&Change {
-        action: "sync".into(),
-        name: date(ctx.now),
-        message: COMMIT_MESSAGE.into(),
-        paths: written.clone(),
-        on_current_branch: !on_default,
-        no_commit,
-    })?;
+    let published = Git::new(ctx.ws)
+        .publish(&Change {
+            action: "sync".into(),
+            name: date(ctx.now),
+            message: COMMIT_MESSAGE.into(),
+            paths: written.clone(),
+            on_current_branch,
+            no_commit,
+        })
+        .map_err(|e| Error::SyncNotCommitted {
+            written: cleaned(&written),
+            reason: e.to_string(),
+        })?;
     Ok(Synced {
         written,
         published: Some(published),

@@ -154,6 +154,55 @@ fn non_age_files() {
     );
     assert_eq!(state_of(&files, "other/kms.yaml"), &FileState::NonAge);
     assert!(!FileState::NonAge.needs_attention());
+    // In a group's paths, it needs a person's attention; outside, it doesn't.
+    let file = |p: &str| files.iter().find(|f| f.path == p).unwrap();
+    assert_eq!(
+        file("secrets/staging/kms.yaml").group.as_deref(),
+        Some("staging")
+    );
+    assert!(file("secrets/staging/kms.yaml").needs_attention());
+    assert!(!file("other/kms.yaml").needs_attention());
+}
+
+#[test]
+fn former_members_are_not_unknown() {
+    let (repo, mut t) = repo_with_config();
+    let old = age::x25519::Identity::generate();
+    t.klavo
+        .add_machine(klavo::config::Machine {
+            name: "old".into(),
+            age: Team::pub_of(&old),
+        })
+        .unwrap();
+    repo.write(".sops.yaml", &sops_yaml(&t.klavo, &[]));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "old machine"]);
+    t.klavo.remove_member("old").unwrap();
+    repo.write(".sops.yaml", &sops_yaml(&t.klavo, &[]));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "remove old"]);
+
+    repo.write(
+        "secrets/staging/former.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci, &old]),
+    );
+    repo.write(
+        "secrets/staging/both.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci, &old, &t.stranger]),
+    );
+    let files = scan_repo(&repo);
+    assert_eq!(
+        state_of(&files, "secrets/staging/former.yaml"),
+        &FileState::NeedsSync {
+            rules_differ: false
+        }
+    );
+    assert_eq!(
+        state_of(&files, "secrets/staging/both.yaml"),
+        &FileState::UnknownRecipients {
+            keys: vec![Team::pub_of(&t.stranger)]
+        }
+    );
 }
 
 #[test]

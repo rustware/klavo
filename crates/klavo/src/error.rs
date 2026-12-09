@@ -180,6 +180,21 @@ pub enum Error {
         failed: String,
         reason: String,
     },
+    /// The files or `.sops.yaml` changed between `sync`'s plan and its
+    /// confirmation; nothing was written.
+    #[error(
+        "the secret files or .sops.yaml changed since you confirmed what sync would do; nothing was written: run `klavo sync` again to see the new plan"
+    )]
+    PlanChanged,
+    /// `sync` re-encrypted files but couldn't commit them.
+    #[error(
+        "Klavo re-encrypted {} but couldn't commit: {reason}. The files are valid SOPS files, but nothing was committed: commit them with git, or fix the problem and run `klavo sync` again",
+        written.join(", ")
+    )]
+    SyncNotCommitted {
+        written: Vec<String>,
+        reason: String,
+    },
     /// Reading or writing a file failed.
     #[error("can't access {path}: {source}")]
     Io {

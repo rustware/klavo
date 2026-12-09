@@ -7,6 +7,7 @@ use klavo_sops::{Format, Rules, SopsFile};
 
 use crate::Error;
 use crate::config::{CreationRule, Klavo, SopsYaml};
+use crate::git::Git;
 use crate::term;
 use crate::workspace::Workspace;
 
@@ -76,9 +77,23 @@ pub struct SecretFile {
     pub state: FileState,
 }
 
+impl SecretFile {
+    /// Whether the file needs `klavo sync` or a person's attention.
+    /// A file in a group that also uses KMS or PGP keys counts: Klavo
+    /// can't keep its recipients in line with the group.
+    pub fn needs_attention(&self) -> bool {
+        self.state.needs_attention() || (self.state == FileState::NonAge && self.group.is_some())
+    }
+}
+
 /// Classifies every file git lists that is, or in a group should be, a sops file.
 pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
     let klavo = cfg.klavo().ok_or(Error::NoKlavoSection)?;
+    let former: Vec<String> = Git::new(ws)
+        .former_members()?
+        .into_iter()
+        .map(|f| f.age)
+        .collect();
     let mut out = Vec::new();
     for path in ws.files()? {
         let Some(format) = Format::from_path(Path::new(&path)) else {
@@ -97,7 +112,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
         let (recipients, state) = match parsed {
             Ok(file) => (
                 file.recipients(),
-                classify(cfg, klavo, &path, &group, &file)?,
+                classify(cfg, klavo, &former, &path, &group, &file)?,
             ),
             // Outside every group, plain and broken files are not Klavo's business.
             Err(_) if group.is_none() => continue,
@@ -139,9 +154,12 @@ fn cut(text: &str) -> String {
     term::clean(text).chars().take(REASON_LIMIT).collect()
 }
 
+/// `former`: age keys listed in an earlier committed `.sops.yaml`; a file
+/// still encrypted for them needs a sync, but they aren't unknown.
 fn classify(
     cfg: &SopsYaml,
     klavo: &Klavo,
+    former: &[String],
     path: &str,
     group: &Option<String>,
     file: &SopsFile,
@@ -169,7 +187,7 @@ fn classify(
         .collect();
     let unknown: Vec<String> = have
         .iter()
-        .filter(|k| !known.contains(&k.as_str()))
+        .filter(|k| !known.contains(&k.as_str()) && !former.contains(k))
         .cloned()
         .collect();
     if !unknown.is_empty() {

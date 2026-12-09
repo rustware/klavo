@@ -3,10 +3,10 @@ mod common;
 use age::x25519::Identity;
 use common::fake_agent::{Calls, FakeAgent, seeded_key};
 use common::repo::TempRepo;
-use common::secrets::{encrypt_for_keys, sops_yaml};
+use common::secrets::{encrypt_for_keys, encrypt_with_kms, sops_yaml};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
-use klavo::config::{Group, Klavo, Machine, Person};
+use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo::files::FileState;
 use klavo::key::derive;
 use klavo::ops::{self, Access, Ctx, MemberKind, SyncPlan};
@@ -172,13 +172,22 @@ fn run<T>(
     unlock: &mut Unlock,
     f: impl FnOnce(&mut Ctx) -> Result<T, Error>,
 ) -> Result<T, Error> {
+    run_key(repo, unlock, None, f)
+}
+
+fn run_key<T>(
+    repo: &TempRepo,
+    unlock: &mut Unlock,
+    key: Option<&str>,
+    f: impl FnOnce(&mut Ctx) -> Result<T, Error>,
+) -> Result<T, Error> {
     let ws = Workspace::find(repo.path()).unwrap();
     let mut prompt = NoPrompt;
     let mut ctx = Ctx {
         ws: &ws,
         unlock,
         prompt: &mut prompt,
-        key: None,
+        key,
         now: time::OffsetDateTime::UNIX_EPOCH,
     };
     f(&mut ctx)
@@ -717,4 +726,205 @@ fn set_read_only(file: &std::path::Path, on: bool) {
     let mut perms = std::fs::metadata(file).unwrap().permissions();
     perms.set_readonly(on);
     std::fs::set_permissions(file, perms).unwrap();
+}
+
+fn ben_access(seed: u8, age: &str) -> Access {
+    Access {
+        who: "ben".into(),
+        kind: MemberKind::Person {
+            fingerprint: fingerprint(seed),
+        },
+        key: age.into(),
+    }
+}
+
+#[test]
+fn remove_then_sync_rotates() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ben"]);
+    fx.secret("secrets/staging/b.yaml", &["ana", "ben", "stranger"]);
+    fx.commit("files");
+    let (mut unlock, _) = unlock_as(1);
+    run(&fx.repo, &mut unlock, |ctx| ops::remove(ctx, "ben", false)).unwrap();
+
+    // ben is no longer listed, but he was: his key is a loss, not unknown.
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    let state = |p: &str| {
+        status
+            .files
+            .iter()
+            .find(|f| f.path == p)
+            .unwrap()
+            .state
+            .clone()
+    };
+    assert_eq!(
+        state("secrets/staging/a.yaml"),
+        FileState::NeedsSync {
+            rules_differ: false
+        }
+    );
+    assert_eq!(
+        state("secrets/staging/b.yaml"),
+        FileState::UnknownRecipients {
+            keys: vec![pub_of(&fx.stranger)]
+        }
+    );
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 2);
+    for f in &p.files {
+        assert_eq!(f.loses, [ben_access(2, &fx.ben.age)], "{}", f.path);
+        assert!(f.gains.is_empty());
+        assert!(f.new_data_key);
+    }
+    // A key nobody was ever listed with stays unknown.
+    assert!(p.files[0].unknown.is_empty());
+    assert_eq!(p.files[1].unknown, [pub_of(&fx.stranger)]);
+
+    let synced = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap();
+    assert_eq!(synced.written.len(), 2);
+    for path in ["secrets/staging/a.yaml", "secrets/staging/b.yaml"] {
+        let file = fx.sops(path);
+        assert!(matches!(
+            file.decrypt(&fx.ben_id),
+            Err(klavo_sops::Error::NotARecipient)
+        ));
+        assert_eq!(file.decrypt(&fx.ana_id).unwrap(), plain());
+    }
+    assert!(
+        fx.sops("secrets/staging/b.yaml")
+            .recipients()
+            .contains(&pub_of(&fx.stranger))
+    );
+}
+
+#[test]
+fn replaced_key_is_a_loss() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ben"]);
+    fx.commit("files");
+    let (new_ben, _) = person("ben", 3);
+    let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let mut k = sops.klavo().unwrap().clone();
+    k.set_person_keys("ben", new_ben.ssh.clone(), new_ben.age.clone())
+        .unwrap();
+    fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
+    fx.commit("ben's new key");
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 1);
+    let f = &p.files[0];
+    assert_eq!(f.gains, [ben_access(3, &new_ben.age)]);
+    assert_eq!(f.loses, [ben_access(2, &fx.ben.age)]);
+    assert!(f.unknown.is_empty());
+    assert!(f.new_data_key);
+    run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, true)
+    })
+    .unwrap();
+    assert!(matches!(
+        fx.sops("secrets/staging/a.yaml").decrypt(&fx.ben_id),
+        Err(klavo_sops::Error::NotARecipient)
+    ));
+}
+
+#[test]
+fn apply_refuses_a_plan_that_changed() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ci"]);
+    fx.commit("files");
+    fx.set_members(&["ana"], &[]);
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    let before = fx.read("secrets/staging/a.yaml");
+    // Someone grants ben before the plan is applied.
+    fx.set_members(&["ana", "ben"], &[]);
+    let err = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, true)
+    })
+    .unwrap_err();
+    assert!(matches!(err, Error::PlanChanged), "{err:?}");
+    assert!(err.to_string().contains("klavo sync"));
+    assert_eq!(fx.read("secrets/staging/a.yaml"), before);
+}
+
+#[test]
+fn non_age_file_in_a_group_is_blocked() {
+    let fx = Fx::new(&["ana"]);
+    fx.repo.write(
+        "secrets/staging/kms.yaml",
+        &encrypt_with_kms("a: 1\n", &[&fx.ana_id, &fx.ci]),
+    );
+    fx.commit("files");
+    let (mut unlock, _) = unlock_as(1);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    assert!(status.needs_attention());
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.blocked.len(), 1);
+    assert_eq!(p.blocked[0].0, "secrets/staging/kms.yaml");
+    assert!(p.blocked[0].1.contains("KMS"), "{}", p.blocked[0].1);
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_failure_lists_written_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ci"]);
+    fx.commit("files");
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+    let hook = fx.repo.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let head = fx.head();
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    let err = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap_err();
+    match &err {
+        Error::SyncNotCommitted { written, .. } => {
+            assert_eq!(written, &["secrets/staging/a.yaml".to_string()])
+        }
+        other => panic!("expected SyncNotCommitted, got {other:?}"),
+    }
+    let text = err.to_string();
+    assert!(
+        text.contains("secrets/staging/a.yaml") && text.contains("committed"),
+        "{text}"
+    );
+    assert_eq!(fx.head(), head);
+    assert_eq!(
+        fx.sops("secrets/staging/a.yaml")
+            .decrypt(&fx.ben_id)
+            .unwrap(),
+        plain()
+    );
+}
+
+#[test]
+fn status_survives_agent_errors() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    fx.commit("files");
+    let broken = FakeAgent::new(vec![seeded_key(1)]).reply_with(vec![klavo::agent::wire::FAILURE]);
+    let a = Agent::new(AgentKind::EnvSocket, "test".into(), Box::new(broken));
+    let mut unlock = Unlock::new(vec![a], vec![], vec![], false);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    assert!(status.me.is_none());
+    assert_eq!(status.files.len(), 1);
+    assert!(status.needs_attention());
+
+    // A key named with --key that no agent holds is still an error.
+    let (mut unlock, _) = unlock_as(1);
+    let missing = fingerprint(9);
+    let err = run_key(&fx.repo, &mut unlock, Some(&missing), ops::status).unwrap_err();
+    assert!(matches!(err, Error::KeyNotFound { .. }), "{err:?}");
 }

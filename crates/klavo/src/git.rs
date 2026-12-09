@@ -8,8 +8,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::Error;
+use crate::config::SopsYaml;
 use crate::term;
 use crate::workspace::Workspace;
+
+const SOPS_YAML: &str = ".sops.yaml";
 
 #[derive(Debug)]
 pub(crate) struct Out {
@@ -100,6 +103,17 @@ pub struct Published {
     pub push_error: Option<String>,
 }
 
+/// A person or machine listed in some committed version of `.sops.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormerMember {
+    /// The name they were last listed under.
+    pub name: String,
+    /// `age1…`
+    pub age: String,
+    /// A person's SSH key (`ssh-ed25519 AAAA…`); `None` for a machine.
+    pub ssh: Option<String>,
+}
+
 pub struct Git<'a> {
     ws: &'a Workspace,
 }
@@ -159,6 +173,52 @@ impl<'a> Git<'a> {
         dirty.sort();
         dirty.dedup();
         Ok(dirty)
+    }
+
+    /// Every age key listed for a person or machine in any committed
+    /// version of `.sops.yaml` reachable from HEAD, newest version first,
+    /// once per key. Versions that don't parse or have no `klavo:` section
+    /// are skipped. Empty before the first commit.
+    pub fn former_members(&self) -> Result<Vec<FormerMember>, Error> {
+        if !self.succeeds(&["rev-parse", "--verify", "--quiet", "HEAD"])? {
+            return Ok(Vec::new());
+        }
+        let log = self.run_ok(
+            "read the history of .sops.yaml",
+            &["log", "--format=%H", "HEAD", "--", SOPS_YAML],
+        )?;
+        let in_repo = match self.ws.config_prefix() {
+            p if p.is_empty() => SOPS_YAML.to_string(),
+            p => format!("{p}/{SOPS_YAML}"),
+        };
+        let mut out: Vec<FormerMember> = Vec::new();
+        for sha in String::from_utf8_lossy(&log.stdout).split_whitespace() {
+            let show = self.run(&["show", &format!("{sha}:{in_repo}")])?;
+            if !show.ok {
+                continue;
+            }
+            let Ok(cfg) = SopsYaml::parse(&String::from_utf8_lossy(&show.stdout)) else {
+                continue;
+            };
+            let Some(klavo) = cfg.klavo() else {
+                continue;
+            };
+            let listed = klavo
+                .people
+                .iter()
+                .map(|p| (&p.name, &p.age, Some(&p.ssh)))
+                .chain(klavo.machines.iter().map(|m| (&m.name, &m.age, None)));
+            for (name, age, ssh) in listed {
+                if !out.iter().any(|f| &f.age == age) {
+                    out.push(FormerMember {
+                        name: name.clone(),
+                        age: age.clone(),
+                        ssh: ssh.cloned(),
+                    });
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The checked-out branch, or `None` when HEAD is detached.

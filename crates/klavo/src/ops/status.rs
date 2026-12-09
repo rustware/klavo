@@ -10,8 +10,8 @@ use crate::unlock::Me;
 /// What `status` found.
 #[derive(Debug, Clone)]
 pub struct Status {
-    /// `None` when Klavo can't tell who you are without asking (or in
-    /// machine mode, or without an Ed25519 key).
+    /// `None` when Klavo can't tell who you are without asking, when an
+    /// agent fails, in machine mode, or without an Ed25519 key.
     pub me: Option<Me>,
     /// Whether only environment keys are used.
     pub machine: bool,
@@ -24,20 +24,23 @@ pub struct Status {
 impl Status {
     /// Whether any file needs `klavo sync` or a person's attention.
     pub fn needs_attention(&self) -> bool {
-        self.files.iter().any(|f| f.state.needs_attention())
+        self.files.iter().any(SecretFile::needs_attention)
     }
 }
 
 /// Reads `.sops.yaml` and classifies every secret file. Lists the agents'
-/// keys but never asks for a signature, and never asks the person.
+/// keys but never asks for a signature, and never asks the person. Only a
+/// `--key` that no agent holds stops it.
 pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
     let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
     let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
     let me = match ctx.unlock.me(&klavo.people, ctx.key, &mut NoPrompt) {
         Ok(me) => me,
-        // Picking among several keys would mean asking.
-        Err(Error::NeedsFlag { .. }) => None,
-        Err(e) => return Err(e),
+        // A key named with --key that no agent holds is the person's mistake.
+        Err(e @ Error::KeyNotFound { .. }) if ctx.key.is_some() => return Err(e),
+        // Picking among several keys would mean asking; an agent that
+        // fails doesn't stop the files from being reported.
+        Err(_) => None,
     };
     let unmanaged_rules = cfg.rules().iter().filter(|r| r.group.is_none()).count();
     let files = files::scan(ctx.ws, &cfg)?;
