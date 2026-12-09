@@ -108,24 +108,64 @@ impl Drop for Held {
     }
 }
 
+/// Windows console events, by their numbers in `wincon.h`.
+pub mod console_event {
+    pub const CTRL_C: u32 = 0;
+    pub const CTRL_BREAK: u32 = 1;
+    pub const CLOSE: u32 = 2;
+    pub const LOGOFF: u32 = 5;
+    pub const SHUTDOWN: u32 = 6;
+}
+
+/// Whether Windows ends the process as soon as the console handler returns
+/// from `event`: the console window closing, logging off, shutting down.
+/// Ctrl-C and Ctrl-Break only ask.
+pub fn ends_process(event: u32) -> bool {
+    use console_event::{CLOSE, LOGOFF, SHUTDOWN};
+    matches!(event, CLOSE | LOGOFF | SHUTDOWN)
+}
+
 #[cfg(windows)]
 mod console {
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+        SetConsoleCtrlHandler,
+    };
+
+    const _: () = {
+        use super::console_event as e;
+        assert!(CTRL_C_EVENT == e::CTRL_C && CTRL_BREAK_EVENT == e::CTRL_BREAK);
+        assert!(CTRL_CLOSE_EVENT == e::CLOSE && CTRL_LOGOFF_EVENT == e::LOGOFF);
+        assert!(CTRL_SHUTDOWN_EVENT == e::SHUTDOWN);
+    };
 
     pub static RECEIVED: AtomicBool = AtomicBool::new(false);
+    /// Whether `edit` holds the console events.
+    pub static EDIT: AtomicBool = AtomicBool::new(false);
+    /// What wipes `edit`'s temp copy, while there is one.
+    pub static ON_CLOSE: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
-    /// Every console event (Ctrl-C, Ctrl-Break, closing the window) is
-    /// handled by noting it; the child, attached to the same console, gets
-    /// it too.
-    unsafe extern "system" fn note(_event: u32) -> windows_sys::core::BOOL {
+    /// Ctrl-C and Ctrl-Break are only noted; the child, attached to the
+    /// same console, gets them too. Closing the console, logging off and
+    /// shutting down end the process once this returns, so during `edit`
+    /// the temp copy is wiped first, here.
+    unsafe extern "system" fn note(event: u32) -> windows_sys::core::BOOL {
         RECEIVED.store(true, Ordering::SeqCst);
+        if super::ends_process(event) && EDIT.load(Ordering::SeqCst) {
+            let wipe = ON_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(wipe) = wipe {
+                wipe();
+            }
+        }
         1
     }
 
-    pub fn add() {
+    pub fn add(edit: bool) {
         RECEIVED.store(false, Ordering::SeqCst);
-        // SAFETY: registers a function that only stores to a static atomic.
+        EDIT.store(edit, Ordering::SeqCst);
+        // SAFETY: registers a function that only touches statics.
         unsafe {
             SetConsoleCtrlHandler(Some(note), 1);
         }
@@ -136,12 +176,29 @@ mod console {
         unsafe {
             SetConsoleCtrlHandler(Some(note), 0);
         }
+        EDIT.store(false, Ordering::SeqCst);
     }
 }
 
+/// While `edit` holds the console events, `wipe` runs if the console
+/// closes, the user logs off or Windows shuts down, before the process ends.
 #[cfg(windows)]
-pub fn hold(_which: Hold) -> Held {
-    console::add();
+pub fn on_close(wipe: Box<dyn FnOnce() + Send>) {
+    *console::ON_CLOSE.lock().unwrap_or_else(|e| e.into_inner()) = Some(wipe);
+}
+
+/// Forgets what [`on_close`] registered.
+#[cfg(windows)]
+pub fn clear_on_close() {
+    console::ON_CLOSE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+}
+
+#[cfg(windows)]
+pub fn hold(which: Hold) -> Held {
+    console::add(which == Hold::Edit);
     Held {}
 }
 
@@ -169,5 +226,21 @@ pub fn hold(_which: Hold) -> Held {
 impl Held {
     pub fn received(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_logging_off_and_shutting_down_end_the_process() {
+        use console_event::*;
+        for event in [CLOSE, LOGOFF, SHUTDOWN] {
+            assert!(ends_process(event), "{event}");
+        }
+        for event in [CTRL_C, CTRL_BREAK, 3, 4, 7] {
+            assert!(!ends_process(event), "{event}");
+        }
     }
 }

@@ -217,6 +217,34 @@ impl Drop for Watcher {
     }
 }
 
+/// While alive, closing the console, logging off or shutting down wipes the
+/// temp copy before Windows ends Klavo.
+#[cfg(windows)]
+pub struct Watcher;
+
+#[cfg(windows)]
+impl TempCopy {
+    pub fn watch(&self) -> Result<Watcher, Error> {
+        let slot = self.dir.clone();
+        let file = self.file.clone();
+        signals::on_close(Box::new(move || {
+            let mut held = lock(&slot);
+            if let Some(dir) = held.take() {
+                wipe(&file);
+                wipe_dir(dir);
+            }
+        }));
+        Ok(Watcher)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        signals::clear_on_close();
+    }
+}
+
 /// Runs the editor with the file as its last argument and waits for it.
 fn run_editor(words: &[String], file: &Path) -> Result<(), Error> {
     let fail = |reason: &str| Error::Editor {
@@ -248,13 +276,14 @@ pub fn edit(ctx: &mut Ctx, path: &str, interactive: bool) -> Result<SaveOutcome,
     // From before the copy exists until it is wiped, Ctrl-C and Ctrl-\ only
     // mark the edit cancelled: Klavo lets the editor finish, wipes the copy
     // (`copy` drops before `held`), and exits. A hang-up or terminate makes
-    // the watcher wipe the copy and end Klavo at once. Declared first,
-    // dropped last.
+    // the watcher wipe the copy and end Klavo at once; on Windows, closing
+    // the console, logging off or shutting down wipes it before Windows
+    // ends Klavo. Declared first, dropped last.
     let held = signals::hold(Hold::Edit);
     let stop = || held.received();
     let copy = TempCopy::create(&name, &editing.plain)?;
     // Dropped before `copy`: stops watching, then `copy` wipes itself.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let _watcher = copy.watch()?;
     loop {
         if stop() {
