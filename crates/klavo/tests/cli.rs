@@ -1322,3 +1322,22 @@ fn sops_installs_from_a_folder_named_by_the_mirror() {
     assert_eq!(out.code, 0, "{}", out.all());
     assert_eq!(fx.decrypted("secrets/staging/a.env", "Y"), "value");
 }
+
+/// A file that also lists a KMS key: `status` says it uses other keys,
+/// without naming a Klavo version.
+#[test]
+fn status_names_files_with_other_keys() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/kms.yaml",
+        &common::secrets::encrypt_with_kms("a: 1\n", &[&fx.team.ana, &fx.team.ci]),
+    );
+    let out = fx.klavo(&["status"]);
+    assert!(
+        out.stdout
+            .contains("uses keys other than age (not managed by Klavo)"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("0.1"), "{}", out.stdout);
+}

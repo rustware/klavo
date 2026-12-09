@@ -195,7 +195,7 @@ Approvals: 1.
 klavo status
 ```
 
-Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses KMS/PGP*, *up to date*, *not managed by Klavo*, or *no group*.
+Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *up to date*, *not managed by Klavo*, or *no group*.
 
 Exits with 3 when something needs attention: a person whose entry has no valid proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS, PGP or another non-age key type. It exits with 0 otherwise, so you can use it as a CI check.
 
@@ -286,7 +286,7 @@ Commands that need no decryption or encryption never download: `status`, the acc
 | `KLAVO_AGE_KEY` | An `AGE-SECRET-KEY-1…` line to use instead of a password manager, for machines. When it's set, Klavo uses only that key and asks no SSH agent. |
 | `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` | Extra keys to decrypt with, next to the key from your password manager, for compatibility with `sops`. Without an SSH agent, they stand in for you as a machine key does. |
 | `KLAVO_HOME` | The folder Klavo keeps its downloads in, instead of `~/.klavo` (`%USERPROFILE%\.klavo` on Windows). |
-| `KLAVO_SOPS` | The path of your own `sops`, version 3.13.0 or newer. Klavo uses it and never downloads one. |
+| `KLAVO_SOPS` | The path of your own `sops`, version 3.13.0 or newer. Klavo uses it and never downloads one. Point it at the real binary, not at a version manager's shim (asdf, mise): Klavo runs `sops` with a cleared environment, in which such a shim fails. |
 | `KLAVO_SOPS_MIRROR` | Where to get `sops` instead of GitHub's releases: a base URL (Klavo fetches `<URL>/v3.13.3/<file>`), or the full path of a folder that holds the release file under its own name, such as `sops-v3.13.3.linux.amd64`. Either way the file is checked against the SHA-256 pinned in Klavo before it's installed. |
 | `HTTPS_PROXY`, `ALL_PROXY` | The proxy to download `sops` through. |
 | `SSH_AUTH_SOCK` | The first SSH agent Klavo asks. |

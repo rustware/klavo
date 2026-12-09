@@ -318,6 +318,7 @@ fn set_refuses_files_klavo_does_not_manage() {
     let err = fx.set("secrets/staging/notes.txt", "k", "v").unwrap_err();
     assert!(matches!(err, Error::UnsupportedFormat { .. }), "{err}");
     assert!(err.to_string().contains(".yaml"));
+    assert!(err.to_string().contains(".ini for `klavo edit`"), "{err}");
     let err = fx
         .set("secrets/staging/../../x.yaml", "k", "v")
         .unwrap_err();
@@ -867,9 +868,11 @@ fn edit_refuses_binary_with_the_sops_hint() {
         "{text}"
     );
     assert!(
-        text.contains("use `sops edit secrets/staging/tls.key` with your own key"),
+        text.contains("edit it with `sops edit secrets/staging/tls.key` and an age key file"),
         "{text}"
     );
+    assert!(text.contains("YAML, JSON or dotenv file"), "{text}");
+    assert!(!text.contains("your own key"), "{text}");
     assert!(!asked.get());
 }
 

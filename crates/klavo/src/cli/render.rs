@@ -136,7 +136,7 @@ fn state_word(f: &SecretFile) -> &'static str {
         FileState::UnknownRecipients { .. } => "has recipients Klavo doesn't know",
         FileState::Plaintext => "not encrypted",
         FileState::Unreadable { .. } => "can't be read",
-        FileState::NonAge => "uses KMS/PGP (not managed in 0.1)",
+        FileState::NonAge => "uses keys other than age (not managed by Klavo)",
         FileState::NotManaged => "not managed by Klavo",
         FileState::NoGroup => "no group",
     }
@@ -148,7 +148,7 @@ const STATE_ORDER: [&str; 8] = [
     "has recipients Klavo doesn't know",
     "not encrypted",
     "can't be read",
-    "uses KMS/PGP (not managed in 0.1)",
+    "uses keys other than age (not managed by Klavo)",
     "up to date",
     "not managed by Klavo",
     "no group",

@@ -102,7 +102,7 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
             return Err(cant_use(
                 path,
                 &format!(
-                    "binary sops files can't be edited as text: use `sops edit {}` with your own key",
+                    "binary sops files can't be edited as text: edit it with `sops edit {}` and an age key file, or move its content into a YAML, JSON or dotenv file",
                     shown()
                 ),
             ));

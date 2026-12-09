@@ -258,9 +258,10 @@ pub enum Error {
         "`{path}` isn't in one of Klavo's groups, so Klavo won't change it: Klavo only changes files in its groups (`klavo status` lists them); use sops for other files"
     )]
     NotKlavos { path: String },
-    /// The path has no format SOPS can store.
+    /// The path's name makes it a binary file, which `sops` stores whole,
+    /// so Klavo has no values to change in it.
     #[error(
-        "`{path}` isn't a format Klavo can edit: use a name ending in .yaml, .yml, .json or .env"
+        "`{path}` isn't a format Klavo can edit: use a name ending in .yaml, .yml, .json or .env, or .ini for `klavo edit`"
     )]
     UnsupportedFormat { path: String },
     /// The text typed in the editor can't be stored. `reason` holds no content.
