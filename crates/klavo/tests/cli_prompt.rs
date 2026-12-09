@@ -1,4 +1,5 @@
-use klavo::cli::prompt::{TermEvent::*, confirm_answer, pick_answer, read_secret_line};
+use klavo::cli::prompt::{TermEvent::*, confirm_answer, pick_answer, read_secret_line, settle};
+use std::time::Duration;
 
 #[test]
 fn confirm_ignores_queued_and_pasted_input() {
@@ -16,6 +17,34 @@ fn confirm_ignores_queued_and_pasted_input() {
     assert!(confirm_answer(&[Key('n'), Backspace, Key('y'), Enter]));
     assert!(!confirm_answer(&[Key('y'), Other, Enter]));
     assert!(!confirm_answer(&[Key('y')]));
+}
+
+#[test]
+fn pasted_text_is_never_part_of_the_answer() {
+    assert!(!confirm_answer(&[Paste("y".into()), Enter]));
+    assert!(!confirm_answer(&[Paste("y".into()), Key('y'), Enter]));
+    assert!(!confirm_answer(&[Key('y'), Paste("".into()), Enter]));
+}
+
+#[test]
+fn enter_arriving_in_a_burst_is_not_an_answer() {
+    let ms = Duration::from_millis;
+    let min = Some(ms(15));
+    let burst = vec![(Key('y'), ms(900)), (Enter, ms(1))];
+    assert!(!confirm_answer(&settle(burst, min)));
+    let typed = vec![(Key('y'), ms(900)), (Enter, ms(300))];
+    assert!(confirm_answer(&settle(typed, min)));
+    // Secrets accept pasted lines: no gap rule.
+    let burst = vec![(Key('y'), ms(900)), (Enter, ms(1))];
+    assert!(read_secret_line(&settle(burst, None)).is_some());
+    let burst = vec![(Key('1'), ms(900)), (Enter, ms(1))];
+    assert_eq!(pick_answer(&settle(burst, min), 3), None);
+}
+
+#[test]
+fn debug_never_shows_what_was_typed() {
+    let shown = format!("{:?} {:?}", Paste("hunter2".into()), Key('x'));
+    assert!(!shown.contains("hunter2") && !shown.contains('x'));
 }
 
 #[test]
@@ -70,6 +99,13 @@ mod pick_line {
         assert!(!line.contains('\x1b') && !line.contains('\x07') && !line.contains('\u{202e}'));
         assert!(line.contains("evil\\u{1B}[2J"));
         assert!(line.contains("agent\\u{7}\\u{202E}"));
+    }
+
+    #[test]
+    fn newline_in_a_comment_cannot_forge_a_line() {
+        let k = found("a\n  2) SHA256:abc trusted\tx");
+        let line = pick_line(1, &k, "agent\nsecond");
+        assert!(!line.contains('\n') && !line.contains('\t'));
     }
 
     #[test]

@@ -6,17 +6,17 @@
 use crate::Error;
 use crate::key::FoundKey;
 use crate::prompt::Prompt;
-use crate::term::clean;
+use crate::term::{clean, clean_line};
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
 };
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::io::{self, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 /// One thing the person did at the keyboard.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum TermEvent {
     /// A typed character.
     Key(char),
@@ -26,6 +26,37 @@ pub enum TermEvent {
     Paste(String),
     /// Any other key.
     Other,
+}
+
+/// Shows only the variant: events can hold a secret being typed.
+impl std::fmt::Debug for TermEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            TermEvent::Key(_) => "Key",
+            TermEvent::Enter => "Enter",
+            TermEvent::Backspace => "Backspace",
+            TermEvent::Paste(_) => "Paste",
+            TermEvent::Other => "Other",
+        })
+    }
+}
+
+/// An Enter arriving sooner than this after the previous event was pasted,
+/// not typed (terminals without bracketed paste deliver pastes as key events).
+pub const MIN_ENTER_GAP: Duration = Duration::from_millis(15);
+
+/// Turns events with the time since the previous one into the list the
+/// answer functions read. With `min_gap`, an Enter that comes sooner than
+/// that after the previous event poisons the line.
+pub fn settle(timed: Vec<(TermEvent, Duration)>, min_gap: Option<Duration>) -> Vec<TermEvent> {
+    let mut out = Vec::with_capacity(timed.len() + 1);
+    for (e, gap) in timed {
+        if e == TermEvent::Enter && min_gap.is_some_and(|m| gap < m) {
+            out.push(TermEvent::Other);
+        }
+        out.push(e);
+    }
+    out
 }
 
 /// Whether `events` answer a yes/no question with yes: exactly `y` (or `Y`)
@@ -58,13 +89,29 @@ fn typed_line(events: &[TermEvent]) -> Option<String> {
     None
 }
 
+const SECRET_CAPACITY: usize = 4096;
+const MAX_EVENTS: usize = 8192;
+
+/// Appends without ever leaving an unscrubbed copy behind: when the buffer
+/// is full, the value moves to a bigger one and the old one is wiped.
+fn push_str(value: &mut Zeroizing<String>, s: &str) {
+    if value.len() + s.len() > value.capacity() {
+        let mut bigger = Zeroizing::new(String::with_capacity(
+            (value.capacity() + s.len()).max(1) * 2,
+        ));
+        bigger.push_str(value);
+        std::mem::swap(value, &mut bigger);
+    }
+    value.push_str(s);
+}
+
 /// The value typed (or pasted) before Enter; `None` if Enter never came.
 pub fn read_secret_line(events: &[TermEvent]) -> Option<Zeroizing<String>> {
-    let mut value = Zeroizing::new(String::new());
+    let mut value = Zeroizing::new(String::with_capacity(SECRET_CAPACITY));
     for e in events {
         match e {
-            TermEvent::Key(c) => value.push(*c),
-            TermEvent::Paste(s) => value.push_str(s),
+            TermEvent::Key(c) => push_str(&mut value, c.encode_utf8(&mut [0; 4])),
+            TermEvent::Paste(s) => push_str(&mut value, s),
             TermEvent::Backspace => {
                 value.pop();
             }
@@ -78,10 +125,18 @@ pub fn read_secret_line(events: &[TermEvent]) -> Option<Zeroizing<String>> {
 /// Overwrites what the events held so typed secrets don't linger.
 fn scrub(events: &mut [TermEvent]) {
     for e in events {
-        if let TermEvent::Paste(s) = e {
-            s.zeroize();
+        match e {
+            TermEvent::Paste(s) => s.zeroize(),
+            TermEvent::Key(c) => c.zeroize(),
+            _ => {}
         }
         *e = TermEvent::Other;
+    }
+}
+
+fn scrub_timed(timed: &mut [(TermEvent, Duration)]) {
+    for (e, _) in timed {
+        scrub(std::slice::from_mut(e));
     }
 }
 
@@ -99,7 +154,9 @@ impl RawGuard {
     fn enter() -> Result<RawGuard, Error> {
         enable_raw_mode().map_err(io_err)?;
         let guard = RawGuard;
-        crossterm::execute!(io::stderr(), EnableBracketedPaste).map_err(io_err)?;
+        // Without bracketed paste (a legacy console) pastes are caught by
+        // their timing instead.
+        let _ = crossterm::execute!(io::stderr(), EnableBracketedPaste);
         // Whatever was typed or pasted before the question is not an answer.
         while event::poll(Duration::ZERO).map_err(io_err)? {
             event::read().map_err(io_err)?;
@@ -116,16 +173,25 @@ impl Drop for RawGuard {
 }
 
 /// Reads events until Enter. `None` means Ctrl-C. With `echo`, typed
-/// characters are shown.
-fn collect(echo: bool) -> Result<Option<Vec<TermEvent>>, Error> {
+/// characters are shown. With `typed_only`, an Enter that arrives in a burst
+/// poisons the line (see [`settle`]).
+fn collect(echo: bool, typed_only: bool) -> Result<Option<Vec<TermEvent>>, Error> {
     let mut err = io::stderr();
-    let mut events = Vec::new();
+    let mut events: Vec<(TermEvent, Duration)> = Vec::with_capacity(MAX_EVENTS);
+    let mut last = Instant::now();
     loop {
-        let ev = match event::read().map_err(io_err)? {
+        let read = match event::read() {
+            Ok(r) => r,
+            Err(e) => {
+                scrub_timed(&mut events);
+                return Err(io_err(e));
+            }
+        };
+        let ev = match read {
             Event::Paste(s) => TermEvent::Paste(s),
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                    scrub(&mut events);
+                    scrub_timed(&mut events);
                     return Ok(None);
                 }
                 KeyCode::Char(c) if (k.modifiers - KeyModifiers::SHIFT).is_empty() => {
@@ -151,10 +217,18 @@ fn collect(echo: bool) -> Result<Option<Vec<TermEvent>>, Error> {
             let _ = err.flush();
         }
         let done = ev == TermEvent::Enter;
-        events.push(ev);
+        if events.len() + 1 >= MAX_EVENTS {
+            // Never grow the buffer: growing would leave a copy behind.
+            scrub_timed(&mut events);
+            return Err(Error::Cancelled);
+        }
+        let now = Instant::now();
+        events.push((ev, now - last));
+        last = now;
         if done {
             let _ = write!(err, "\r\n");
-            return Ok(Some(events));
+            let gap = typed_only.then_some(MIN_ENTER_GAP);
+            return Ok(Some(settle(events, gap)));
         }
     }
 }
@@ -188,9 +262,9 @@ impl TerminalPrompt {
 pub fn pick_line(n: usize, key: &FoundKey, agent_label: &str) -> String {
     format!(
         "  {n}) {} {} ({})",
-        clean(&key.key.fingerprint()),
-        clean(&key.key.comment),
-        clean(agent_label),
+        clean_line(&key.key.fingerprint()),
+        clean_line(&key.key.comment),
+        clean_line(agent_label),
     )
 }
 
@@ -211,7 +285,7 @@ impl Prompt for TerminalPrompt {
         }
         loop {
             say(&format!("Number (1-{}): ", keys.len()));
-            let Some(events) = collect(true)? else {
+            let Some(events) = collect(true, true)? else {
                 return Err(Error::Cancelled);
             };
             if let Some(i) = pick_answer(&events, keys.len()) {
@@ -224,13 +298,13 @@ impl Prompt for TerminalPrompt {
     fn confirm(&mut self, question: &str) -> Result<bool, Error> {
         let _guard = RawGuard::enter()?;
         say(&format!("{} [y/N] ", raw_text(question)));
-        Ok(collect(true)?.is_some_and(|events| confirm_answer(&events)))
+        Ok(collect(true, true)?.is_some_and(|events| confirm_answer(&events)))
     }
 
     fn secret(&mut self, label: &str) -> Result<Zeroizing<String>, Error> {
         let _guard = RawGuard::enter()?;
         say(&format!("{}: ", raw_text(label)));
-        let Some(mut events) = collect(false)? else {
+        let Some(mut events) = collect(false, false)? else {
             return Err(Error::Cancelled);
         };
         let value = read_secret_line(&events);

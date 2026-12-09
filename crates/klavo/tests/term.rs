@@ -1,5 +1,5 @@
 use klavo::suggest::closest;
-use klavo::term::clean;
+use klavo::term::{clean, clean_line};
 use std::borrow::Cow;
 
 #[test]
@@ -29,4 +29,10 @@ fn closest_suggests() {
 #[test]
 fn closest_ties_go_to_first() {
     assert_eq!(closest("abcd", ["abce", "abcf"]), Some("abce"));
+}
+
+#[test]
+fn clean_line_also_escapes_newline_and_tab() {
+    assert_eq!(clean_line("a\nb\tc\x1b"), "a\\u{A}b\\u{9}c\\u{1B}");
+    assert!(matches!(clean_line("plain"), Cow::Borrowed("plain")));
 }
