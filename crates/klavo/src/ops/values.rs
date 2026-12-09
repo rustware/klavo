@@ -22,6 +22,9 @@ pub struct Editing {
     /// The decrypted text; empty for a file that doesn't exist yet.
     pub plain: Zeroizing<String>,
     pub is_new: bool,
+    /// The file's text when it was opened (ciphertext); `None` for a new file.
+    /// `save` refuses if the file is no longer exactly this.
+    pub original: Option<String>,
 }
 
 impl std::fmt::Debug for Editing {
@@ -186,7 +189,19 @@ pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> R
             "its top level isn't a set of keys and values",
         ));
     };
-    let entries = if t.format != Format::Dotenv && is_k8s_secret(top) {
+    let k8s = t.format != Format::Dotenv && is_k8s_secret(top);
+    let key_path: Vec<String> = if k8s {
+        vec!["stringData".into(), name.into()]
+    } else {
+        vec![name.into()]
+    };
+    if !t.rules.value_encrypted(&key_path) {
+        return Err(cant_use(
+            path,
+            "the group's rules would leave that key unencrypted: use a name they encrypt",
+        ));
+    }
+    let entries = if k8s {
         string_data(top).ok_or_else(|| cant_use(path, "its `stringData` isn't a set of keys"))?
     } else {
         top
@@ -258,6 +273,7 @@ pub fn open(ctx: &mut Ctx, path: &str) -> Result<Editing, Error> {
         format: t.format,
         plain,
         is_new,
+        original: ctx.ws.read(path)?,
     })
 }
 
@@ -269,14 +285,11 @@ pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome,
     }
     let doc = parse_edited(editing.format, text)?;
     let t = guard(ctx, &editing.path)?;
-    match (editing.is_new, t.existing.is_some()) {
-        (true, true) => {
-            return Err(cant_use(&t.path, "it was created while you were editing"));
-        }
-        (false, false) => {
-            return Err(cant_use(&t.path, "it no longer exists"));
-        }
-        _ => {}
+    if ctx.ws.read(&t.path)? != editing.original {
+        return Err(cant_use(
+            &t.path,
+            "it changed while you were editing: run `klavo edit` again",
+        ));
     }
     write(ctx, &t, &doc)?;
     Ok(SaveOutcome::Saved)

@@ -461,3 +461,71 @@ fn errors_hold_no_values() {
         }
     }
 }
+
+#[test]
+fn set_refuses_a_key_the_rules_would_leave_in_plain_text() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", "a: 1\n");
+    let before = fx.read("secrets/staging/app.yaml");
+    let err = fx
+        .set(
+            "secrets/staging/app.yaml",
+            "FOO_unencrypted",
+            "leaked-value",
+        )
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert!(err.to_string().contains("unencrypted"), "{err}");
+    assert_eq!(fx.read("secrets/staging/app.yaml"), before);
+
+    // A selector in the group's rule: only `password` keys are encrypted.
+    let rules = Rules {
+        encrypted_regex: Some("^(password)$".into()),
+        ..Rules::default()
+    };
+    let fx = Fx::new();
+    fx.repo.write(
+        ".sops.yaml",
+        &fx.read(".sops.yaml").replace(
+            "    klavo_group: staging\n",
+            "    klavo_group: staging\n    encrypted_regex: ^(password)$\n",
+        ),
+    );
+    fx.repo.git(&["add", "-A"]);
+    fx.repo.git(&["commit", "-m", "rules"]);
+    fx.put(
+        "secrets/staging/sel.yaml",
+        Format::Yaml,
+        "password: x\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    let before = fx.read("secrets/staging/sel.yaml");
+    let err = fx
+        .set("secrets/staging/sel.yaml", "api_key", "leaked-value")
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert_eq!(fx.read("secrets/staging/sel.yaml"), before);
+    fx.set("secrets/staging/sel.yaml", "password", "ok")
+        .unwrap();
+}
+
+#[test]
+fn save_refuses_a_file_that_changed_since_open() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", SRC);
+    let editing = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/app.yaml"))
+        .unwrap();
+    fx.set("secrets/staging/app.yaml", "other", "x").unwrap();
+    let during = fx.read("secrets/staging/app.yaml");
+    let err = fx
+        .with(|ctx| ops::save(ctx, &editing, "token: mine\n"))
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert!(
+        err.to_string().contains("changed while you were editing"),
+        "{err}"
+    );
+    assert_eq!(fx.read("secrets/staging/app.yaml"), during);
+}
