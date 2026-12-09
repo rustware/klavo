@@ -40,10 +40,11 @@ impl Workspace {
             return Err(check("find the repository", out).unwrap_err());
         }
         let top = String::from_utf8_lossy(&out.stdout);
-        let root = Path::new(top.trim_end_matches(['\n', '\r']))
-            .canonicalize()
+        // `dunce`: on Windows, `canonicalize` gives `\\?\C:\…` paths that
+        // git refuses as a working directory and that read badly.
+        let root = dunce::canonicalize(Path::new(top.trim_end_matches(['\n', '\r'])))
             .map_err(|e| io_error(Path::new(top.trim()), e))?;
-        let start = cwd.canonicalize().map_err(|e| io_error(cwd, e))?;
+        let start = dunce::canonicalize(cwd).map_err(|e| io_error(cwd, e))?;
         let config_dir = start
             .ancestors()
             .take_while(|dir| dir.starts_with(&root))

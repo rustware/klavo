@@ -58,7 +58,7 @@ impl TempRepo {
     pub fn new() -> TempRepo {
         isolate();
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
         let work = base.join("work");
         let origin = base.join("origin.git");
         std::fs::create_dir(&work).unwrap();

@@ -629,7 +629,7 @@ pub fn repo_path(ws: &Workspace, cwd: &Path, arg: &str) -> Result<String, Error>
     let outside = || Error::NotKlavos {
         path: clean_line(arg).into_owned(),
     };
-    let base = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let base = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut abs = PathBuf::new();
     for c in base.join(arg).components() {
         match c {

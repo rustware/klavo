@@ -10,7 +10,7 @@ fn config_dir_is_nearest_sops_yaml() {
     repo.write("infra/.sops.yaml", "creation_rules: []\n");
     repo.write("infra/secrets/a.yaml", "a: 1\n");
     repo.write("other.yaml", "b: 2\n");
-    let root = repo.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(repo.path()).unwrap();
 
     let ws = Workspace::find(&root.join("infra/secrets")).unwrap();
     assert_eq!(ws.root, root);
@@ -95,4 +95,20 @@ fn write_is_atomic() {
         std::fs::read_to_string(dir.join("x.yaml")).unwrap(),
         "two: 2\n"
     );
+}
+
+/// Windows's `canonicalize` gives verbatim `\\?\C:\…` paths, which git
+/// doesn't take as a working directory and which read badly in messages.
+#[cfg(windows)]
+#[test]
+fn paths_are_not_verbatim_on_windows() {
+    let repo = TempRepo::new();
+    let ws = Workspace::find(repo.path()).unwrap();
+    for path in [&ws.root, &ws.config_dir] {
+        assert!(
+            !path.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            path.display()
+        );
+    }
 }

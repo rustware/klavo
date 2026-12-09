@@ -25,6 +25,8 @@ bech32.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 crossterm.workspace = true
+# `canonicalize` without Windows's verbatim `\\?\` prefix.
+dunce.workspace = true
 hkdf.workspace = true
 klavo-sops.workspace = true
 regex.workspace = true
