@@ -190,7 +190,8 @@ fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<Zeroizing<String>, Erro
     let keys = AgeKeys::from_identities(&ids);
     let sops = ctx.sops.get()?.clone();
     let plain = crypt::decrypt(&sops, t.format, text, &keys).map_err(|refused| match refused {
-        // The guard already refuses these; the file changed since.
+        // The guard refuses these with the same checks, so the file
+        // changed since it was looked at.
         Refused::NonAge => Error::NotKlavos {
             path: clean_line(&t.path).into_owned(),
         },

@@ -1738,3 +1738,34 @@ fn a_changed_type_tag_never_shows_the_value_in_sync() {
         "{shown}"
     );
 }
+
+/// A file whose recipients match its group, but which also lists a key
+/// type newer than Klavo's list: `status`, `edit` and `sync` all treat it
+/// as a file with keys that aren't age keys.
+#[test]
+fn an_unknown_key_type_is_the_same_to_every_command() {
+    let fx = Fx::new(&["ana", "ci"]);
+    let path = "secrets/staging/future.yaml";
+    let future = encrypt_for_keys(
+        Format::Yaml,
+        "a: 1\n",
+        &Rules::sops_default(),
+        &[fx.key_of("ana"), fx.key_of("ci")],
+    )
+    .replacen(
+        "\nsops:\n",
+        "\nsops:\n    future_kms:\n        - id: x\n",
+        1,
+    );
+    fx.repo.write(path, &future);
+    fx.commit("files");
+    let (mut unlock, _) = unlock_as(1);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    let file = status.files.iter().find(|f| f.path == path).unwrap();
+    assert_eq!(file.state, FileState::NonAge);
+    let p = plan(&fx, &mut unlock);
+    let blocked: Vec<&str> = p.blocked.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(blocked, [path]);
+    let err = run(&fx.repo, &mut unlock, |ctx| ops::open(ctx, path)).unwrap_err();
+    assert!(matches!(err, Error::NotKlavos { .. }), "{err}");
+}

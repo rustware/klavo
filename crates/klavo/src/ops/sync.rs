@@ -475,7 +475,7 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         };
         // `sops` acts on every key the file lists, and may reach the
         // network for one that isn't an age key: it never sees such a file.
-        if !crypt::only_age_keys(&meta) {
+        if !meta.age_only() {
             out.blocked.push((path, NON_AGE.to_string()));
             continue;
         }

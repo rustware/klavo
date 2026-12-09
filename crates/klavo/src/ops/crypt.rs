@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 
-use klavo_sops::{Format, Metadata, Node, Rules};
+use klavo_sops::{Format, Metadata, Rules};
 use zeroize::Zeroizing;
 
 use crate::Error;
@@ -36,16 +36,6 @@ pub(super) fn format_name(format: Format) -> &'static str {
     }
 }
 
-/// Whether every key that holds the data key is an age key. Sections Klavo
-/// doesn't know that hold anything count as other keys.
-pub(super) fn only_age_keys(meta: &Metadata) -> bool {
-    let holds_something = |node: &Node| match node {
-        Node::Map(entries) | Node::List(entries) => !entries.is_empty(),
-        Node::Scalar(_) => false,
-    };
-    meta.age_only() && !meta.extra.iter().any(|(_, value)| holds_something(value))
-}
-
 /// `text`, the content of a sops file, decrypted. These exact bytes are
 /// checked and then handed to `sops` through a private copy, so the file
 /// can't change in between.
@@ -64,7 +54,7 @@ pub(super) fn decrypt(
 /// hold its data key: `sops` may only ever see these checked bytes.
 fn checked_copy(format: Format, text: &str) -> Result<tempfile::NamedTempFile, Refused> {
     let meta = Metadata::read(format, text).map_err(|_| Refused::NotSops)?;
-    if !only_age_keys(&meta) {
+    if !meta.age_only() {
         return Err(Refused::NonAge);
     }
     let failed = |e: std::io::Error| {
@@ -182,7 +172,7 @@ fn check_output(
     rules: &Rules,
 ) -> Result<(), &'static str> {
     let meta = Metadata::read(format, text).map_err(|_| "has no sops metadata Klavo can read")?;
-    if !only_age_keys(&meta) {
+    if !meta.age_only() {
         return Err("is also encrypted for keys that aren't age keys");
     }
     let have: BTreeSet<&str> = meta.age.iter().map(|s| s.recipient.as_str()).collect();

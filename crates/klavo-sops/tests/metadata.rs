@@ -109,3 +109,63 @@ fn ini_default_rules_and_quoted_regex_read_back_exactly() {
     assert_eq!(hash.rules.encrypted_regex.as_deref(), Some("^(A#B|C)$"));
     assert_eq!(hash.rules.unencrypted_suffix, None);
 }
+
+/// `sample.ini` with `lines` added to its `[sops]` section.
+fn ini_with(lines: &str) -> String {
+    let text =
+        fixture("sample.ini").replace("encrypted_regex ", &format!("{lines}\nencrypted_regex "));
+    assert!(text.contains(lines));
+    text
+}
+
+/// sops reads INI keys with `=` or `:`, and matches the metadata's names in
+/// any letter case, so all of these make it reach for another kind of key.
+#[test]
+fn ini_other_keys_in_any_spelling_are_other_keys() {
+    for lines in [
+        "KMS__list_0__map_arn = arn:aws:kms:x",
+        "Kms__list_0__map_arn = arn:aws:kms:x",
+        "kms__list_0__map_arn: arn:aws:kms:x",
+        "hc_vault__list_0__map_vault_address = https://vault.example",
+        "GCP_KMS__list_0__map_resource_id: projects/x",
+        "Azure_KV__list_0__map_vault_url = https://x.vault.azure.net",
+        "key_groups__list_0__map_age__list_0__map_recipient = age1x",
+        "future_kms__list_0__map_id = x",
+        "pgp: ABCD",
+    ] {
+        let meta = Metadata::read(Format::Ini, &ini_with(lines)).unwrap();
+        assert!(!meta.age_only(), "{lines}");
+    }
+}
+
+/// An age recipient written in another case or with `:` is still read.
+#[test]
+fn ini_age_keys_in_any_spelling_are_recipients() {
+    let lines = "AGE__list_2__map_recipient: age1hidden\nAge__List_2__Map_Enc = x\\ny";
+    let meta = Metadata::read(Format::Ini, &ini_with(lines)).unwrap();
+    let recipients: Vec<&str> = meta.age.iter().map(|a| a.recipient.as_str()).collect();
+    assert_eq!(recipients, [KEY_ONE, KEY_TWO, "age1hidden"]);
+    assert!(meta.age_only());
+}
+
+/// Like sops, the last of a repeated key counts.
+#[test]
+fn ini_repeated_keys_count_the_last_one() {
+    let lines = "age__list_0__map_recipient = age1second\nencrypted_regex = ^C$";
+    let text = fixture("sample.ini").replace("lastmodified ", &format!("{lines}\nlastmodified "));
+    let meta = Metadata::read(Format::Ini, &text).unwrap();
+    assert_eq!(meta.age[0].recipient, "age1second");
+    assert_eq!(meta.rules.encrypted_regex.as_deref(), Some("^C$"));
+}
+
+/// A section of keys Klavo doesn't know may hold the data key, in any
+/// format.
+#[test]
+fn unknown_key_sections_are_other_keys() {
+    let text =
+        fixture("sample.yaml").replace("sops:\n", "sops:\n    future_kms:\n        - id: x\n");
+    let meta = Metadata::read(Format::Yaml, &text).unwrap();
+    assert!(!meta.age_only());
+    let text = fixture("sample.yaml").replace("sops:\n", "sops:\n    future_note: hello\n");
+    assert!(Metadata::read(Format::Yaml, &text).unwrap().age_only());
+}

@@ -21,7 +21,8 @@ pub struct Metadata {
     pub mac: String,
     pub rules: Rules,
     pub version: String,
-    /// Names of non-empty key sections other than age (kms, pgp, …).
+    /// Names of non-empty key sections other than age (kms, pgp, …). In an
+    /// INI file, every non-empty field Klavo doesn't know is one.
     pub non_age: Vec<String>,
     /// Entries Klavo doesn't interpret, kept as they are.
     pub extra: Vec<(String, Node)>,
@@ -144,30 +145,60 @@ impl Metadata {
         Node::Map(pairs.into_iter().map(|(k, v)| Entry::Pair(k, v)).collect())
     }
 
-    /// Whether only age recipients hold the data key.
+    /// Whether only age recipients hold the data key: no other kind of key
+    /// is listed, and no section Klavo doesn't know holds anything, since it
+    /// may be a kind of key a newer sops reads.
     pub fn age_only(&self) -> bool {
-        self.non_age.is_empty()
+        let holds_something = |node: &Node| match node {
+            Node::Map(entries) | Node::List(entries) => !entries.is_empty(),
+            Node::Scalar(_) => false,
+        };
+        self.non_age.is_empty() && !self.extra.iter().any(|(_, value)| holds_something(value))
     }
 }
 
+/// The `[sops]` fields Klavo reads besides the age keys. Any other
+/// non-empty field may hold the data key for another kind of key.
+const INI_SCALARS: [&str; 10] = [
+    "lastmodified",
+    "mac",
+    "version",
+    "unencrypted_suffix",
+    "encrypted_suffix",
+    "unencrypted_regex",
+    "encrypted_regex",
+    "unencrypted_comment_regex",
+    "encrypted_comment_regex",
+    "mac_only_encrypted",
+];
+
 /// The `[sops]` section of an INI file, where sops flattens the metadata into
 /// keys such as `age__list_0__map_recipient` and `encrypted_regex`.
+///
+/// It is read the way sops reads it: a key ends at the first `=` or `:`, the
+/// last of a repeated key counts, and names match in any letter case.
 fn ini(text: &str) -> Result<Metadata, Error> {
     let mut found = false;
     let mut in_sops = false;
-    let mut fields: Vec<(&str, &str)> = Vec::new();
+    let mut fields: Vec<(String, &str)> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') && line.ends_with(']') {
-            in_sops = line[1..line.len() - 1].trim() == "sops";
+            in_sops = line[1..line.len() - 1].trim().eq_ignore_ascii_case("sops");
             found |= in_sops;
             continue;
         }
         if !in_sops || line.starts_with(['#', ';']) {
             continue;
         }
-        if let Some((key, value)) = line.split_once('=') {
-            fields.push((key.trim(), unquote(value.trim())));
+        let Some(at) = line.find(['=', ':']) else {
+            continue;
+        };
+        let key = line[..at].trim().to_ascii_lowercase();
+        let value = unquote(line[at + 1..].trim());
+        match fields.iter_mut().find(|(k, _)| *k == key) {
+            Some(field) => field.1 = value,
+            None => fields.push((key, value)),
         }
     }
     if !found {
@@ -176,17 +207,28 @@ fn ini(text: &str) -> Result<Metadata, Error> {
     let get = |name: &str| {
         fields
             .iter()
-            .find(|(k, _)| *k == name)
+            .find(|(k, _)| k == name)
             .map(|(_, v)| v.to_string())
     };
 
     // `age__list_<n>__map_recipient` and `..._enc`, in list order.
     let mut stanzas: Vec<(usize, Option<&str>, Option<&str>)> = Vec::new();
+    let mut non_age: Vec<String> = Vec::new();
     for (key, value) in &fields {
-        let Some(rest) = key.strip_prefix("age__list_") else {
+        let Some(rest) = key.strip_prefix("age__") else {
+            // Anything else that holds something may be another kind of key.
+            if !value.is_empty() && !INI_SCALARS.contains(&key.as_str()) {
+                let section = key.split("__").next().unwrap_or(key);
+                if !non_age.iter().any(|s| s == section) {
+                    non_age.push(section.to_string());
+                }
+            }
             continue;
         };
-        let Some((n, field)) = rest.split_once("__map_") else {
+        let Some((n, field)) = rest
+            .strip_prefix("list_")
+            .and_then(|rest| rest.split_once("__map_"))
+        else {
             continue;
         };
         let Ok(n) = n.parse::<usize>() else {
@@ -215,17 +257,6 @@ fn ini(text: &str) -> Result<Metadata, Error> {
                 enc: enc?.replace("\\n", "\n"),
             })
         })
-        .collect();
-
-    let non_age = KEY_SECTIONS
-        .iter()
-        .filter(|section| {
-            let prefix = format!("{section}__");
-            fields
-                .iter()
-                .any(|(k, v)| k.starts_with(&prefix) && !v.is_empty())
-        })
-        .map(|s| s.to_string())
         .collect();
 
     let rules = Rules {
