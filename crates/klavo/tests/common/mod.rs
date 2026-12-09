@@ -2,6 +2,7 @@
 
 pub mod fake_agent;
 pub mod repo;
+pub mod secrets;
 
 use std::path::PathBuf;
 

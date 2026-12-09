@@ -1,0 +1,190 @@
+mod common;
+
+use common::repo::TempRepo;
+use common::secrets::{
+    Team, encrypt, encrypt_for_keys, encrypt_with_kms, encrypt_yaml, sops_yaml, team,
+};
+use klavo::config::{CreationRule, SopsYaml};
+use klavo::files::{FileState, SecretFile, effective_rules, scan};
+use klavo::workspace::Workspace;
+use klavo_sops::{Format, Rules};
+
+fn scan_repo(repo: &TempRepo) -> Vec<SecretFile> {
+    let ws = Workspace::find(repo.path()).unwrap();
+    let cfg = ws.load().unwrap().unwrap();
+    scan(&ws, &cfg).unwrap()
+}
+
+fn state_of<'a>(files: &'a [SecretFile], path: &str) -> &'a FileState {
+    &files
+        .iter()
+        .find(|f| f.path == path)
+        .unwrap_or_else(|| panic!("{path} isn't listed: {files:?}"))
+        .state
+}
+
+fn repo_with_config() -> (TempRepo, Team) {
+    let repo = TempRepo::new();
+    let t = team();
+    repo.write(".sops.yaml", &sops_yaml(&t.klavo, &["^legacy/"]));
+    (repo, t)
+}
+
+#[test]
+fn states_by_recipients() {
+    let (repo, t) = repo_with_config();
+    repo.write(
+        "secrets/staging/ok.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci]),
+    );
+    repo.write(
+        "secrets/staging/short.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana]),
+    );
+    repo.write(
+        "secrets/staging/extra.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci, &t.stranger]),
+    );
+    let token_rules = Rules {
+        unencrypted_suffix: Some("_TOKEN".into()),
+        ..Rules::default()
+    };
+    repo.write(
+        "secrets/staging/rules.yaml",
+        &encrypt(Format::Yaml, "a: 1\n", &token_rules, &[&t.ana, &t.ci]),
+    );
+
+    let files = scan_repo(&repo);
+    assert_eq!(
+        state_of(&files, "secrets/staging/ok.yaml"),
+        &FileState::UpToDate
+    );
+    assert_eq!(
+        state_of(&files, "secrets/staging/short.yaml"),
+        &FileState::NeedsSync {
+            rules_differ: false
+        }
+    );
+    assert_eq!(
+        state_of(&files, "secrets/staging/extra.yaml"),
+        &FileState::UnknownRecipients {
+            keys: vec![Team::pub_of(&t.stranger)]
+        }
+    );
+    assert_eq!(
+        state_of(&files, "secrets/staging/rules.yaml"),
+        &FileState::NeedsSync { rules_differ: true }
+    );
+    let ok = files
+        .iter()
+        .find(|f| f.path == "secrets/staging/ok.yaml")
+        .unwrap();
+    assert_eq!(ok.group.as_deref(), Some("staging"));
+    assert_eq!(ok.format, Format::Yaml);
+    assert_eq!(ok.recipients.len(), 2);
+}
+
+#[test]
+fn unmanaged_and_ungrouped() {
+    let (repo, t) = repo_with_config();
+    repo.write("legacy/a.yaml", &encrypt_yaml("a: 1\n", &[&t.ana]));
+    repo.write("other/b.yaml", &encrypt_yaml("a: 1\n", &[&t.ana]));
+    let files = scan_repo(&repo);
+    assert_eq!(state_of(&files, "legacy/a.yaml"), &FileState::NotManaged);
+    assert_eq!(state_of(&files, "other/b.yaml"), &FileState::NoGroup);
+    assert!(!state_of(&files, "other/b.yaml").needs_attention());
+    assert!(!state_of(&files, "legacy/a.yaml").needs_attention());
+}
+
+#[test]
+fn plaintext_and_broken_files_flagged() {
+    let (repo, _t) = repo_with_config();
+    repo.write("secrets/staging/plain.yaml", "a: 1\n");
+    repo.write(
+        "secrets/staging/conflict.yaml",
+        "<<<<<<< HEAD\na: 1\n=======\na: 2\n>>>>>>> branch\n",
+    );
+    repo.write("secrets/README.md", "# notes\n");
+    repo.write("secrets/staging/notes.txt", "hello\n");
+    // Outside every group, a file that doesn't parse or isn't encrypted is not listed.
+    repo.write("config/tsconfig.json", "{ // comment\n \"a\": 1 }\n");
+    repo.write("config/plain.yaml", "a: 1\n");
+
+    let files = scan_repo(&repo);
+    assert_eq!(
+        state_of(&files, "secrets/staging/plain.yaml"),
+        &FileState::Plaintext
+    );
+    let FileState::Unreadable { reason } = state_of(&files, "secrets/staging/conflict.yaml") else {
+        panic!("expected Unreadable: {files:?}");
+    };
+    assert!(!reason.contains("HEAD"), "{reason}");
+    assert!(reason.chars().count() <= 200);
+    for path in [
+        "secrets/staging/plain.yaml",
+        "secrets/staging/conflict.yaml",
+    ] {
+        assert!(state_of(&files, path).needs_attention(), "{path}");
+    }
+    let listed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    for hidden in [
+        "secrets/README.md",
+        "secrets/staging/notes.txt",
+        "config/tsconfig.json",
+        "config/plain.yaml",
+        ".sops.yaml",
+        "README.md",
+    ] {
+        assert!(!listed.contains(&hidden), "{hidden} is listed: {listed:?}");
+    }
+}
+
+#[test]
+fn non_age_files() {
+    let (repo, t) = repo_with_config();
+    repo.write(
+        "secrets/staging/kms.yaml",
+        &encrypt_with_kms("a: 1\n", &[&t.ana, &t.ci]),
+    );
+    repo.write("other/kms.yaml", &encrypt_with_kms("a: 1\n", &[&t.ana]));
+    let files = scan_repo(&repo);
+    assert_eq!(
+        state_of(&files, "secrets/staging/kms.yaml"),
+        &FileState::NonAge
+    );
+    assert_eq!(state_of(&files, "other/kms.yaml"), &FileState::NonAge);
+    assert!(!FileState::NonAge.needs_attention());
+}
+
+#[test]
+fn recipients_are_reported_even_when_unknown() {
+    let (repo, t) = repo_with_config();
+    let stray = Team::pub_of(&t.stranger);
+    repo.write(
+        "secrets/staging/x.yaml",
+        &encrypt_for_keys(
+            Format::Yaml,
+            "a: 1\n",
+            &Rules::sops_default(),
+            &[Team::pub_of(&t.ana), stray.clone()],
+        ),
+    );
+    let files = scan_repo(&repo);
+    let f = &files[0];
+    assert_eq!(f.path, "secrets/staging/x.yaml");
+    assert!(f.recipients.contains(&stray));
+    assert!(f.state.needs_attention());
+}
+
+#[test]
+fn effective_rules_defaults() {
+    let sops = SopsYaml::parse(
+        "creation_rules:\n  - path_regex: ^a/\n    age: age1x\n  - path_regex: ^b/\n    age: age1x\n    encrypted_regex: ^data$\n",
+    )
+    .unwrap();
+    let rule = |i: usize| -> &CreationRule { &sops.rules()[i] };
+    assert_eq!(effective_rules(rule(0)), Rules::sops_default());
+    let r = effective_rules(rule(1));
+    assert_eq!(r.encrypted_regex.as_deref(), Some("^data$"));
+    assert_eq!(r.unencrypted_suffix, None);
+}

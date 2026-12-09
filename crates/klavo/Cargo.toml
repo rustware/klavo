@@ -38,3 +38,4 @@ zeroize.workspace = true
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["hazmat"] }
 similar.workspace = true
+time.workspace = true
