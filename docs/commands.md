@@ -168,6 +168,8 @@ Files you can't read, because you aren't a recipient, are listed and skipped, an
 
 `sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
 
+If a sync stops midway, the files it already re-encrypted stay in your working tree, uncommitted. The next `sync` lists them under `Also committing N files an earlier sync re-encrypted but didn't commit:` and commits them along with the rest, after the same question. Any other uncommitted change to a file in one of Klavo's groups, such as a value you set and haven't committed yet, makes `sync` stop before it asks anything: commit or stash it first, or use `--no-commit`.
+
 Approvals: 1.
 
 ## `klavo status`
