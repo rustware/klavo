@@ -54,7 +54,7 @@ Create a file and edit it in your editor:
 klavo edit secrets/app.env
 ```
 
-Klavo opens `$EDITOR` on a temporary decrypted copy. Write your values:
+Klavo opens your editor (`$VISUAL`, else `$EDITOR`) on a temporary decrypted copy. Write your values:
 
 ```sh
 DATABASE_URL=postgres://app:s3cret@db.internal/app

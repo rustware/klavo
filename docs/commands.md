@@ -22,6 +22,25 @@ Running `klavo` with no arguments opens a full-screen terminal view of people, g
 
 **Approvals** below says how many times your password manager asks you to approve.
 
+## Options every command takes
+
+```text
+--key <fingerprint>
+```
+
+Picks which of your SSH keys to use, by fingerprint (`SHA256:…`), when your password managers hold several. `klavo key list` shows them. Without it, Klavo uses the key `.sops.yaml` lists for you, and asks you to choose when it can't tell.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success. |
+| 1 | An error, or you declined a confirmation. The message says what to run next. |
+| 2 | Wrong usage: an unknown flag, a missing argument. |
+| 3 | `klavo status` found something that needs attention. |
+| the command's | `klavo run` exits with its command's exit code, or 128 plus the signal number if a signal ended it (Unix). |
+| 129, 143 | `klavo edit` ended because the terminal went away (129) or Klavo was terminated (143). |
+
 ## Commands that change access
 
 `init`, `onboard`, `add`, `remove`, `grant`, `revoke`, `group`, `machine add` and `sync` change who can read what. Each of them:
@@ -35,30 +54,32 @@ Running `klavo` with no arguments opens a full-screen terminal view of people, g
 ## `klavo init`
 
 ```text
-klavo init [--no-commit]
+klavo init [--name <name>] [--no-commit]
 ```
 
-Sets up a repository: a `.sops.yaml` with a group named `default` covering `secrets/**`, you as its member, and a short `secrets/README.md` for your teammates. In a repository that already has a `.sops.yaml`, adopts it instead; see [Adopting an existing `.sops.yaml`](existing-sops.md).
+Sets up a repository: a `.sops.yaml` with a group named `default` covering `secrets/**`, you as its member, and a short `secrets/README.md` for your teammates. `--name` sets the name your team sees you by; without it Klavo uses your user name, and asks for `--name` if that isn't a valid name. In a repository that already has a `.sops.yaml`, adopts it instead; see [Adopting an existing `.sops.yaml`](existing-sops.md).
 
 Approvals: 2.
 
 ## `klavo onboard`
 
 ```text
-klavo onboard [-g <group>]… [--name <name>] [--key <fingerprint>] [--no-commit]
+klavo onboard [-g <group>]… [--name <name>] [--no-commit]
 ```
 
-Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks your key from your password manager (`--key` chooses one by fingerprint), checks that it signs consistently, and adds you to the groups given with `-g`. `--name` sets the name your team sees you by.
+Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks your key from your password manager, checks that it signs consistently, and adds you to the groups given with `-g` (`--group`; repeat it or separate groups with commas). `--name` sets the name your team sees you by; without it Klavo uses the name you're already listed under, or your user name.
+
+If the name is already listed, `onboard` replaces that person's keys, and starts its output with a warning saying so. If you aren't that person, don't merge the pull request: close it and run `klavo onboard --name <your name>`.
 
 Approvals: 2. See [Working as a team](team.md#onboarding-a-teammate-in-one-pull-request).
 
 ## `klavo whoami`
 
 ```text
-klavo whoami
+klavo whoami [--name <name>]
 ```
 
-Prints one line with your name, SSH public key and age public key, for a teammate to pass to `klavo add`. Contains no secret.
+Prints one line with your name, SSH public key and age public key, for a teammate to pass to `klavo add`. Contains no secret. If you aren't listed in `.sops.yaml` yet, `--name` sets the name it prints; otherwise Klavo uses your user name.
 
 Approvals: 1.
 
@@ -68,7 +89,7 @@ Approvals: 1.
 klavo add '<whoami line>' [-g <group>]… [--no-commit]
 ```
 
-Adds a person from their `whoami` line. Refuses a name or key that's already listed.
+Adds a person from their `whoami` line, to the groups given with `-g` (repeated or comma-separated). Refuses a name or key that's already listed.
 
 Approvals: 0.
 
@@ -78,7 +99,7 @@ Approvals: 0.
 klavo remove <name> [--no-commit]
 ```
 
-Removes a person or machine from every group and from `.sops.yaml`, and lists every secret they could read so your team can decide what to rotate. Run `klavo sync` afterwards to re-encrypt those files with new data keys.
+Removes a person or machine from every group and from `.sops.yaml`, and lists every secret they could read so your team can decide what to rotate. Run `klavo sync` afterwards to re-encrypt those files with new data keys: Klavo recognizes the removed person's key from the history of `.sops.yaml`, so `sync` finds the files they could read even though they're no longer listed.
 
 Approvals: 0.
 
@@ -96,12 +117,12 @@ Approvals: 0.
 ## `klavo group`
 
 ```text
-klavo group add <name> <glob>… [--no-commit]
+klavo group add <name> <glob>… [-m <name>]… [--no-commit]
 klavo group edit <name> <glob>… [--no-commit]
 klavo group remove <name> [--no-commit]
 ```
 
-`add` creates a group covering the given patterns, with you as its first member. `edit` replaces a group's patterns. `remove` deletes a group.
+`add` creates a group covering the given patterns. Its first member is you, or the people and machines named with `-m` (`--member`, repeatable) instead. If Klavo can't tell who you are and you gave no `-m`, it stops and asks for one. `edit` replaces a group's patterns. `remove` deletes a group.
 
 Patterns are globs relative to the repository root, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file encrypted with something other than age (KMS, PGP, …).
 
@@ -113,7 +134,17 @@ Approvals: 0.
 klavo machine add <name> [-g <group>]… [--age <age1…>] [--no-commit]
 ```
 
-Adds a machine. Without `--age`, Klavo generates a new age key and prints its private half **once**, with how to store it in CI. With `--age`, it adds an existing public key, such as a cluster's. See [Machines and CI](ci.md).
+Adds a machine to the groups given with `-g` (repeated or comma-separated). Without `--age`, Klavo generates a new age key and prints its private half **once**:
+
+```text
+Machine deploy added. Its private key, shown only this once:
+
+AGE-SECRET-KEY-1…
+
+Store it as a secret in your CI (for example a GitHub Actions secret) and expose it to Klavo as KLAVO_AGE_KEY.
+```
+
+With `--age`, it adds an existing public key, such as a cluster's, and prints no key. See [Machines and CI](ci.md).
 
 Approvals: 0.
 
@@ -123,11 +154,15 @@ Approvals: 0.
 klavo sync [--yes] [--drop-unknown] [--no-commit]
 ```
 
-Re-encrypts every file whose recipients differ from its group's members. Before changing anything it shows who gains and who loses access, per group and file, by name and key fingerprint, and continues only on an explicit `y`. `--yes` accepts without asking, for scripts.
+Re-encrypts every file whose recipients differ from its group's members. Before changing anything it shows who gains and who loses access, per group and file, by name and key fingerprint, then asks `Re-encrypt N files?` and continues only on an explicit `y`. `--yes` accepts without asking, for scripts.
 
-A file someone loses access to gets a new data key. Recipients Klavo doesn't know are listed and only dropped after you confirm, or with `--drop-unknown`.
+A file someone loses access to gets a new data key. The confirmation says why a key loses access: a person removed from `.sops.yaml` appears as `(former member age1…) loses access`, and a key replaced by `klavo onboard` for someone who is still listed as `<name>'s previous key (age1…) loses access`.
 
-`sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch.
+Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doesn't know?`. They stay in the files unless you answer yes or pass `--drop-unknown`. With `--yes`, or when you aren't in a terminal, Klavo asks nothing: it keeps them unless you pass `--drop-unknown`, and says so.
+
+Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1.
+
+`sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
 
 Approvals: 1.
 
@@ -137,9 +172,9 @@ Approvals: 1.
 klavo status
 ```
 
-Shows who you are, the groups with their members, the machines, and every secret file with its state: *up to date*, *needs sync*, *has recipients Klavo doesn't know*, *not managed by Klavo*, or *no group*.
+Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses KMS/PGP*, *up to date*, *not managed by Klavo*, or *no group*.
 
-Exits with a non-zero code when any file needs a sync, so you can use it as a CI check.
+Exits with 3 when something needs attention: a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or uses KMS or PGP inside one of your groups. It exits with 0 otherwise, so you can use it as a CI check.
 
 Approvals: 0.
 
@@ -149,13 +184,19 @@ Approvals: 0.
 klavo set <file> <name>
 ```
 
-Sets one value. In a terminal you type it, hidden; otherwise it's read from standard input:
+Sets one value. In a terminal you type it, hidden; otherwise it's read from standard input, and a single trailing newline is dropped:
 
 ```sh
 printf %s "$TOKEN" | klavo set secrets/app.env API_TOKEN
 ```
 
-The file gets a new data key. `set` refuses a file that isn't encrypted for exactly its group's members; run `klavo sync` first.
+There's no flag for the value, so it never shows up in your process list or shell history. If your standard input is a terminal but your standard error isn't, Klavo can't show the prompt and asks you to pipe the value in.
+
+`<name>` is a top-level key. In a Kubernetes Secret (`kind: Secret`) it goes into `stringData`. An existing key keeps its place and its comments; a new one is added at the end. The value is always stored as a string. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it.
+
+The file gets a new data key. `set` refuses a file that isn't encrypted for exactly its group's members; run `klavo sync` first. It also refuses a key whose value the group's encryption rules would leave unencrypted, for example a name ending in `_unencrypted`, and tells you to use another name. Comments are never turned into plain text.
+
+`<file>` is relative to the directory you run the command in.
 
 Approvals: 1.
 
@@ -165,7 +206,15 @@ Approvals: 1.
 klavo edit <file>
 ```
 
-Decrypts the file to a temporary copy, opens `$EDITOR`, and encrypts it again when you close the editor, with a new data key. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it. Like `set`, refuses a file that needs a sync.
+Decrypts the file to a temporary copy, opens your editor, and encrypts it again when you close the editor, with a new data key. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it. Like `set`, refuses a file that needs a sync. `<file>` is relative to the directory you run the command in.
+
+The editor is `$VISUAL`, else `$EDITOR`, else `vi` (`notepad` on Windows). A value with arguments, such as `code -w`, works.
+
+- The temporary copy lives in a private directory only you can read. It's overwritten and deleted on every way out: saving, an error, Ctrl-C, or a closed terminal.
+- If you change nothing, nothing is written.
+- If the text no longer parses, Klavo asks whether to edit again; if you say no, the change is discarded.
+- If the file changed on disk since Klavo opened it, for example after a `git pull`, Klavo refuses to save and asks you to run `klavo edit` again, so nobody's change is overwritten.
+- If the terminal goes away or Klavo is terminated while you edit, Klavo wipes the copy and exits with 129 or 143.
 
 Approvals: 1.
 
@@ -175,7 +224,7 @@ Approvals: 1.
 klavo run [-g <group>]… -- <command> [<args>…]
 ```
 
-Runs a command with the secrets you can read as environment variables. `-g` narrows it to some groups, repeated or comma-separated. See [Running your app](run.md).
+Runs a command with the secrets you can read as environment variables. `-g` (`--group`) narrows it to some groups, repeated or comma-separated. Ctrl-C and Ctrl-\ go to the command, and `klavo run` exits with the command's exit code (128 plus the signal number if a signal ended it, on Unix). See [Running your app](run.md).
 
 Approvals: 1.
 
@@ -208,6 +257,6 @@ klavo completions zsh > "${fpath[1]}/_klavo"
 | `KLAVO_AGE_KEY` | An `AGE-SECRET-KEY-1…` line to use instead of a password manager, for machines. |
 | `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` | Read too, for compatibility with `sops`. |
 | `SSH_AUTH_SOCK` | The first SSH agent Klavo asks. |
-| `EDITOR` | The editor `klavo edit` opens. |
+| `VISUAL`, `EDITOR` | The editor `klavo edit` opens: `VISUAL` first, then `EDITOR`. |
 
-Klavo removes `KLAVO_AGE_KEY` and `SOPS_AGE_KEY` from the environment of commands started by `klavo run`.
+Klavo removes `KLAVO_AGE_KEY`, `SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` from the environment of commands started by `klavo run`.

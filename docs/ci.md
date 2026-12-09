@@ -11,7 +11,11 @@ klavo machine add ci -g staging
 Klavo generates a new age key, adds its public half to `.sops.yaml` as the machine `ci` in the `staging` group, and prints the private half **once**:
 
 ```text
+Machine ci added. Its private key, shown only this once:
+
 AGE-SECRET-KEY-1…
+
+Store it as a secret in your CI (for example a GitHub Actions secret) and expose it to Klavo as KLAVO_AGE_KEY.
 ```
 
 Store it right away as a secret in your CI system, then merge the pull request and run `klavo sync` so the staging files are encrypted for the new machine. Klavo doesn't keep a copy; if you lose it, add a new machine key and remove the old one.
@@ -24,7 +28,7 @@ klavo machine add cluster-staging --age age1… -g staging
 
 ## Use the key in CI
 
-Klavo reads the machine key from `KLAVO_AGE_KEY`. (`SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` work too, so the same secret serves `sops`-based tools.) A GitHub Actions job:
+Klavo reads the machine key from `KLAVO_AGE_KEY`. (`SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` work too, so the same secret serves `sops`-based tools.) When one of them is set, Klavo uses only that key and never contacts an SSH agent. A GitHub Actions job:
 
 ```yaml
 jobs:
@@ -42,7 +46,7 @@ Give each environment its own machine and group: a CI key that can read staging 
 
 ## Check that files are synced
 
-`klavo status` exits with a non-zero code when any file needs a sync. Run it on pull requests to catch a membership change that nobody synced:
+`klavo status` exits with code 3 when something needs attention, such as a file that needs a sync. Run it on pull requests to catch a membership change that nobody synced:
 
 ```yaml
       - run: klavo status

@@ -8,7 +8,7 @@ klavo run -- npm run dev
 
 ## Choosing secrets
 
-By default, `run` decrypts every file in every group you can read. Name groups with `-g` to narrow it, repeated or comma-separated:
+By default, `run` decrypts every file in every group you can read. Name groups with `-g` (`--group`) to narrow it, repeated or comma-separated. Naming a group you aren't in is an error:
 
 ```sh
 klavo run -g staging -- ./migrate.sh
@@ -18,7 +18,18 @@ klavo run -g staging,payments -- npm test
 
 Everything after `--` is the command and its arguments, passed as they are.
 
-You approve once per `run`, however many files it reads. The exit code of `klavo run` is the exit code of your command.
+You approve once per `run`, however many files it reads.
+
+### Files that can't be used
+
+- A file that needs a sync but that you can still decrypt is used, with a note saying someone in its group should run `klavo sync`.
+- A file in your groups that you can't decrypt stops the run and tells you to run `klavo sync`. That happens when you were added to a group and nobody has re-encrypted its files for you yet.
+- A file that isn't encrypted, or that Klavo can't read as a SOPS file, stops the run and says why.
+- A file that is also encrypted with KMS or PGP keys is skipped, with a note. Klavo 0.1 only reads files encrypted for age keys.
+
+## The command's exit code
+
+The exit code of `klavo run` is the exit code of your command. If a signal ended your command on Unix, it's 128 plus the signal number. Ctrl-C and Ctrl-\ go to your command, not to Klavo, so your command decides what they do.
 
 ## How files become variables
 
@@ -34,21 +45,28 @@ If two files define the same name, `run` stops and names both files (never the v
 
 ## Denied names
 
-Some names never pass, because a secret file setting them could change what your command runs or whom it trusts. If a file contains one, `run` stops and explains. Matching ignores case. They include:
+Some names never pass, because a secret file setting them could change what your command runs, which libraries it loads or whom it trusts. If a file contains one, `run` stops and explains. Matching ignores case. The names are:
 
-- `PATH`, `HOME`, `ENV`, `BASH_ENV`
+- `PATH`, `HOME`, `ENV`, `BASH_ENV`, `SHELL`, `IFS`, `PS4`, `PROMPT_COMMAND`
 - `LD_*` and `DYLD_*` (which libraries load)
-- `NODE_OPTIONS` and every `NODE_*`
-- `PYTHONPATH`, `RUBYOPT`, `PERL5OPT`, `JAVA_TOOL_OPTIONS`
+- `NODE_*`, which includes `NODE_OPTIONS` and `NODE_EXTRA_CA_CERTS`
+- `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`
+- `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB`
+- `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`
 - `GIT_*` and `SSH_*`
 - `*_PROXY`
-- `SSL_CERT_FILE` and other CA-bundle variables
+- `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`
+- `GNUPGHOME`
+- `SOPS_*` and `KLAVO_*`
+- `EDITOR`, `VISUAL`, `PAGER`, `TMPDIR`, `XDG_CONFIG_HOME`
+
+A name that is empty or contains `=`, and a value that contains a null character, stop the run too.
 
 If a tool really needs one of these, set it outside Klavo, in your shell or your tool's own configuration.
 
 ## What the command doesn't get
 
-The child process gets the values, not your age key. Klavo also removes `SOPS_AGE_KEY` and `KLAVO_AGE_KEY` from the environment it passes on, even if your shell set them.
+The child process gets the values, not your age key. Klavo also removes `KLAVO_AGE_KEY`, `SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` from the environment it passes on, even if your shell set them.
 
 ## In CI
 

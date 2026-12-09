@@ -16,6 +16,8 @@ Klavo picks Ben's key from their password manager (or asks which one), checks th
 
 At this point the pull request is only a request: the files aren't encrypted for Ben yet.
 
+If Ben's name is already listed, `onboard` replaces that person's keys instead, and says so first. If you aren't that person, don't merge the pull request: close it and run `klavo onboard --name <your name>`.
+
 **2. Ana runs `sync` on Ben's branch:**
 
 ```sh
@@ -30,7 +32,7 @@ ben (ssh-ed25519 SHA256:x4Tq…9fA) gains access
   staging  secrets/staging/app.env
            secrets/staging/db.yaml
 
-Re-encrypt 2 files for ben? [y/N]
+Re-encrypt 2 files? [y/N]
 ```
 
 **This confirmation is the security review.** Check that the name and fingerprint are the ones Ben gave you (they can see it with `klavo key list`), and that the files are the ones Ben should read. Only an explicit `y` continues.
@@ -61,14 +63,14 @@ klavo sync
 ## Groups and membership
 
 ```sh
-klavo group add production 'secrets/production/**' 'deploy/prod/*.sops.yaml'
+klavo group add production 'secrets/production/**' 'deploy/prod/*.sops.yaml' -m ana -m ben
 klavo grant ben production
 klavo revoke ben production
 klavo group edit production 'secrets/production/**'
 klavo group remove production
 ```
 
-Every change to membership or patterns is a change to `.sops.yaml` on a branch. Files are re-encrypted by the next `klavo sync`, with its confirmation, on that branch or after the merge. `klavo status` shows which files need it.
+`group add` makes you the first member unless you name others with `-m`. Every change to membership or patterns is a change to `.sops.yaml` on a branch. Files are re-encrypted by the next `klavo sync`, with its confirmation, on that branch or after the merge. `klavo status` shows which files need it.
 
 Klavo refuses to remove the last member of a group, and refuses patterns that overlap another group's.
 
@@ -79,16 +81,20 @@ klavo remove ben
 klavo sync
 ```
 
-`remove` takes Ben out of every group and lists every secret Ben could read. `sync` gives each of those files a **new data key**, so Ben's old key can't read the new versions.
+`remove` takes Ben out of every group and lists every secret Ben could read. `sync` gives each of those files a **new data key**, so Ben's old key can't read the new versions. Klavo recognizes Ben's key from the history of `.sops.yaml`, so `sync` still finds those files after Ben is gone, and its confirmation shows `ben (former member age1…) loses access`.
+
+When someone replaces their key with `klavo onboard`, the confirmation shows `ben's previous key (age1…) loses access` instead, and those files get new data keys too.
 
 Ben may still have copies of what they could read before. Klavo doesn't change your secrets for you: use the list to decide, with your team, which passwords and tokens to rotate at the provider.
 
 ## Recipients Klavo doesn't know
 
-A file in a group might be encrypted for an age key that isn't a listed person or machine, for example a cluster key someone added by hand. `klavo status` shows such files as "has recipients Klavo doesn't know". `sync` lists those keys and drops them only after you confirm (`--drop-unknown` when running non-interactively).
+A file in a group might be encrypted for an age key that isn't a listed person or machine, for example a cluster key someone added by hand. `klavo status` shows such files as "has recipients Klavo doesn't know". `sync` lists those keys and asks `Drop these keys Klavo doesn't know?`. It keeps them unless you answer yes, or pass `--drop-unknown` when running non-interactively; `--yes` alone keeps them.
 
 Usually you want to keep them: make the key a member with `klavo machine add <name> --age <key>`.
 
 ## `set` and `edit` never change who can read a file
 
 `klavo set` and `klavo edit` only work on files already encrypted for exactly their group's members. If a file isn't, they ask you to run `klavo sync` first, so every change of access goes through `sync`'s confirmation.
+
+Both take file paths relative to the directory you run them in, so `klavo edit app.env` works from inside `secrets/`.
