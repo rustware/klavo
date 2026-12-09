@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { page, source, textOf, openingTags, contrast, tokenValues, dist } from './helpers.mjs';
-import { LAUNCHED, robotsHead, robotsTxt } from '../src/site.config.mjs';
+import { LAUNCHED, SITE_URL, robotsHead, robotsTxt } from '../src/site.config.mjs';
 
 test('homepage first screen', () => {
   const home = page('/');
@@ -94,6 +94,11 @@ test('wrangler config serves the 404 page', () => {
   assert.equal(config.main, undefined, 'assets only, no Worker script');
   assert.equal(config.workers_dev, true);
   assert.equal(config.preview_urls, true);
+});
+
+test('wrangler config serves the site domain', () => {
+  const config = JSON.parse(source('wrangler.jsonc').replace(/^\s*\/\/.*$/gm, ''));
+  assert.deepEqual(config.routes, [{ pattern: new URL(SITE_URL).host, custom_domain: true }]);
 });
 
 test('no font or script comes from another host', () => {
