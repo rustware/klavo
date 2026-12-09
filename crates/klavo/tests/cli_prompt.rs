@@ -34,3 +34,46 @@ fn pick_answer_is_a_number_in_range() {
     assert_eq!(pick_answer(&[Paste("1".into()), Enter], 3), None);
     assert_eq!(pick_answer(&[Enter], 3), None);
 }
+
+mod pick_line {
+    use klavo::agent::AgentKey;
+    use klavo::cli::prompt::{TerminalPrompt, pick_line};
+    use klavo::key::FoundKey;
+
+    fn found(comment: &str) -> FoundKey {
+        FoundKey {
+            agent: 0,
+            key: AgentKey {
+                blob: vec![1, 2, 3],
+                comment: comment.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn line_has_number_fingerprint_comment_and_agent() {
+        let k = found("work laptop");
+        let line = pick_line(2, &k, "1Password (/tmp/agent.sock)");
+        assert_eq!(
+            line,
+            format!(
+                "  2) {} work laptop (1Password (/tmp/agent.sock))",
+                k.key.fingerprint()
+            )
+        );
+    }
+
+    #[test]
+    fn line_escapes_every_part() {
+        let k = found("evil\x1b[2J");
+        let line = pick_line(1, &k, "agent\x07\u{202e}");
+        assert!(!line.contains('\x1b') && !line.contains('\x07') && !line.contains('\u{202e}'));
+        assert!(line.contains("evil\\u{1B}[2J"));
+        assert!(line.contains("agent\\u{7}\\u{202E}"));
+    }
+
+    #[test]
+    fn terminal_prompt_takes_agent_labels() {
+        let _ = TerminalPrompt::new(vec!["a".into()]);
+    }
+}

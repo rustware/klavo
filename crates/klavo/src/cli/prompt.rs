@@ -171,7 +171,28 @@ fn say(text: &str) {
 }
 
 /// Asks in the terminal. Prompts go to stderr, so stdout stays for output.
-pub struct TerminalPrompt;
+pub struct TerminalPrompt {
+    agent_labels: Vec<String>,
+}
+
+impl TerminalPrompt {
+    /// `agent_labels[i]` names the agent a [`FoundKey`] with `agent == i`
+    /// came from, e.g. its kind and location.
+    pub fn new(agent_labels: Vec<String>) -> TerminalPrompt {
+        TerminalPrompt { agent_labels }
+    }
+}
+
+/// One line of the key list: `  N) fingerprint comment (agent)`, every part
+/// made safe to print. Lines are joined with `\n` by the caller.
+pub fn pick_line(n: usize, key: &FoundKey, agent_label: &str) -> String {
+    format!(
+        "  {n}) {} {} ({})",
+        clean(&key.key.fingerprint()),
+        clean(&key.key.comment),
+        clean(agent_label),
+    )
+}
 
 impl Prompt for TerminalPrompt {
     fn interactive(&self) -> bool {
@@ -182,13 +203,11 @@ impl Prompt for TerminalPrompt {
         let _guard = RawGuard::enter()?;
         say("Which of these SSH keys is yours?\r\n");
         for (i, k) in keys.iter().enumerate() {
-            say(&format!(
-                "  {}) {} {} (agent {})\r\n",
-                i + 1,
-                raw_text(&k.key.fingerprint()),
-                raw_text(&k.key.comment),
-                k.agent + 1,
-            ));
+            let label = self
+                .agent_labels
+                .get(k.agent)
+                .map_or("unknown agent", |l| l);
+            say(&format!("{}\r\n", pick_line(i + 1, k, label)));
         }
         loop {
             say(&format!("Number (1-{}): ", keys.len()));
