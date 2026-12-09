@@ -51,7 +51,7 @@ fn machine_mode_never_asks_agent() {
     let id = env_id();
     let want = id.to_public().to_string();
     let mut u = Unlock::new(vec![a], vec![], vec![id], true);
-    let ids = u.identities(&[], &mut NoPrompt).unwrap();
+    let ids = u.identities(&[], None, &mut NoPrompt).unwrap();
     assert_eq!(ids.len(), 1);
     assert_eq!(ids[0].to_public().to_string(), want);
     let c = calls.lock().unwrap();
@@ -62,8 +62,8 @@ fn machine_mode_never_asks_agent() {
 fn one_signature_per_process() {
     let (a, calls) = agent_with(vec![seeded_key(1)]);
     let mut u = Unlock::new(vec![a], vec![], vec![], false);
-    let first = u.identities(&[], &mut NoPrompt).unwrap();
-    let second = u.identities(&[], &mut NoPrompt).unwrap();
+    let first = u.identities(&[], None, &mut NoPrompt).unwrap();
+    let second = u.identities(&[], None, &mut NoPrompt).unwrap();
     assert_eq!(calls.lock().unwrap().sign, 1);
     assert_eq!(
         first[0].to_public().to_string(),
@@ -75,7 +75,7 @@ fn one_signature_per_process() {
 fn derived_key_comes_before_environment_keys() {
     let (a, _) = agent_with(vec![seeded_key(1)]);
     let mut u = Unlock::new(vec![a], vec![], vec![env_id()], false);
-    let ids = u.identities(&[], &mut NoPrompt).unwrap();
+    let ids = u.identities(&[], None, &mut NoPrompt).unwrap();
     assert_eq!(ids.len(), 2);
     assert_eq!(ids[0].to_public().to_string(), recipient_of(&seeded_key(1)));
 }
@@ -87,7 +87,7 @@ fn listed_key_mismatch_refused() {
     let (a, _) = agent_with(vec![k]);
     let mut u = Unlock::new(vec![a], vec![], vec![], false);
     assert!(matches!(
-        u.identities(&[wrong], &mut NoPrompt),
+        u.identities(&[wrong], None, &mut NoPrompt),
         Err(Error::KeyMismatch { name }) if name == "ana"
     ));
 }
@@ -140,6 +140,20 @@ fn pick_uses_prompt() {
 }
 
 #[test]
+fn identities_use_the_preferred_key() {
+    let (a, _) = agent_with(vec![seeded_key(1), seeded_key(2)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    // Two unlisted keys: without a preference Klavo would have to ask.
+    assert!(matches!(
+        u.identities(&[], None, &mut NoPrompt),
+        Err(Error::NeedsFlag { .. })
+    ));
+    let preferred = agent_key(&seeded_key(2)).fingerprint();
+    let ids = u.identities(&[], Some(&preferred), &mut NoPrompt).unwrap();
+    assert_eq!(ids[0].to_public().to_string(), recipient_of(&seeded_key(2)));
+}
+
+#[test]
 fn no_key_explains_unreachable() {
     let unreachable = Unreachable {
         kind: AgentKind::EnvSocket,
@@ -147,7 +161,7 @@ fn no_key_explains_unreachable() {
         reason: "permission denied".into(),
     };
     let mut u = Unlock::new(vec![], vec![unreachable], vec![], false);
-    let Err(err) = u.identities(&[], &mut NoPrompt) else {
+    let Err(err) = u.identities(&[], None, &mut NoPrompt) else {
         panic!("expected an error");
     };
     assert!(matches!(err, Error::NoKey { .. }));

@@ -170,15 +170,17 @@ impl Unlock {
 
     /// The keys that can decrypt: in machine mode the environment keys;
     /// otherwise the derived key (if you have an SSH key) and then the
-    /// environment keys, which hold sops's default key file.
+    /// environment keys, which hold sops's default key file. `preferred`
+    /// is the fingerprint of the SSH key to use (`--key`), if one was named.
     pub fn identities(
         &mut self,
         people: &[Person],
+        preferred: Option<&str>,
         prompt: &mut dyn Prompt,
     ) -> Result<Vec<age::x25519::Identity>, Error> {
         let mut ids = Vec::new();
         if !self.machine {
-            if let Some(me) = self.me(people, None, prompt)? {
+            if let Some(me) = self.me(people, preferred, prompt)? {
                 ids.push(self.derive(&me, people, false)?.identity.clone());
             }
         }

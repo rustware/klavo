@@ -1,0 +1,51 @@
+//! `status`: who you are and the state of every secret file. No approval.
+
+use super::Ctx;
+use crate::Error;
+use crate::config::Klavo;
+use crate::files::{self, SecretFile};
+use crate::prompt::NoPrompt;
+use crate::unlock::Me;
+
+/// What `status` found.
+#[derive(Debug, Clone)]
+pub struct Status {
+    /// `None` when Klavo can't tell who you are without asking (or in
+    /// machine mode, or without an Ed25519 key).
+    pub me: Option<Me>,
+    /// Whether only environment keys are used.
+    pub machine: bool,
+    pub klavo: Klavo,
+    /// Creation rules in `.sops.yaml` that Klavo doesn't manage.
+    pub unmanaged_rules: usize,
+    pub files: Vec<SecretFile>,
+}
+
+impl Status {
+    /// Whether any file needs `klavo sync` or a person's attention.
+    pub fn needs_attention(&self) -> bool {
+        self.files.iter().any(|f| f.state.needs_attention())
+    }
+}
+
+/// Reads `.sops.yaml` and classifies every secret file. Lists the agents'
+/// keys but never asks for a signature, and never asks the person.
+pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
+    let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
+    let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
+    let me = match ctx.unlock.me(&klavo.people, ctx.key, &mut NoPrompt) {
+        Ok(me) => me,
+        // Picking among several keys would mean asking.
+        Err(Error::NeedsFlag { .. }) => None,
+        Err(e) => return Err(e),
+    };
+    let unmanaged_rules = cfg.rules().iter().filter(|r| r.group.is_none()).count();
+    let files = files::scan(ctx.ws, &cfg)?;
+    Ok(Status {
+        me,
+        machine: ctx.unlock.machine(),
+        klavo,
+        unmanaged_rules,
+        files,
+    })
+}

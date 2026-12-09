@@ -169,6 +169,17 @@ pub enum Error {
         "that isn't a line `klavo whoami` prints ({reason}): ask them to run `klavo whoami` and send you the whole line"
     )]
     BadWhoami { reason: String },
+    /// `sync` stopped before re-encrypting every file. The files it wrote
+    /// are valid SOPS files; nothing was committed.
+    #[error(
+        "sync stopped at {failed}: {reason}. {}Nothing was committed: fix the problem, then run `klavo sync` again",
+        written_note(.written)
+    )]
+    SyncFailed {
+        written: Vec<String>,
+        failed: String,
+        reason: String,
+    },
     /// Reading or writing a file failed.
     #[error("can't access {path}: {source}")]
     Io {
@@ -192,6 +203,17 @@ fn unreachable_note(agents: &[String]) -> String {
         format!(
             ". These agents exist but couldn't be reached: {}",
             agents.join("; ")
+        )
+    }
+}
+
+fn written_note(written: &[String]) -> String {
+    if written.is_empty() {
+        "No file was changed. ".into()
+    } else {
+        format!(
+            "These files were re-encrypted (they are valid, but not committed): {}. ",
+            written.join(", ")
         )
     }
 }

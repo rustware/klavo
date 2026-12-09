@@ -4,6 +4,8 @@
 mod config_change;
 mod join;
 mod manage;
+mod status;
+mod sync;
 
 pub use config_change::{ChangeMeta, Changed, change_config};
 pub use join::{
@@ -13,6 +15,8 @@ pub use join::{
 pub use manage::{
     MachineAdded, Removed, grant, group_add, group_edit, group_remove, machine_add, remove, revoke,
 };
+pub use status::{Status, status};
+pub use sync::{Access, FilePlan, MemberKind, SyncPlan, Synced, apply, plan};
 
 use crate::prompt::Prompt;
 use crate::unlock::Unlock;
