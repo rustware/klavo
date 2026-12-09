@@ -38,7 +38,7 @@ Klavo does no encryption of its own: it runs the official `sops` release. That r
 - **`sops` never sees your repository's `.sops.yaml`.** For each call Klavo gives it a config holding exactly the group's recipients and rules.
 - **`sops`'s own messages are never shown.** Some of them quote the value they failed on. Klavo says what failed in its own words: which file, what `sops` was asked to do, and its exit status.
 - **Klavo checks what `sops` returns** (the recipients and the rules) before it writes anything, and writes the files atomically itself.
-- **Files that also list KMS, PGP, Vault, Azure, GCP, HuaweiCloud or an unknown key type are never handed to `sops`.** Klavo refuses them.
+- **Files that also list KMS, PGP, Vault, Azure, GCP, HuaweiCloud or an unknown key type are never handed to `sops`.** Klavo reads a file's key list the way `sops` does, in any letter case and, for INI files, with `=` or `:`, and refuses such files.
 - **`KLAVO_SOPS` and `KLAVO_SOPS_MIRROR`.** `KLAVO_SOPS=<path>` makes Klavo use your own `sops` (3.13.0 or newer) instead. `KLAVO_SOPS_MIRROR` gets the release from a mirror, or from a folder you downloaded it into; either way the file is checked against the pinned hash before it's installed. See [Environment variables](commands.md#environment-variables).
 
 ## Keep your SSH agent to yourself
