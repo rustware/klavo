@@ -105,7 +105,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
             Err(e) => (
                 Vec::new(),
                 FileState::Unreadable {
-                    reason: reason_of(&e.to_string()),
+                    reason: reason_of(format, &e),
                 },
             ),
         };
@@ -120,9 +120,23 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
     Ok(out)
 }
 
-fn reason_of(message: &str) -> String {
-    let cleaned = term::clean(message);
-    cleaned.chars().take(REASON_LIMIT).collect()
+/// Why a file can't be read, without anything from the file: the parser's
+/// messages can quote keys and values, so only its line number is kept.
+fn reason_of(format: Format, e: &klavo_sops::Error) -> String {
+    let name = match format {
+        Format::Yaml => "YAML",
+        Format::Json => "JSON",
+        Format::Dotenv => "dotenv",
+    };
+    let text = match e {
+        klavo_sops::Error::Parse { line, .. } => format!("line {line}: not valid {name}"),
+        _ => format!("not a {name} file Klavo can read"),
+    };
+    cut(&text)
+}
+
+fn cut(text: &str) -> String {
+    term::clean(text).chars().take(REASON_LIMIT).collect()
 }
 
 fn classify(
@@ -170,4 +184,15 @@ fn classify(
     } else {
         FileState::NeedsSync { rules_differ }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasons_are_cut_at_the_limit() {
+        assert_eq!(cut(&"x".repeat(500)).chars().count(), REASON_LIMIT);
+        assert_eq!(cut("short"), "short");
+    }
 }

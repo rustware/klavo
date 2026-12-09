@@ -188,3 +188,21 @@ fn effective_rules_defaults() {
     assert_eq!(r.encrypted_regex.as_deref(), Some("^data$"));
     assert_eq!(r.unencrypted_suffix, None);
 }
+
+#[test]
+fn unreadable_reason_holds_no_file_content() {
+    let (repo, _t) = repo_with_config();
+    repo.write(
+        "secrets/staging/dup.yaml",
+        "SECRET_NAME: 1\nSECRET_NAME: 2\n",
+    );
+    repo.write("secrets/staging/bad.json", "{ \"SECRET_NAME\": ");
+    let files = scan_repo(&repo);
+    for path in ["secrets/staging/dup.yaml", "secrets/staging/bad.json"] {
+        let FileState::Unreadable { reason } = state_of(&files, path) else {
+            panic!("{path}: expected Unreadable");
+        };
+        assert!(!reason.contains("SECRET_NAME"), "{reason}");
+        assert!(reason.starts_with("line "), "{reason}");
+    }
+}
