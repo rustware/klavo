@@ -102,12 +102,48 @@ fn secret(repo: &TempRepo, path: &str) {
     repo.write(path, &encrypt_yaml("a: b\n", &[&ana]));
 }
 
+/// A file encrypted for the given people's age keys.
+fn secret_for(repo: &TempRepo, path: &str, people: &[&Person]) {
+    let keys: Vec<String> = people.iter().map(|p| p.age.clone()).collect();
+    repo.write(
+        path,
+        &common::secrets::encrypt_for_keys(
+            klavo_sops::Format::Yaml,
+            "a: b\n",
+            &klavo_sops::Rules::sops_default(),
+            &keys,
+        ),
+    );
+}
+
+/// ana and ben in `default` (`secrets/**`), as after `init`.
+fn init_like() -> TempRepo {
+    let repo = TempRepo::new();
+    let mut k = Klavo::new();
+    k.add_person(person("ana", 1)).unwrap();
+    k.add_person(person("ben", 2)).unwrap();
+    k.add_group(Group {
+        name: "default".into(),
+        paths: vec!["secrets/**".into()],
+        members: vec!["ana".into(), "ben".into()],
+    })
+    .unwrap();
+    repo.write(".sops.yaml", &SopsYaml::new_file(&k).unwrap());
+    repo.write("secrets/README.md", "# Secrets\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "init"]);
+    repo.git(&["push"]);
+    repo
+}
+
 #[test]
 fn remove_lists_readable_files() {
     let repo = team();
-    secret(&repo, "staging/b.yaml");
-    secret(&repo, "staging/a.yaml");
-    secret(&repo, "prod/c.yaml");
+    let (ana, ben) = (person("ana", 1), person("ben", 2));
+    secret_for(&repo, "staging/b.yaml", &[&ana, &ben]);
+    secret_for(&repo, "staging/a.yaml", &[&ana, &ben]);
+    secret_for(&repo, "staging/not-ben.yaml", &[&ana]);
+    secret_for(&repo, "prod/c.yaml", &[&ana]);
     repo.git(&["add", "."]);
     repo.git(&["commit", "-m", "files"]);
     let mut u = unlock_with(&[1]);
@@ -328,4 +364,63 @@ fn machine_with_age() {
     .unwrap();
     assert!(done.generated.is_none());
     assert_eq!(klavo_on_disk(&repo).machines[0].age, public);
+}
+
+#[test]
+fn could_read_is_only_what_they_can_read() {
+    let repo = init_like();
+    let (ana, ben) = (person("ana", 1), person("ben", 2));
+    secret_for(&repo, "secrets/both.yaml", &[&ana, &ben]);
+    secret_for(&repo, "secrets/ana-only.yaml", &[&ana]);
+    repo.write("secrets/plain.yaml", "a: b\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "files"]);
+    let mut u = unlock_with(&[1]);
+    let done = run(&repo, &mut u, |ctx| ops::remove(ctx, "ben", false)).unwrap();
+    assert_eq!(done.could_read, vec!["secrets/both.yaml"]);
+}
+
+#[test]
+fn readme_is_not_a_group_file() {
+    let repo = init_like();
+    let mut u = unlock_with(&[1]);
+    let done = run(&repo, &mut u, |ctx| ops::remove(ctx, "ben", false)).unwrap();
+    assert!(done.could_read.is_empty(), "{:?}", done.could_read);
+
+    let repo = init_like();
+    let mut k = klavo_on_disk(&repo);
+    k.add_group(Group {
+        name: "extra".into(),
+        paths: vec!["extra/**".into()],
+        members: vec!["ana".into()],
+    })
+    .unwrap();
+    let text = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+    repo.write(
+        ".sops.yaml",
+        &SopsYaml::parse(&text).unwrap().with_klavo(&k).unwrap(),
+    );
+    repo.git(&["commit", "-am", "extra"]);
+    // Removing `default` is fine: its only file is the README.
+    run(&repo, &mut u, |ctx| {
+        ops::group_remove(ctx, "default", false)
+    })
+    .unwrap();
+}
+
+#[test]
+fn plaintext_file_blocks_group_removal() {
+    let repo = init_like();
+    repo.write("secrets/staging/plain.yaml", "a: b\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "plain"]);
+    let mut u = unlock_with(&[1]);
+    let err = run(&repo, &mut u, |ctx| {
+        ops::group_remove(ctx, "default", false)
+    })
+    .unwrap_err();
+    match err {
+        Error::GroupHasFiles { files, .. } => assert_eq!(files, vec!["secrets/staging/plain.yaml"]),
+        e => panic!("{e}"),
+    }
 }

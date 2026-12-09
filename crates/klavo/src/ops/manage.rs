@@ -1,17 +1,16 @@
 //! Membership, groups and machines.
 
 use std::fmt;
-use std::path::Path;
 
 use age::secrecy::ExposeSecret;
-use klavo_sops::{Format, SopsFile};
 use zeroize::Zeroizing;
 
 use super::Ctx;
 use super::config_change::{ChangeMeta, Changed, change_config, current_klavo};
 use super::join::resolve_me;
 use crate::Error;
-use crate::config::{Group, Klavo, Machine};
+use crate::config::{Group, Klavo, Machine, SopsYaml};
+use crate::files::{self, FileState, SecretFile};
 use crate::term::clean;
 use crate::workspace::Workspace;
 
@@ -49,38 +48,26 @@ fn meta(action: &str, name: String, message: String, no_commit: bool) -> ChangeM
     }
 }
 
-/// The files (sops formats only) that belong to `group` in `klavo`.
-fn files_of(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<Vec<String>, Error> {
-    Ok(ws
-        .files()?
-        .into_iter()
-        .filter(|f| Format::from_path(Path::new(f)).is_some())
-        .filter(|f| klavo.group_for(f).is_some_and(|g| g.name == group))
-        .collect())
+/// Every file Klavo tracks, classified against `klavo` as it would be
+/// written to `.sops.yaml`.
+fn scan_with(ws: &Workspace, klavo: &Klavo) -> Result<Vec<SecretFile>, Error> {
+    let sops = ws.load()?.ok_or(Error::NoSopsYaml)?;
+    let cfg = SopsYaml::parse(&sops.with_klavo(klavo)?)?;
+    files::scan(ws, &cfg)
 }
 
 /// Refuses a group that would take over a file encrypted for non-age keys.
 fn check_non_age(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<(), Error> {
-    for file in files_of(ws, klavo, group)? {
-        let Some(format) = Format::from_path(Path::new(&file)) else {
-            continue;
-        };
-        let text = match ws.read(&file) {
-            Ok(Some(text)) => text,
-            Ok(None) => continue,
-            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData => {
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        if SopsFile::parse(format, &text).is_ok_and(|f| !f.metadata.age_only()) {
-            return Err(Error::NonAgeInGroup {
-                group: group.into(),
-                file: clean(&file).into_owned(),
-            });
-        }
+    let hit = scan_with(ws, klavo)?
+        .into_iter()
+        .find(|f| f.state == FileState::NonAge && f.group.as_deref() == Some(group));
+    match hit {
+        Some(f) => Err(Error::NonAgeInGroup {
+            group: group.into(),
+            file: clean(&f.path).into_owned(),
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Applies `change` to `klavo`. If the model refuses because two groups'
@@ -113,15 +100,27 @@ pub fn remove(ctx: &mut Ctx, name: &str, no_commit: bool) -> Result<Removed, Err
     let m = meta("remove", name.into(), format!("Remove {name}"), no_commit);
     let mut could_read = Vec::new();
     let changed = change_config(ctx, m, |klavo| {
+        let age = klavo
+            .people
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.age.clone())
+            .or_else(|| {
+                klavo
+                    .machines
+                    .iter()
+                    .find(|m| m.name == name)
+                    .map(|m| m.age.clone())
+            });
+        let files = scan_with(ws, klavo)?;
         let groups = klavo.remove_member(name)?;
-        // Group membership is untouched by the removal, so the paths still tell
-        // which files each of their groups holds.
-        for g in &groups {
-            could_read.extend(files_of(ws, klavo, g)?);
-        }
+        could_read = files
+            .into_iter()
+            .filter(|f| f.group.as_ref().is_some_and(|g| groups.contains(g)))
+            .filter(|f| age.as_ref().is_some_and(|a| f.recipients.contains(a)))
+            .map(|f| clean(&f.path).into_owned())
+            .collect();
         could_read.sort();
-        could_read.dedup();
-        could_read = could_read.iter().map(|f| clean(f).into_owned()).collect();
         Ok(if groups.is_empty() {
             format!("removed {name}")
         } else {
@@ -257,11 +256,15 @@ pub fn group_remove(ctx: &mut Ctx, name: &str, no_commit: bool) -> Result<Change
         if !klavo.groups.iter().any(|g| g.name == name) {
             klavo.remove_group(name)?;
         }
-        let files = files_of(ws, klavo, name)?;
+        let files: Vec<String> = scan_with(ws, klavo)?
+            .into_iter()
+            .filter(|f| f.group.as_deref() == Some(name))
+            .map(|f| clean(&f.path).into_owned())
+            .collect();
         if !files.is_empty() {
             return Err(Error::GroupHasFiles {
                 group: name.into(),
-                files: files.iter().map(|f| clean(f).into_owned()).collect(),
+                files,
             });
         }
         klavo.remove_group(name)?;
