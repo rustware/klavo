@@ -277,7 +277,7 @@ klavo completions zsh > "${fpath[1]}/_klavo"
 
 The first command that actually needs `sops` downloads the pinned release (3.13.3, about 50 MB) into `~/.klavo/sops/3.13.3/` and checks its SHA-256 against the value pinned in Klavo. On Windows that folder is `%USERPROFILE%\.klavo\sops\3.13.3\`. The command prints one line first: `Downloading sops 3.13.3 for Klavo (one time, N MB)…`.
 
-Commands that need no decryption or encryption never download: `status`, the access changes, and `sync` with nothing to do. `edit` finds `sops` before it opens the editor. If the download fails, the error names the release file's URL and its SHA-256. To install it without network access, download that file into a folder and run the command again with `KLAVO_SOPS_MIRROR` set to the folder's full path: Klavo checks the file's SHA-256 and installs a copy of it.
+Commands that need no decryption or encryption never download: `status`, the access changes, and `sync` with nothing to do. `edit` finds `sops` before it opens the editor, and `set`, `edit` and `run` find it before they ask for your key's approval. If the download fails, the error names the release file's URL and its SHA-256. To install it without network access, download that file into a folder and run the command again with `KLAVO_SOPS_MIRROR` set to the folder's full path: Klavo checks the file's SHA-256 and installs a copy of it.
 
 ## Environment variables
 

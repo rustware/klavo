@@ -277,6 +277,25 @@ fn stop(path: &str, reason: &str) -> Error {
 pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
     let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
     let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
+    let scanned = files::scan(ctx.ws, &cfg)?;
+    // `sops` may have to be downloaded: when a file may be decrypted, that
+    // comes before any approval.
+    let readable = |file: &files::SecretFile| {
+        file.group
+            .as_ref()
+            .is_some_and(|g| groups.is_empty() || groups.contains(g))
+            && matches!(file.format, Format::Yaml | Format::Json | Format::Dotenv)
+            && matches!(
+                file.state,
+                FileState::UpToDate
+                    | FileState::UnknownRecipients { .. }
+                    | FileState::NeedsSync { .. }
+            )
+    };
+    let sops = match scanned.iter().any(readable) {
+        true => Some(ctx.sops.get()?.clone()),
+        false => None,
+    };
     let ids = ctx
         .unlock
         .identities(&klavo.people, ctx.key, &mut *ctx.prompt)?;
@@ -324,7 +343,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
 
     let mut vars = Vars::new();
     let mut origin: Vec<String> = Vec::new(); // the file of each var
-    for file in files::scan(ctx.ws, &cfg)? {
+    for file in scanned {
         let Some(group) = file
             .group
             .as_deref()
@@ -369,7 +388,10 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             )
         })?;
         let format = file.format;
-        let sops = ctx.sops.get()?;
+        let sops = match &sops {
+            Some(sops) => sops,
+            None => ctx.sops.get()?,
+        };
         let plain = match crypt::decrypt(sops, format, &text, &keys) {
             Ok(plain) => plain,
             // The file changed since it was looked at.

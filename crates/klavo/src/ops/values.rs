@@ -184,11 +184,12 @@ fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<Zeroizing<String>, Erro
     let Some(text) = &t.existing else {
         return Ok(Zeroizing::new(String::new()));
     };
+    // `sops` may have to be downloaded: that comes before any approval.
+    let sops = ctx.sops.get()?.clone();
     let ids = ctx
         .unlock
         .identities(&t.people, ctx.key, &mut *ctx.prompt)?;
     let keys = AgeKeys::from_identities(&ids);
-    let sops = ctx.sops.get()?.clone();
     let plain = crypt::decrypt(&sops, t.format, text, &keys).map_err(|refused| match refused {
         // The guard refuses these with the same checks, so the file
         // changed since it was looked at.

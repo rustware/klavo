@@ -590,3 +590,31 @@ fn a_changed_type_tag_stops_run_without_the_value() {
         "{shown}"
     );
 }
+
+/// `sops` may have to be downloaded first: that happens, and can fail,
+/// before anyone is asked to approve a signature.
+#[test]
+fn run_resolves_sops_before_asking_for_keys() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", "A: one\n");
+    let ws = Workspace::find(fx.repo.path()).unwrap();
+    let (agent, calls) = agent_with(vec![seeded_key(1)]);
+    let mut unlock = Unlock::new(vec![agent], vec![], vec![], false);
+    let mut prompt = NoPrompt;
+    let mut sops = LazySops::new(Box::new(|| {
+        Err(Error::NothingToDo {
+            what: "sops was asked for".into(),
+        })
+    }));
+    let mut ctx = Ctx {
+        ws: &ws,
+        unlock: &mut unlock,
+        prompt: &mut prompt,
+        key: None,
+        now: time::OffsetDateTime::UNIX_EPOCH,
+        sops: &mut sops,
+    };
+    let err = run::env_for(&mut ctx, &[]).unwrap_err();
+    assert!(err.to_string().contains("sops was asked for"), "{err}");
+    assert_eq!(calls.lock().unwrap().sign, 0);
+}
