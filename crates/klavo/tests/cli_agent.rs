@@ -1,0 +1,205 @@
+//! The single-pull-request onboarding flow, end to end, with fake agents
+//! served on Unix sockets.
+#![cfg(unix)]
+
+mod common;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use common::agent_server::AgentServer;
+use common::child::{child_command, sha256_hex};
+use common::fake_agent::{FakeAgent, seeded_key};
+use common::repo::TempRepo;
+
+/// The test binary re-invoked as the child of `klavo run`.
+#[test]
+fn child_helper() {
+    common::child::child_helper();
+}
+
+struct Out {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// One person: their clone, their agent and their home.
+struct Person {
+    dir: PathBuf,
+    agent: AgentServer,
+    home: tempfile::TempDir,
+}
+
+impl Person {
+    fn new(dir: &Path, seed: u8) -> Person {
+        Person {
+            dir: dir.to_path_buf(),
+            agent: AgentServer::start(FakeAgent::new(vec![seeded_key(seed)])),
+            home: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_klavo"));
+        cmd.args(args)
+            .current_dir(&self.dir)
+            .env("HOME", self.home.path())
+            .env("SSH_AUTH_SOCK", self.agent.path())
+            .env_remove("KLAVO_AGE_KEY")
+            .env_remove("SOPS_AGE_KEY")
+            .env_remove("SOPS_AGE_KEY_FILE")
+            .env_remove("XDG_CONFIG_HOME");
+        cmd
+    }
+
+    fn run(&self, mut cmd: Command, stdin: &str) -> Out {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        Out {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+
+    /// Runs klavo and fails the test unless it exits 0.
+    fn klavo_ok(&self, args: &[&str], stdin: &str) -> Out {
+        let out = self.run(self.command(args), stdin);
+        assert_eq!(
+            out.code, 0,
+            "klavo {args:?}:\n{}\n{}",
+            out.stdout, out.stderr
+        );
+        out
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+}
+
+#[test]
+fn init_then_onboard_then_sync_then_run() {
+    let repo = TempRepo::new();
+    let ana = Person::new(repo.path(), 1);
+
+    // 1. ana sets Klavo up; the branch is merged into main.
+    let init = ana.klavo_ok(&["init", "--name", "ana"], "");
+    assert!(
+        format!("{}{}", init.stdout, init.stderr).contains("Committed on `klavo/init`"),
+        "{}",
+        init.stdout
+    );
+    ana.git(&["checkout", "main"]);
+    ana.git(&["merge", "--ff-only", "klavo/init"]);
+    ana.git(&["push", "origin", "main"]);
+
+    // 2. ana stores a value and commits it.
+    let token = "s3cr3t-t0k3n-v4l";
+    ana.klavo_ok(
+        &["set", "secrets/app.env", "API_TOKEN"],
+        &format!("{token}\n"),
+    );
+    ana.git(&["add", "secrets/app.env"]);
+    ana.git(&["commit", "-m", "app secrets"]);
+    ana.git(&["push", "origin", "main"]);
+
+    // 3. ben onboards from his own clone.
+    let origin = repo.git(&["remote", "get-url", "origin"]);
+    let ben_dir = tempfile::tempdir().unwrap();
+    let ben_path = ben_dir.path().canonicalize().unwrap().join("ben");
+    let clone = Command::new("git")
+        .args(["clone", origin.trim(), ben_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(clone.status.success());
+    let ben = Person::new(&ben_path, 2);
+    let onboard = ben.klavo_ok(&["onboard", "-g", "default", "--name", "ben"], "");
+    let shown = format!("{}{}", onboard.stdout, onboard.stderr);
+    assert!(shown.contains("klavo/onboard-ben"), "{shown}");
+
+    // 4. ana re-encrypts on ben's branch.
+    ana.git(&["fetch"]);
+    ana.git(&["checkout", "klavo/onboard-ben"]);
+    let sync = ana.klavo_ok(&["sync", "--yes"], "");
+    assert!(
+        sync.stdout.contains("ben (ssh-ed25519 SHA256:"),
+        "{}",
+        sync.stdout
+    );
+    assert!(sync.stdout.contains("gains access"), "{}", sync.stdout);
+    assert!(
+        format!("{}{}", sync.stdout, sync.stderr).contains("Committed on `klavo/onboard-ben`"),
+        "{}",
+        sync.stdout
+    );
+
+    // 5. ben pulls and runs with the secret.
+    ben.git(&["pull"]);
+    let report = ben.home.path().join("child-report");
+    let mut args: Vec<String> = vec!["run".into(), "--".into()];
+    args.extend(
+        child_command()
+            .into_iter()
+            .map(|a| a.into_string().unwrap()),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut cmd = ben.command(&args);
+    cmd.env("KLAVO_TEST_CHILD", "1")
+        .env("KLAVO_TEST_CHILD_VAR", "API_TOKEN")
+        .env("KLAVO_TEST_CHILD_OUT", &report);
+    let out = ben.run(cmd, "");
+    assert_eq!(out.code, 7, "{}\n{}", out.stdout, out.stderr);
+    let seen = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        seen.contains(&format!("VAR_SHA256={}", sha256_hex(token))),
+        "{seen}"
+    );
+    assert!(!out.stdout.contains(token) && !out.stderr.contains(token));
+}
+
+#[test]
+fn whoami_and_key_commands() {
+    let repo = TempRepo::new();
+    let ana = Person::new(repo.path(), 1);
+    let who = ana.klavo_ok(&["whoami", "--name", "ana"], "");
+    assert!(who.stdout.starts_with("ana ssh-ed25519 "), "{}", who.stdout);
+    assert!(
+        who.stdout
+            .trim_end()
+            .split(' ')
+            .next_back()
+            .unwrap()
+            .starts_with("age1")
+    );
+    let list = ana.klavo_ok(&["key", "list"], "");
+    assert!(list.stdout.contains("SHA256:"), "{}", list.stdout);
+    assert!(list.stdout.contains("key-1"), "{}", list.stdout);
+    let show = ana.klavo_ok(&["key", "show"], "");
+    assert!(show.stdout.trim().starts_with("age1"));
+    assert!(who.stdout.trim_end().ends_with(show.stdout.trim()));
+    ana.klavo_ok(&["key", "check"], "");
+}

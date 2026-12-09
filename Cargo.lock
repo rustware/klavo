@@ -293,6 +293,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap_complete"
+version = "4.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a35200383f20018d41c14d1ab19c1727c697f544492143f7d93aa39f0187848"
+dependencies = [
+ "clap",
+]
+
+[[package]]
 name = "clap_derive"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -976,6 +985,7 @@ dependencies = [
  "base64 0.22.1",
  "bech32 0.11.1",
  "clap",
+ "clap_complete",
  "crossterm",
  "ed25519-dalek",
  "hkdf",
@@ -984,6 +994,8 @@ dependencies = [
  "regex-automata",
  "saphyr-parser",
  "sha2 0.10.9",
+ "shell-words",
+ "signal-hook",
  "signature",
  "similar",
  "ssh-key",
@@ -1752,6 +1764,12 @@ dependencies = [
  "cpufeatures 0.3.1",
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "shell-words"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "signal-hook"

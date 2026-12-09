@@ -1,0 +1,182 @@
+//! `klavo edit`: the decrypted text in a private temp file, the person's
+//! editor, and the temp file wiped on every way out.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use zeroize::{Zeroize, Zeroizing};
+
+use super::prompt::ask_edit_again;
+use crate::Error;
+use crate::ops::{self, Ctx, Editing, SaveOutcome};
+use crate::term::clean;
+
+fn io(path: &Path, source: std::io::Error) -> Error {
+    Error::Io {
+        path: clean(&path.display().to_string()).into_owned(),
+        source,
+    }
+}
+
+/// The editor to run, split into words: `VISUAL`, else `EDITOR`, else `vi`
+/// (`notepad` on Windows).
+pub fn editor_words(var: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>, Error> {
+    let raw = ["VISUAL", "EDITOR"]
+        .iter()
+        .find_map(|name| var(name).filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| if cfg!(windows) { "notepad" } else { "vi" }.to_string());
+    let bad = |reason: &str| Error::Editor {
+        cmd: clean(&raw).into_owned(),
+        reason: reason.into(),
+    };
+    let words = shell_words::split(&raw).map_err(|_| bad("can't be split into words"))?;
+    if words.is_empty() {
+        return Err(bad("is empty"));
+    }
+    Ok(words)
+}
+
+/// A private temp directory holding one file. Dropping it overwrites every
+/// file in the directory with zeros (editors leave swap and backup files
+/// there too) and deletes the directory.
+pub struct TempCopy {
+    dir: Option<tempfile::TempDir>,
+    file: PathBuf,
+}
+
+impl TempCopy {
+    /// Writes `text` to `<new private dir>/<name>`: the directory is mode
+    /// 0700 and the file 0600 on Unix.
+    pub fn create(name: &str, text: &str) -> Result<TempCopy, Error> {
+        let dir = tempfile::Builder::new()
+            .prefix("klavo-")
+            .tempdir()
+            .map_err(|e| io(&std::env::temp_dir(), e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
+                .map_err(|e| io(dir.path(), e))?;
+        }
+        let file = dir.path().join(name);
+        let copy = TempCopy {
+            dir: Some(dir),
+            file,
+        };
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&copy.file).map_err(|e| io(&copy.file, e))?;
+        f.write_all(text.as_bytes())
+            .and_then(|_| f.flush())
+            .map_err(|e| io(&copy.file, e))?;
+        Ok(copy)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.file
+    }
+
+    /// The file's text now, in a buffer that is wiped when dropped.
+    pub fn read(&self) -> Result<Zeroizing<String>, Error> {
+        let mut f = File::open(&self.file).map_err(|e| io(&self.file, e))?;
+        let len = f.metadata().map_err(|e| io(&self.file, e))?.len() as usize;
+        // Sized once, so reading never leaves a copy behind in a freed buffer.
+        let mut buf = Zeroizing::new(vec![0u8; len]);
+        f.read_exact(&mut buf).map_err(|e| io(&self.file, e))?;
+        match String::from_utf8(std::mem::take(&mut *buf)) {
+            Ok(text) => Ok(Zeroizing::new(text)),
+            Err(e) => {
+                e.into_bytes().zeroize();
+                Err(Error::EditedFileInvalid {
+                    reason: "it isn't UTF-8 text".into(),
+                })
+            }
+        }
+    }
+}
+
+/// Overwrites a file with zeros, then deletes it. Best effort.
+fn wipe(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.is_file() {
+            if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
+                let zeros = [0u8; 4096];
+                let mut left = meta.len();
+                while left > 0 {
+                    let n = left.min(zeros.len() as u64) as usize;
+                    if f.write_all(&zeros[..n]).is_err() {
+                        break;
+                    }
+                    left -= n as u64;
+                }
+                let _ = f.sync_all();
+            }
+        }
+    }
+    let _ = fs::remove_file(path);
+}
+
+impl Drop for TempCopy {
+    fn drop(&mut self) {
+        wipe(&self.file);
+        if let Some(dir) = self.dir.take() {
+            if let Ok(entries) = fs::read_dir(dir.path()) {
+                for entry in entries.flatten() {
+                    wipe(&entry.path());
+                }
+            }
+            let _ = dir.close();
+        }
+    }
+}
+
+/// Runs the editor with the file as its last argument and waits for it.
+fn run_editor(words: &[String], file: &Path) -> Result<(), Error> {
+    let fail = |reason: &str| Error::Editor {
+        cmd: clean(&words.join(" ")).into_owned(),
+        reason: reason.into(),
+    };
+    let status = Command::new(&words[0])
+        .args(&words[1..])
+        .arg(file)
+        .status()
+        .map_err(|_| fail("wasn't found or can't be run"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(fail("exited with an error"))
+    }
+}
+
+/// Opens `path` in the editor and saves what the person wrote. When the
+/// text can't be saved and `interactive`, asks to edit again, with their
+/// text still in the editor.
+pub fn edit(ctx: &mut Ctx, path: &str, interactive: bool) -> Result<SaveOutcome, Error> {
+    let words = editor_words(&|name| std::env::var(name).ok())?;
+    let editing: Editing = ops::open(ctx, path)?;
+    let name = Path::new(&editing.path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "secret".into());
+    let copy = TempCopy::create(&name, &editing.plain)?;
+    loop {
+        run_editor(&words, copy.path())?;
+        let text = copy.read()?;
+        match ops::save(ctx, &editing, &text) {
+            Err(e @ Error::EditedFileInvalid { .. }) if interactive => {
+                eprintln!("{}", clean(&e.to_string()));
+                if !ask_edit_again("Edit again?")? {
+                    return Err(Error::Cancelled);
+                }
+            }
+            other => return other,
+        }
+    }
+}

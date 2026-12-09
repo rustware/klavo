@@ -76,6 +76,13 @@ pub fn confirm_answer(events: &[TermEvent]) -> bool {
     typed_line(events).is_some_and(|line| line == "y" || line == "Y")
 }
 
+/// Whether `events` answer "Edit again? [Y/n]" with yes: anything but a
+/// typed `n` (or `N`). Editing again only reopens the editor, so a pasted or
+/// unclear answer keeps the person's text rather than discarding it.
+pub fn edit_again_answer(events: &[TermEvent]) -> bool {
+    typed_line(events).is_none_or(|line| line != "n" && line != "N")
+}
+
 /// The number typed for a list of `len` entries, as an index.
 pub fn pick_answer(events: &[TermEvent], len: usize) -> Option<usize> {
     let n: usize = typed_line(events)?.parse().ok()?;
@@ -323,4 +330,15 @@ impl Prompt for TerminalPrompt {
         scrub(&mut events);
         value.ok_or(Error::Cancelled)
     }
+}
+
+/// Asks "<question> [Y/n]" in the terminal, where Enter alone means yes.
+/// Ctrl-C cancels.
+pub fn ask_edit_again(question: &str) -> Result<bool, Error> {
+    let _guard = RawGuard::enter()?;
+    say(&format!("{} [Y/n] ", raw_text(question)));
+    let Some(events) = collect(true, false)? else {
+        return Err(Error::Cancelled);
+    };
+    Ok(edit_again_answer(&events))
 }

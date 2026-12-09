@@ -1,4 +1,6 @@
-use klavo::cli::prompt::{TermEvent::*, confirm_answer, pick_answer, read_secret_line, settle};
+use klavo::cli::prompt::{
+    TermEvent::*, confirm_answer, edit_again_answer, pick_answer, read_secret_line, settle,
+};
 use std::time::Duration;
 
 #[test]
@@ -124,4 +126,14 @@ mod pick_line {
     fn terminal_prompt_takes_agent_labels() {
         let _ = TerminalPrompt::new(vec!["a".into()]);
     }
+}
+
+#[test]
+fn edit_again_is_yes_unless_n_is_typed() {
+    assert!(edit_again_answer(&[Enter]));
+    assert!(edit_again_answer(&[Key('y'), Enter]));
+    assert!(edit_again_answer(&[Paste("n".into()), Enter]));
+    assert!(!edit_again_answer(&[Key('n'), Enter]));
+    assert!(!edit_again_answer(&[Key('N'), Enter]));
+    assert!(edit_again_answer(&[Key('n'), Backspace, Enter]));
 }

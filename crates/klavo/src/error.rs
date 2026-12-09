@@ -257,6 +257,11 @@ pub enum Error {
         group: String,
         you: String,
     },
+    /// The editor for `edit` couldn't be run, or failed. Nothing was saved.
+    #[error(
+        "the editor `{cmd}` {reason}, so nothing was saved: set VISUAL or EDITOR to an editor that waits until you close the file, then run `klavo edit` again"
+    )]
+    Editor { cmd: String, reason: String },
     /// The command given to `run` can't be started.
     #[error(
         "can't start `{cmd}`: it wasn't found or can't be run; check the command, then run `klavo run -- <command>` again"
