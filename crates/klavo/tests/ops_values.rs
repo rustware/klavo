@@ -1094,3 +1094,28 @@ fn set_resolves_sops_before_asking_for_keys() {
     assert!(asked.get());
     assert_eq!(calls.lock().unwrap().sign, 0);
 }
+
+/// sops won't encrypt INI text that has a `[sops]` section: the edit-again
+/// loop gets a reason it can show, and nothing is written.
+#[test]
+fn edit_of_ini_with_a_sops_section_says_to_remove_it() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.ini";
+    fx.put(
+        path,
+        Format::Ini,
+        "A = 1\n",
+        &Rules::sops_default(),
+        &["ana", "ci"],
+    );
+    let before = fx.read(path);
+    let editing = fx.with(|ctx| ops::open(ctx, path)).unwrap();
+    let err = fx
+        .with(|ctx| ops::save(ctx, &editing, "A = 2\n\n[sops]\nversion = leaks-a-value\n"))
+        .unwrap_err();
+    assert!(matches!(err, Error::EditedFileInvalid { .. }), "{err}");
+    let shown = err.to_string();
+    assert!(shown.contains("remove the `[sops]` section"), "{shown}");
+    assert!(!shown.contains("leaks-a-value"), "{shown}");
+    assert_eq!(fx.read(path), before);
+}
