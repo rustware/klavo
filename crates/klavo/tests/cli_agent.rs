@@ -219,3 +219,38 @@ fn onboard_replacing_someones_keys_warns_first() {
         out.stdout
     );
 }
+
+/// sops's own key variables don't turn the agent off: Klavo still knows
+/// who you are from your SSH key.
+#[test]
+fn sops_key_variables_leave_the_agent_in_use() {
+    let repo = TempRepo::new();
+    let ana = Person::new(repo.path(), 1);
+    let key_file = ana.home.path().join("keys.txt");
+    let other = age::x25519::Identity::generate();
+    std::fs::write(
+        &key_file,
+        format!(
+            "{}\n",
+            age::secrecy::ExposeSecret::expose_secret(&other.to_string())
+        ),
+    )
+    .unwrap();
+    for (var, value) in [
+        ("SOPS_AGE_KEY_FILE", key_file.to_str().unwrap().to_string()),
+        (
+            "SOPS_AGE_KEY",
+            age::secrecy::ExposeSecret::expose_secret(&other.to_string()).to_string(),
+        ),
+    ] {
+        let mut cmd = ana.command(&["whoami", "--name", "ana"]);
+        cmd.env(var, &value);
+        let out = ana.run(cmd, "");
+        assert_eq!(out.code, 0, "{var}: {}{}", out.stdout, out.stderr);
+        assert!(
+            out.stdout.starts_with("ana ssh-ed25519 "),
+            "{var}: {}",
+            out.stdout
+        );
+    }
+}

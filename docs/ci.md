@@ -28,7 +28,7 @@ klavo machine add cluster-staging --age age1… -g staging
 
 ## Use the key in CI
 
-Klavo reads the machine key from `KLAVO_AGE_KEY`. (`SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` work too, so the same secret serves `sops`-based tools.) When one of them is set, Klavo uses only that key and never contacts an SSH agent. A GitHub Actions job:
+Klavo reads the machine key from `KLAVO_AGE_KEY`. When it's set, Klavo uses only that key and never contacts an SSH agent. (`SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` work too, so the same secret serves `sops`-based tools. Klavo also decrypts with them on a laptop, next to your own key; where no SSH agent holds a key of yours, as in CI, they work like `KLAVO_AGE_KEY`.) A GitHub Actions job:
 
 ```yaml
 jobs:

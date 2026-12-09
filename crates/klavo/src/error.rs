@@ -161,6 +161,11 @@ pub enum Error {
     /// Nothing can unlock the secrets.
     #[error("Klavo found no key: open your password manager and enable its SSH agent, or set KLAVO_AGE_KEY{}", unreachable_note(.unreachable))]
     NoKey { unreachable: Vec<String> },
+    /// The command needs an SSH key, but `KLAVO_AGE_KEY` turns agents off.
+    #[error(
+        "KLAVO_AGE_KEY is set, so Klavo uses only that key and asks no SSH agent, but this command needs your SSH key: run the command again without KLAVO_AGE_KEY"
+    )]
+    MachineKeyOnly,
     /// `init` on a repository that already uses Klavo.
     #[error("this repository already uses Klavo: run `klavo onboard` to add yourself")]
     AlreadyInitialized,

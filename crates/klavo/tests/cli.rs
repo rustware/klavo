@@ -966,3 +966,65 @@ fn status_flags_sops_files_in_other_formats() {
     );
     assert!(out.stdout.contains("sops updatekeys"), "{}", out.stdout);
 }
+
+/// With only `SOPS_AGE_KEY` and no agent, its key unlocks, as a machine key.
+#[test]
+fn sops_age_key_alone_unlocks() {
+    let fx = Fx::new();
+    let report = fx.home.path().join("child-report");
+    let mut args: Vec<String> = vec!["run".into(), "--".into()];
+    args.extend(
+        child_command()
+            .into_iter()
+            .map(|a| a.into_string().unwrap()),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let sops_only = |args: &[&str]| {
+        let mut cmd = fx.command(args);
+        cmd.env_remove("KLAVO_AGE_KEY")
+            .env("SOPS_AGE_KEY", fx.team.ci.to_string().expose_secret());
+        cmd
+    };
+    let mut cmd = sops_only(&args);
+    cmd.env("KLAVO_TEST_CHILD", "1")
+        .env("KLAVO_TEST_CHILD_VAR", "X")
+        .env("KLAVO_TEST_CHILD_OUT", &report);
+    let out = fx.run_with(cmd, "");
+    assert_eq!(out.code, 7, "{}", out.all());
+    let seen = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        seen.contains(&format!("VAR_SHA256={}", sha256_hex(&fx.value))),
+        "{seen}"
+    );
+    assert!(seen.contains("SOPS_AGE_KEY=unset"), "{seen}");
+
+    let status = fx.run_with(sops_only(&["status"]), "");
+    assert_eq!(status.code, 0, "{}", status.all());
+    assert!(
+        status.stdout.contains("You: machine key of ci"),
+        "{}",
+        status.stdout
+    );
+}
+
+/// In machine mode, commands that need your SSH key say so, instead of
+/// asking for the variable that is already set.
+#[test]
+fn machine_mode_names_the_variable_in_the_way() {
+    let fx = Fx::new();
+    let out = fx.klavo(&["whoami"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        out.stderr
+            .contains("run the command again without KLAVO_AGE_KEY"),
+        "{}",
+        out.stderr
+    );
+    let list = fx.klavo(&["key", "list"]);
+    assert!(
+        list.stdout
+            .contains("uses the age key in KLAVO_AGE_KEY here"),
+        "{}",
+        list.stdout
+    );
+}

@@ -13,7 +13,8 @@ pub struct Status {
     /// `None` when Klavo can't tell who you are without asking, when an
     /// agent fails, in machine mode, or without an Ed25519 key.
     pub me: Option<Me>,
-    /// Whether only environment keys are used.
+    /// Whether environment keys say who you are: `KLAVO_AGE_KEY`, or
+    /// sops's key variables when no agent holds a key of yours.
     pub machine: bool,
     pub klavo: Klavo,
     /// Creation rules in `.sops.yaml` that Klavo doesn't manage.
@@ -44,9 +45,11 @@ pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
     };
     let unmanaged_rules = cfg.rules().iter().filter(|r| r.group.is_none()).count();
     let files = files::scan(ctx.ws, &cfg)?;
+    // Without a key of yours in an agent, sops's key variables say who you are.
+    let machine = ctx.unlock.machine() || (me.is_none() && ctx.unlock.sops_env());
     Ok(Status {
         me,
-        machine: ctx.unlock.machine(),
+        machine,
         klavo,
         unmanaged_rules,
         files,

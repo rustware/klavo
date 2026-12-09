@@ -254,8 +254,8 @@ klavo completions zsh > "${fpath[1]}/_klavo"
 
 | Variable | Used for |
 |---|---|
-| `KLAVO_AGE_KEY` | An `AGE-SECRET-KEY-1…` line to use instead of a password manager, for machines. |
-| `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` | Read too, for compatibility with `sops`. |
+| `KLAVO_AGE_KEY` | An `AGE-SECRET-KEY-1…` line to use instead of a password manager, for machines. When it's set, Klavo uses only that key and asks no SSH agent. |
+| `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` | Extra keys to decrypt with, next to the key from your password manager, for compatibility with `sops`. Without an SSH agent, they stand in for you as a machine key does. |
 | `SSH_AUTH_SOCK` | The first SSH agent Klavo asks. |
 | `VISUAL`, `EDITOR` | The editor `klavo edit` opens: `VISUAL` first, then `EDITOR`. |
 

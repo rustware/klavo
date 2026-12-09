@@ -28,6 +28,8 @@ Then re-encrypt with `klavo sync`. Whoever runs it must be able to read the file
 SOPS_AGE_KEY_FILE=path/to/your/keys.txt klavo sync
 ```
 
+Klavo decrypts with that key as well as yours, and still asks your password manager who you are. If your old key is in sops's default key file (`~/.config/sops/age/keys.txt`, or `~/Library/Application Support/sops/age/keys.txt` on macOS), Klavo finds it without the variable.
+
 From then on the files are encrypted for the group's members, and everyone uses their Klavo key.
 
 Read `sync`'s confirmation carefully: it lists everyone who gains or loses access to each file compared with how it's encrypted today. Your team's old age keys show up as recipients Klavo doesn't know. Drop them once everyone who needs access is a member, or keep one with `klavo machine add <name> --age <key>`, for example a cluster's key.

@@ -386,9 +386,7 @@ pub fn files(n: usize) -> String {
 pub fn key_list(list: &KeyList, machine: bool) -> String {
     let mut out = String::new();
     if machine {
-        out.push_str(
-            "Klavo uses the age key in KLAVO_AGE_KEY, SOPS_AGE_KEY or SOPS_AGE_KEY_FILE here, and asks no SSH agent.\n",
-        );
+        out.push_str("Klavo uses the age key in KLAVO_AGE_KEY here, and asks no SSH agent.\n");
         return out;
     }
     if list.agents.is_empty() && list.unreachable.is_empty() {

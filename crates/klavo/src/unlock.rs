@@ -25,12 +25,17 @@ pub struct Unlock {
     unreachable: Vec<Unreachable>,
     env: Vec<age::x25519::Identity>,
     machine: bool,
+    /// Whether `SOPS_AGE_KEY` or `SOPS_AGE_KEY_FILE` is set.
+    sops_env: bool,
     /// The key's agent index and blob, with what it derived.
     derived: Option<((usize, Vec<u8>), DerivedKey)>,
 }
 
 /// The variables that hold age keys; `run` removes them from a child.
 pub(crate) const ENV_VARS: [&str; 3] = ["KLAVO_AGE_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"];
+
+/// sops's own key variables: extra keys to decrypt with, next to yours.
+const SOPS_VARS: [&str; 2] = ["SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"];
 
 impl Unlock {
     pub fn new(
@@ -44,31 +49,46 @@ impl Unlock {
             unreachable,
             env,
             machine,
+            sops_env: false,
             derived: None,
         }
     }
 
+    /// Marks the environment keys as coming (also) from `SOPS_AGE_KEY` or
+    /// `SOPS_AGE_KEY_FILE`: without an agent key, they say who you are.
+    pub fn with_sops_env(mut self, set: bool) -> Unlock {
+        self.sops_env = set;
+        self
+    }
+
     /// Reads the real environment: the agents on this machine, the age keys
-    /// in the environment variables and in sops's default key file. With any
-    /// of the three key variables set, only those keys are used (machine
-    /// mode): no agent is contacted at all.
+    /// in the environment variables and in sops's default key file. With
+    /// `KLAVO_AGE_KEY` set, only the environment keys are used (machine
+    /// mode): no agent is contacted at all. sops's own variables only add
+    /// keys to decrypt with.
     pub fn from_environment() -> Result<Unlock, Error> {
         let var = |name: &str| std::env::var(name).ok();
-        let machine = ENV_VARS
-            .iter()
-            .any(|name| var(name).is_some_and(|v| !v.is_empty()));
+        let set = |name: &str| var(name).is_some_and(|v| !v.is_empty());
+        let machine = set("KLAVO_AGE_KEY");
+        let sops_env = SOPS_VARS.iter().any(|name| set(name));
         let config_dir = user_config_dir(Os::current(), &var);
         let env = env_identities(&var, &|p| std::fs::read_to_string(p), config_dir.as_deref())?;
         if machine {
             return Ok(Unlock::new(vec![], vec![], env, true));
         }
         let (agents, unreachable) = connect_all();
-        Ok(Unlock::new(agents, unreachable, env, false))
+        Ok(Unlock::new(agents, unreachable, env, false).with_sops_env(sops_env))
     }
 
-    /// Whether only environment keys are used.
+    /// Whether only environment keys are used (`KLAVO_AGE_KEY`).
     pub fn machine(&self) -> bool {
         self.machine
+    }
+
+    /// Whether, without a key of yours in an agent, the keys from sops's
+    /// variables stand in for you, as in machine mode.
+    pub fn sops_env(&self) -> bool {
+        self.sops_env && !self.env.is_empty()
     }
 
     pub fn agents(&self) -> &[Agent] {
@@ -181,7 +201,14 @@ impl Unlock {
     ) -> Result<Vec<age::x25519::Identity>, Error> {
         let mut ids = Vec::new();
         if !self.machine {
-            if let Some(me) = self.me(people, preferred, prompt)? {
+            let me = match self.me(people, preferred, prompt) {
+                Ok(me) => me,
+                // sops's keys can still decrypt when the agents can't say
+                // which key is yours.
+                Err(_) if self.sops_env() => None,
+                Err(e) => return Err(e),
+            };
+            if let Some(me) = me {
                 ids.push(self.derive(&me, people, false)?.identity.clone());
             }
         }

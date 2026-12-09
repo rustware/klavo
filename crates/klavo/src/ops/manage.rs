@@ -178,7 +178,7 @@ pub fn group_add(
         let people = current_klavo(ctx)?.people;
         match resolve_me(ctx, &people) {
             Ok(me) => vec![me.name.ok_or_else(needs_member)?],
-            Err(Error::NoKey { .. }) => return Err(needs_member()),
+            Err(Error::NoKey { .. } | Error::MachineKeyOnly) => return Err(needs_member()),
             Err(e) => return Err(e),
         }
     } else {
