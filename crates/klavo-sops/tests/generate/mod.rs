@@ -36,6 +36,7 @@ pub fn document(rng: &mut StdRng, format: Format) -> Node {
         Format::Dotenv => dotenv(rng),
         Format::Json => map(rng, 0, false),
         Format::Yaml => map(rng, 0, true),
+        Format::Ini | Format::Binary => unreachable!("no generator for {format:?}"),
     }
 }
 

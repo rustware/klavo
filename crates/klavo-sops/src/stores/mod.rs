@@ -12,6 +12,8 @@ pub enum Format {
     Yaml,
     Json,
     Dotenv,
+    Ini,
+    Binary,
 }
 
 impl Format {

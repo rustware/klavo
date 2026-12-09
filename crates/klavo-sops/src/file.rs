@@ -168,6 +168,9 @@ fn parse(format: Format, src: &str) -> Result<(Node, Option<Node>), Error> {
         Format::Yaml => yaml::parse(src),
         Format::Json => json::parse(src),
         Format::Dotenv => dotenv::parse(src),
+        Format::Ini | Format::Binary => Err(Error::Unsupported(
+            "only YAML, JSON and dotenv files can be read".into(),
+        )),
     }
 }
 
@@ -176,6 +179,9 @@ fn emit(format: Format, tree: &Node, metadata: Option<&Node>) -> String {
         Format::Yaml => yaml::emit(tree, metadata),
         Format::Json => json::emit(tree, metadata),
         Format::Dotenv => dotenv::emit(tree, metadata),
+        Format::Ini | Format::Binary => {
+            unreachable!("INI and binary files are refused when parsed")
+        }
     }
 }
 

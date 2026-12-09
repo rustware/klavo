@@ -150,7 +150,7 @@ fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
 fn empty_doc(format: Format) -> PlainDoc {
     let src = match format {
         Format::Yaml | Format::Json => "{}",
-        Format::Dotenv => "",
+        Format::Dotenv | Format::Ini | Format::Binary => "",
     };
     PlainDoc::parse(format, src).expect("an empty document parses")
 }
@@ -264,6 +264,7 @@ fn valid_name(format: Format, name: &str) -> bool {
         // `sops_*` lines hold the metadata.
         Format::Dotenv => !name.contains(['=', ' ', '\t', '#']) && !name.starts_with("sops_"),
         Format::Yaml | Format::Json => name != "sops",
+        Format::Ini | Format::Binary => false,
     }
 }
 
@@ -344,6 +345,8 @@ fn parse_edited(format: Format, text: &str) -> Result<PlainDoc, Error> {
         Format::Yaml => "YAML",
         Format::Json => "JSON",
         Format::Dotenv => "dotenv",
+        Format::Ini => "INI",
+        Format::Binary => "binary",
     };
     let doc = PlainDoc::parse(format, text).map_err(|e| match e {
         klavo_sops::Error::Parse { line, .. } => invalid(format!("line {line} isn't valid {name}")),

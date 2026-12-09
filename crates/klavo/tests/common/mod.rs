@@ -14,6 +14,26 @@ use std::path::PathBuf;
 #[allow(unused_imports)]
 pub use sops::sops_path;
 
+/// The real `sops` every test runs against.
+pub fn sops() -> klavo::sops::Sops {
+    klavo::sops::Sops::at(sops_path())
+}
+
+/// The environment variable (and its value) that points the `klavo`
+/// binary at the same `sops` as [`sops`].
+pub fn klavo_home_for_cli() -> (&'static str, std::ffi::OsString) {
+    if std::env::var_os("KLAVO_TEST_SOPS").is_some() {
+        ("KLAVO_SOPS", sops_path().into_os_string())
+    } else {
+        (
+            "KLAVO_HOME",
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+                .join("klavo-home")
+                .into_os_string(),
+        )
+    }
+}
+
 /// A file under `tests/fixtures`.
 pub fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

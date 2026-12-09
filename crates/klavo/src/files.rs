@@ -230,6 +230,8 @@ fn reason_of(format: Format, e: &klavo_sops::Error) -> String {
         Format::Yaml => "YAML",
         Format::Json => "JSON",
         Format::Dotenv => "dotenv",
+        Format::Ini => "INI",
+        Format::Binary => "binary",
     };
     let text = match e {
         klavo_sops::Error::Parse { line, .. } => format!("line {line}: not valid {name}"),
