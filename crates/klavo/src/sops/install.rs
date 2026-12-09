@@ -151,12 +151,13 @@ fn install_with_limits(
         ),
         Source::Folder(dir) => dir.join(pin.asset).display().to_string(),
     };
+    let shown = shown_url(&from);
     let fail = |cause: &str| Error::SopsDownload {
         version: pin.version.to_string(),
-        from: from.clone(),
+        from: shown.clone(),
         url: official.clone(),
         sha256: pin.sha256.to_string(),
-        cause: term::clean_line(cause).into_owned(),
+        cause: term::clean_line(&without_userinfo(cause, &from)).into_owned(),
     };
     let too_big = || {
         fail(&format!(
@@ -210,7 +211,7 @@ fn install_with_limits(
     let actual = format!("{:x}", hasher.finalize());
     if actual != pin.sha256 {
         return Err(Error::SopsChecksum {
-            url: from,
+            url: shown,
             expected: pin.sha256.to_string(),
             actual,
         });
@@ -224,6 +225,23 @@ fn install_with_limits(
         Ok(()) => Ok(dest),
         Err(_) if dest.is_file() => Ok(dest),
         Err(e) => Err(io_error(&dest, e)),
+    }
+}
+
+/// `url` without a `user:password@` part, cleaned for the terminal.
+fn shown_url(url: &str) -> String {
+    term::clean_line(&without_userinfo(url, url)).into_owned()
+}
+
+/// `text` with the `user:password@` of `url`, if it has one, taken out.
+fn without_userinfo(text: &str, url: &str) -> String {
+    let Some((_, rest)) = url.split_once("://") else {
+        return text.to_string();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    match authority.rfind('@') {
+        Some(at) => text.replace(&authority[..=at], ""),
+        None => text.to_string(),
     }
 }
 

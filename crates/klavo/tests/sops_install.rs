@@ -250,6 +250,31 @@ fn mirror_is_a_url_or_an_absolute_folder() {
     ));
 }
 
+/// A mirror's address may carry a user name and password; errors never
+/// show them.
+#[test]
+fn errors_never_show_a_mirror_password() {
+    let pin = test_pin();
+    let missing = Server::start(Reply::NotFound);
+    let wrong = Server::start(Reply::Bytes(b"something else".to_vec()));
+    for (name, server) in [
+        ("sops-userinfo-404", &missing),
+        ("sops-userinfo-sum", &wrong),
+    ] {
+        let base = server
+            .url()
+            .replace("http://", "http://mirror-user:hunter2@");
+        let err = install(&home(name), &pin, &Source::Url(base), &mut no_progress()).unwrap_err();
+        let text = err.to_string();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(!text.contains("mirror-user"), "{text}");
+        assert!(
+            text.contains(&format!("{}/v9.9.9/sops-v9.9.9.test", server.url())),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn oversized_download_is_refused() {
     let server = Server::start(Reply::Bytes(vec![7u8; 4096]));
