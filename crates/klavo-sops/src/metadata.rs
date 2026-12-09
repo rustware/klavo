@@ -27,9 +27,10 @@ pub struct Metadata {
     pub extra: Vec<(String, Node)>,
 }
 
-const KEY_SECTIONS: [&str; 6] = [
+const KEY_SECTIONS: [&str; 7] = [
     "kms",
     "gcp_kms",
+    "hckms",
     "azure_kv",
     "hc_vault",
     "pgp",

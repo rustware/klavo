@@ -74,6 +74,17 @@ fn ini_other_key_sections_are_reported() {
     assert_eq!(meta.non_age, ["kms"]);
 }
 
+/// sops's HuaweiCloud KMS keys are keys sops would reach for too.
+#[test]
+fn huaweicloud_kms_keys_are_other_keys() {
+    let text = fixture("sample.ini").replace(
+        "encrypted_regex ",
+        "hckms__list_0__map_key_id  = eu-west-0:x\nencrypted_regex ",
+    );
+    let meta = Metadata::read(Format::Ini, &text).unwrap();
+    assert_eq!(meta.non_age, ["hckms"]);
+}
+
 #[test]
 fn from_path_follows_sops() {
     for (name, format) in [
