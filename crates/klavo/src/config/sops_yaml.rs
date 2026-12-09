@@ -49,7 +49,7 @@ const OTHER_KEYS: [&str; 8] = [
 fn err(reason: impl Into<String>) -> Error {
     Error::SopsYaml {
         line: None,
-        reason: reason.into(),
+        reason: crate::term::clean_line(&reason.into()).into_owned(),
     }
 }
 
@@ -268,7 +268,7 @@ impl SopsYaml {
                 .map_err(|e| match e {
                     klavo_sops::Error::Parse { line, message } => Error::SopsYaml {
                         line: Some(line),
-                        reason: message,
+                        reason: crate::term::clean_line(&message).into_owned(),
                     },
                     other => err(other.to_string()),
                 })?

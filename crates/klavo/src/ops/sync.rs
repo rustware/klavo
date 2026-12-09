@@ -17,7 +17,7 @@ use crate::agent::AgentKey;
 use crate::config::{Klavo, SopsYaml};
 use crate::files::{self, FileState, effective_rules};
 use crate::git::{Change, FormerMember, Git, Published};
-use crate::term::clean;
+use crate::term::clean_line;
 use crate::workspace::Workspace;
 
 /// What kind of member a key belongs to.
@@ -328,12 +328,12 @@ fn exposed_reason(spot: &Spot) -> String {
     match spot {
         Spot::Value(path) => format!(
             "`{}` is encrypted now, but its group's rules would store it in plain text: rename the key or move it to another file, then run `klavo sync` again",
-            clean(&path.join("."))
+            clean_line(&path.join("."))
         ),
         Spot::Comment(path) if path.is_empty() => "a comment at the top of the file is encrypted now, but its group's rules would store it in plain text: remove or move the comment, then run `klavo sync` again".to_string(),
         Spot::Comment(path) => format!(
             "a comment under `{}` is encrypted now, but its group's rules would store it in plain text: remove or move the comment, then run `klavo sync` again",
-            clean(&path.join("."))
+            clean_line(&path.join("."))
         ),
     }
 }
@@ -509,13 +509,13 @@ fn writes(f: &FilePlan, drop_unknown: bool) -> Option<bool> {
 fn failed(written: &[String], path: &str, reason: String) -> Error {
     Error::SyncFailed {
         written: cleaned(written),
-        failed: clean(path).into_owned(),
+        failed: clean_line(path).into_owned(),
         reason,
     }
 }
 
 fn cleaned(paths: &[String]) -> Vec<String> {
-    paths.iter().map(|p| clean(p).into_owned()).collect()
+    paths.iter().map(|p| clean_line(p).into_owned()).collect()
 }
 
 /// Re-encrypts the plan's files for their groups, in path order, then

@@ -9,13 +9,14 @@ use std::process::Command;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::prompt::ask_edit_again;
+use super::signals::{self, Hold};
 use crate::Error;
 use crate::ops::{self, Ctx, Editing, SaveOutcome};
-use crate::term::clean;
+use crate::term::clean_line;
 
 fn io(path: &Path, source: std::io::Error) -> Error {
     Error::Io {
-        path: clean(&path.display().to_string()).into_owned(),
+        path: clean_line(&path.display().to_string()).into_owned(),
         source,
     }
 }
@@ -27,11 +28,26 @@ pub fn editor_words(var: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>,
         .iter()
         .find_map(|name| var(name).filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| if cfg!(windows) { "notepad" } else { "vi" }.to_string());
+    editor_words_for(&raw, cfg!(windows), &|p| p.is_file())
+}
+
+/// Splits an editor setting into the program and its arguments. On Windows
+/// a value that names an existing file is that program, whole: shell-style
+/// splitting would eat the backslashes of `C:\Program Files\…`.
+pub fn editor_words_for(
+    raw: &str,
+    windows: bool,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<String>, Error> {
     let bad = |reason: &str| Error::Editor {
-        cmd: clean(&raw).into_owned(),
+        cmd: clean_line(raw).into_owned(),
         reason: reason.into(),
     };
-    let words = shell_words::split(&raw).map_err(|_| bad("can't be split into words"))?;
+    let whole = raw.trim();
+    if windows && exists(Path::new(whole)) {
+        return Ok(vec![whole.to_string()]);
+    }
+    let words = shell_words::split(raw).map_err(|_| bad("can't be split into words"))?;
     if words.is_empty() {
         return Err(bad("is empty"));
     }
@@ -140,7 +156,7 @@ impl Drop for TempCopy {
 /// Runs the editor with the file as its last argument and waits for it.
 fn run_editor(words: &[String], file: &Path) -> Result<(), Error> {
     let fail = |reason: &str| Error::Editor {
-        cmd: clean(&words.join(" ")).into_owned(),
+        cmd: clean_line(&words.join(" ")).into_owned(),
         reason: reason.into(),
     };
     let status = Command::new(&words[0])
@@ -167,11 +183,20 @@ pub fn edit(ctx: &mut Ctx, path: &str, interactive: bool) -> Result<SaveOutcome,
         .unwrap_or_else(|| "secret".into());
     let copy = TempCopy::create(&name, &editing.plain)?;
     loop {
-        run_editor(&words, copy.path())?;
+        // A signal mustn't end Klavo before `copy` is wiped: hold it, let the
+        // editor finish, and then don't save.
+        let held = signals::hold(Hold::Edit);
+        let ran = run_editor(&words, copy.path());
+        let interrupted = held.received();
+        drop(held);
+        if interrupted {
+            return Err(Error::Cancelled);
+        }
+        ran?;
         let text = copy.read()?;
         match ops::save(ctx, &editing, &text) {
             Err(e @ Error::EditedFileInvalid { .. }) if interactive => {
-                eprintln!("{}", clean(&e.to_string()));
+                eprintln!("{}", super::render::error(&e));
                 if !ask_edit_again("Edit again?")? {
                     return Err(Error::Cancelled);
                 }

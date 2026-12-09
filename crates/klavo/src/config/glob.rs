@@ -12,7 +12,7 @@ const NOT_SEP: &str = r"[^/\\]";
 
 fn bad(glob: &str, reason: &str) -> Error {
     Error::BadGlob {
-        glob: glob.to_string(),
+        glob: crate::term::clean_line(glob).into_owned(),
         reason: reason.to_string(),
     }
 }

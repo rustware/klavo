@@ -12,7 +12,8 @@ use age::x25519::Identity;
 use common::child::{child_command, sha256_hex};
 use common::repo::TempRepo;
 use common::secrets::{Team, encrypt, sops_yaml, team};
-use klavo::cli::render;
+use klavo::cli::editor::editor_words_for;
+use klavo::cli::{ValueSource, render, value_source};
 use klavo::config::{Klavo, Machine};
 use klavo::ops::run::values_of;
 use klavo::ops::{Access, FilePlan, MemberKind, SyncPlan};
@@ -579,4 +580,145 @@ fn sync_without_terminal_keeps_unknown_keys_and_says_so() {
         out.stdout
     );
     assert!(fx.read("secrets/staging/b.env").contains(&stranger));
+}
+
+/// A signal that reaches Klavo while the editor runs doesn't kill it
+/// before the temp file is wiped; the edit is cancelled.
+#[cfg(unix)]
+#[test]
+fn edit_survives_signals_and_wipes_the_temp_file() {
+    let fx = Fx::new();
+    let before = fx.read("secrets/staging/a.env");
+    for sig in ["INT", "HUP", "TERM", "QUIT"] {
+        let seen = fx.home.path().join(format!("temp-{sig}"));
+        let editor = format!(
+            "sh -c 'printf \"%s\" \"$0\" > {}; kill -{sig} $PPID; sleep 1; printf \"X=edited\\n\" > \"$0\"'",
+            seen.display()
+        );
+        let mut cmd = fx.command(&["edit", "secrets/staging/a.env"]);
+        cmd.env("EDITOR", editor);
+        let out = fx.run_with(cmd, "");
+        assert_eq!(out.code, 1, "{sig}: {}", out.all());
+        assert!(out.stderr.contains("cancelled"), "{sig}: {}", out.stderr);
+        let temp = std::fs::read_to_string(&seen).unwrap();
+        assert!(
+            !std::path::Path::new(&temp).parent().unwrap().exists(),
+            "{sig}"
+        );
+        assert_eq!(fx.read("secrets/staging/a.env"), before, "{sig}");
+    }
+}
+
+#[test]
+fn set_never_reads_a_terminal_it_cannot_hide() {
+    assert!(matches!(value_source(true, true), Ok(ValueSource::Prompt)));
+    assert!(matches!(value_source(false, true), Ok(ValueSource::Stdin)));
+    assert!(matches!(value_source(false, false), Ok(ValueSource::Stdin)));
+    let err = value_source(true, false).err().unwrap().to_string();
+    assert!(err.contains("pipe the value in"), "{err}");
+}
+
+#[test]
+fn machine_key_text_is_written_in_parts() {
+    let key = zeroize::Zeroizing::new("AGE-SECRET-KEY-1ABC".to_string());
+    let mut out = Vec::new();
+    render::write_machine_key(&mut out, "ci", &key).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "Machine ci added. Its private key, shown only this once:\n\nAGE-SECRET-KEY-1ABC\n\nStore it as a secret in your CI (for example a GitHub Actions secret) and expose it to Klavo as KLAVO_AGE_KEY.\n"
+    );
+}
+
+#[test]
+fn windows_editor_path_with_backslashes_is_one_program() {
+    let exe = r"C:\Program Files\Notepad++\notepad++.exe";
+    let yes = |p: &std::path::Path| p == std::path::Path::new(exe);
+    let no = |_: &std::path::Path| false;
+    assert_eq!(
+        editor_words_for(exe, true, &yes).unwrap(),
+        vec![exe.to_string()]
+    );
+    assert_eq!(
+        editor_words_for("code --wait", true, &no).unwrap(),
+        vec!["code".to_string(), "--wait".to_string()]
+    );
+    // Elsewhere the value is always split, and nothing is looked up.
+    let never = |_: &std::path::Path| -> bool { panic!("looked up") };
+    assert_eq!(
+        editor_words_for("vim -u NONE", false, &never).unwrap(),
+        vec!["vim", "-u", "NONE"]
+    );
+}
+
+/// A newline in a path or name can't start a forged line in an error.
+#[test]
+fn errors_keep_paths_and_names_on_one_line() {
+    let forged = |out: &Out| out.all().lines().any(|l| l.starts_with("error: forged"));
+    let fx = Fx::new();
+    let out = fx.klavo(&["edit", "/elsewhere/x\nerror: forged.env"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        out.stderr.contains("x\\u{A}error: forged"),
+        "{}",
+        out.stderr
+    );
+    assert!(!forged(&out), "{}", out.all());
+
+    let mut cmd = fx.command(&["edit", "secrets/staging/a.env"]);
+    cmd.env("EDITOR", "'no-such\nerror: forged'");
+    let out = fx.run_with(cmd, "");
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        out.stderr.contains("no-such\\u{A}error: forged"),
+        "{}",
+        out.stderr
+    );
+    assert!(!forged(&out), "{}", out.all());
+
+    let fx = Fx::with_config(|text| {
+        text.replace(
+            "- \"secrets/staging/**\"",
+            "- \"secrets/staging\\nerror: forged/**\"",
+        )
+    });
+    let out = fx.klavo(&["status"]);
+    assert!(!forged(&out), "{}", out.all());
+}
+
+#[test]
+fn sync_plan_tells_a_replaced_key_from_a_former_member() {
+    let t = team();
+    let ana_now = &t.klavo.people[0];
+    let old = Access {
+        who: "ana".into(),
+        kind: MemberKind::Person {
+            fingerprint: "SHA256:old".into(),
+        },
+        key: "age1old".into(),
+    };
+    let gone = person("dan", "SHA256:dan", "age1dan");
+    let plan = SyncPlan {
+        files: vec![FilePlan {
+            path: "secrets/staging/a.env".into(),
+            group: "staging".into(),
+            gains: vec![],
+            loses: vec![old, gone],
+            unknown: vec![],
+            new_data_key: true,
+            rules_change: false,
+        }],
+        unreadable: vec![],
+        blocked: vec![],
+    };
+    assert_ne!(ana_now.age, "age1old");
+    let text = render::sync_plan(&plan, &t.klavo);
+    assert!(
+        text.contains("ana's previous key (age1old) loses access"),
+        "{text}"
+    );
+    assert!(!text.contains("ana (former member"), "{text}");
+    assert!(
+        text.contains("dan (former member age1dan) loses access"),
+        "{text}"
+    );
 }

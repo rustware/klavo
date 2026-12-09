@@ -43,6 +43,10 @@ zeroize.workspace = true
 # Already in the tree through crossterm; lets `run` leave Ctrl-C to the child.
 signal-hook = "0.3"
 
+[target.'cfg(windows)'.dependencies]
+# Already in the tree; a console handler lets `run` and `edit` outlive Ctrl-C.
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["hazmat"] }
 similar.workspace = true

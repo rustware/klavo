@@ -11,7 +11,7 @@ use super::join::resolve_me;
 use crate::Error;
 use crate::config::{Group, Klavo, Machine, SopsYaml};
 use crate::files::{self, FileState, SecretFile};
-use crate::term::clean;
+use crate::term::clean_line;
 use crate::workspace::Workspace;
 
 /// What `remove` did.
@@ -64,7 +64,7 @@ fn check_non_age(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<(), Error
     match hit {
         Some(f) => Err(Error::NonAgeInGroup {
             group: group.into(),
-            file: clean(&f.path).into_owned(),
+            file: clean_line(&f.path).into_owned(),
         }),
         None => Ok(()),
     }
@@ -87,7 +87,7 @@ fn apply_checked(
                 .overlaps(&files)
                 .into_iter()
                 .find_map(|o| o.file)
-                .map(|f| clean(&f).into_owned());
+                .map(|f| clean_line(&f).into_owned());
             Err(Error::GroupsOverlap { a, b, file })
         }
         other => other,
@@ -118,7 +118,7 @@ pub fn remove(ctx: &mut Ctx, name: &str, no_commit: bool) -> Result<Removed, Err
             .into_iter()
             .filter(|f| f.group.as_ref().is_some_and(|g| groups.contains(g)))
             .filter(|f| age.as_ref().is_some_and(|a| f.recipients.contains(a)))
-            .map(|f| clean(&f.path).into_owned())
+            .map(|f| clean_line(&f.path).into_owned())
             .collect();
         could_read.sort();
         Ok(if groups.is_empty() {
@@ -259,7 +259,7 @@ pub fn group_remove(ctx: &mut Ctx, name: &str, no_commit: bool) -> Result<Change
         let files: Vec<String> = scan_with(ws, klavo)?
             .into_iter()
             .filter(|f| f.group.as_deref() == Some(name))
-            .map(|f| clean(&f.path).into_owned())
+            .map(|f| clean_line(&f.path).into_owned())
             .collect();
         if !files.is_empty() {
             return Err(Error::GroupHasFiles {

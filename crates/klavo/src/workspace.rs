@@ -23,7 +23,7 @@ pub struct Workspace {
 
 pub(crate) fn io_error(path: &Path, source: std::io::Error) -> Error {
     Error::Io {
-        path: crate::term::clean(&path.display().to_string()).into_owned(),
+        path: crate::term::clean_line(&path.display().to_string()).into_owned(),
         source,
     }
 }

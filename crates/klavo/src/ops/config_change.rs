@@ -35,7 +35,12 @@ pub(crate) fn ensure_clean(ctx: &Ctx, paths: &[String], no_commit: bool) -> Resu
     if dirty.is_empty() {
         Ok(())
     } else {
-        Err(Error::Dirty { files: dirty })
+        Err(Error::Dirty {
+            files: dirty
+                .iter()
+                .map(|f| crate::term::clean_line(f).into_owned())
+                .collect(),
+        })
     }
 }
 

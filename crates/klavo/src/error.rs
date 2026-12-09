@@ -257,6 +257,11 @@ pub enum Error {
         group: String,
         you: String,
     },
+    /// `set` would have to read a value from a terminal it can't hide it on.
+    #[error(
+        "Klavo won't read the value from your terminal here, because it can't hide what you type (standard error isn't a terminal): pipe the value in, as in `printf %s \"$VALUE\" | klavo set <file> <name>`, or run the command in a terminal"
+    )]
+    ValueNeedsPipe,
     /// The editor for `edit` couldn't be run, or failed. Nothing was saved.
     #[error(
         "the editor `{cmd}` {reason}, so nothing was saved: set VISUAL or EDITOR to an editor that waits until you close the file, then run `klavo edit` again"

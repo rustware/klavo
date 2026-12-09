@@ -4,6 +4,7 @@
 pub mod editor;
 pub mod prompt;
 pub mod render;
+pub mod signals;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read};
@@ -15,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::ops::{self, Ctx, SaveOutcome, Status};
 use crate::prompt::{NoPrompt, Prompt};
-use crate::term::{clean, clean_line};
+use crate::term::clean_line;
 use crate::unlock::Unlock;
 use crate::workspace::Workspace;
 
@@ -224,7 +225,7 @@ pub fn main() -> i32 {
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("error: {}", clean(&e.to_string()));
+            eprintln!("{}", render::error(&e));
             1
         }
     }
@@ -357,7 +358,11 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
             let added =
                 ops::machine_add(ctx, &name, &groups.groups, age.as_deref(), commit.no_commit)?;
             match &added.generated {
-                Some(key) => print!("{}", render::machine_key(&name, key)),
+                Some(key) => render::write_machine_key(&mut std::io::stdout().lock(), &name, key)
+                    .map_err(|source| Error::Io {
+                    path: "standard output".into(),
+                    source,
+                })?,
                 None => println!("{}", render::sentence(&added.changed.summary)),
             }
             finish(render::published(&added.changed.published))
@@ -370,11 +375,12 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
         Cmd::Status => status(ctx)?,
         Cmd::Set { file, name } => {
             let path = repo_path(ctx.ws, cwd, &file)?;
-            let value = if interactive {
-                ctx.prompt
-                    .secret(&format!("Value for {}", clean_line(&name)))?
-            } else {
-                read_value(&mut std::io::stdin().lock())?
+            let stdin = std::io::stdin();
+            let value = match value_source(stdin.is_terminal(), std::io::stderr().is_terminal())? {
+                ValueSource::Prompt => ctx
+                    .prompt
+                    .secret(&format!("Value for {}", clean_line(&name)))?,
+                ValueSource::Stdin => read_value(&mut stdin.lock())?,
             };
             ops::set(ctx, &path, &name, value)?;
             println!(
@@ -397,9 +403,9 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
         Cmd::Run { groups, command } => {
             let env = ops::run::env_for(ctx, &groups.groups)?;
             for note in &env.notes {
-                eprintln!("klavo: {}", clean(note));
+                eprintln!("klavo: {}", clean_line(note));
             }
-            let _interrupts = leave_interrupts_to_child();
+            let _held = signals::hold(signals::Hold::Run);
             ops::run::spawn(&command, env)?
         }
         Cmd::Key { command } => match command {
@@ -552,6 +558,26 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
     Ok(code.max(skipped))
 }
 
+/// Where `set` takes its value from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueSource {
+    /// Typed, hidden, in the terminal.
+    Prompt,
+    /// Piped in.
+    Stdin,
+}
+
+/// Where `set` reads the value: hidden at the prompt when stdin and stderr
+/// are terminals, from a pipe otherwise. A terminal on stdin without one on
+/// stderr would echo the value as it's typed, so that is refused.
+pub fn value_source(stdin_tty: bool, stderr_tty: bool) -> Result<ValueSource, Error> {
+    match (stdin_tty, stderr_tty) {
+        (true, true) => Ok(ValueSource::Prompt),
+        (true, false) => Err(Error::ValueNeedsPipe),
+        (false, _) => Ok(ValueSource::Stdin),
+    }
+}
+
 /// A value from standard input, without one trailing `\n` or `\r\n`. The
 /// buffer never grows in place, so no copy of the value is left behind.
 pub fn read_value(input: &mut dyn Read) -> Result<Zeroizing<String>, Error> {
@@ -593,7 +619,7 @@ pub fn read_value(input: &mut dyn Read) -> Result<Zeroizing<String>, Error> {
 /// Klavo names it: relative to the directory of `.sops.yaml`, `/`-separated.
 pub fn repo_path(ws: &Workspace, cwd: &Path, arg: &str) -> Result<String, Error> {
     let outside = || Error::NotKlavos {
-        path: clean(arg).into_owned(),
+        path: clean_line(arg).into_owned(),
     };
     let base = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let mut abs = PathBuf::new();
@@ -615,37 +641,4 @@ pub fn repo_path(ws: &Workspace, cwd: &Path, arg: &str) -> Result<String, Error>
         return Err(outside());
     }
     Ok(parts.join("/"))
-}
-
-/// While the child runs, Ctrl-C (and Ctrl-\) go to it alone: it shares the
-/// terminal's process group, and Klavo waits to return its exit code. A
-/// handler, not "ignore", so the child starts with the default action.
-#[cfg(unix)]
-fn leave_interrupts_to_child() -> impl Drop {
-    struct Registered(Vec<signal_hook::SigId>);
-    impl Drop for Registered {
-        fn drop(&mut self) {
-            for id in self.0.drain(..) {
-                signal_hook::low_level::unregister(id);
-            }
-        }
-    }
-    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    Registered(
-        [signal_hook::consts::SIGINT, signal_hook::consts::SIGQUIT]
-            .into_iter()
-            .filter_map(|sig| signal_hook::flag::register(sig, flag.clone()).ok())
-            .collect(),
-    )
-}
-
-/// On Windows the console delivers Ctrl-C to every attached process, and
-/// Klavo, waiting on the child, returns its exit code.
-#[cfg(not(unix))]
-fn leave_interrupts_to_child() -> impl Drop {
-    struct Nothing;
-    impl Drop for Nothing {
-        fn drop(&mut self) {}
-    }
-    Nothing
 }

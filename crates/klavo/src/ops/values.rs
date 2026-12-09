@@ -13,7 +13,7 @@ use super::sync::{Problem, open as decrypt, sops_reason};
 use crate::Error;
 use crate::config::Person;
 use crate::files::{self, FileState, effective_rules};
-use crate::term::clean;
+use crate::term::clean_line;
 
 /// A file opened for editing.
 pub struct Editing {
@@ -56,7 +56,7 @@ struct Target {
 
 fn cant_use(path: &str, reason: &str) -> Error {
     Error::CantUse {
-        path: clean(path).into_owned(),
+        path: clean_line(path).into_owned(),
         reason: reason.to_string(),
     }
 }
@@ -70,7 +70,7 @@ fn plain_path(path: &str) -> bool {
 
 /// Checks that Klavo may write `path`, and finds what to write it with.
 fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
-    let shown = || clean(path).into_owned();
+    let shown = || clean_line(path).into_owned();
     let format = Format::from_path(std::path::Path::new(path))
         .ok_or_else(|| Error::UnsupportedFormat { path: shown() })?;
     if !plain_path(path) {
@@ -95,7 +95,7 @@ fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
             | FileState::Plaintext => {
                 return Err(Error::NotInSync {
                     path: shown(),
-                    group: clean(found.group.as_deref().unwrap_or("")).into_owned(),
+                    group: clean_line(found.group.as_deref().unwrap_or("")).into_owned(),
                 });
             }
             FileState::Unreadable { .. } => {

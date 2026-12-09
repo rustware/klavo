@@ -129,7 +129,7 @@ impl Klavo {
 
     fn unknown_member(&self, name: &str) -> Error {
         Error::UnknownMember {
-            name: name.into(),
+            name: crate::term::clean_line(name).into_owned(),
             did_you_mean: suggest::closest(name, self.member_names()).map(String::from),
         }
     }
@@ -139,7 +139,7 @@ impl Klavo {
             .iter()
             .position(|g| g.name == name)
             .ok_or_else(|| Error::UnknownGroup {
-                name: name.into(),
+                name: crate::term::clean_line(name).into_owned(),
                 did_you_mean: suggest::closest(name, self.groups.iter().map(|g| g.name.as_str()))
                     .map(String::from),
             })
@@ -168,7 +168,9 @@ impl Klavo {
         let mut names: Vec<&str> = Vec::new();
         for name in self.member_names() {
             if !valid_name(name) {
-                return Err(Error::BadName { name: name.into() });
+                return Err(Error::BadName {
+                    name: crate::term::clean_line(name).into_owned(),
+                });
             }
             if names.contains(&name) {
                 return Err(Error::DuplicateName { name: name.into() });
@@ -203,7 +205,7 @@ impl Klavo {
         for g in &self.groups {
             if !valid_name(&g.name) {
                 return Err(Error::BadName {
-                    name: g.name.clone(),
+                    name: crate::term::clean_line(&g.name).into_owned(),
                 });
             }
             if group_names.contains(&g.name.as_str()) {
@@ -293,7 +295,7 @@ impl Klavo {
         self.update(|k| {
             let Some(i) = k.people.iter().position(|p| p.name == name) else {
                 return Err(Error::UnknownMember {
-                    name: name.into(),
+                    name: crate::term::clean_line(name).into_owned(),
                     did_you_mean: suggest::closest(name, k.people.iter().map(|p| p.name.as_str()))
                         .map(String::from),
                 });

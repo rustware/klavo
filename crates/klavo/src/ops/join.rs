@@ -12,7 +12,7 @@ use crate::agent::discover::Unreachable;
 use crate::config::{Group, Klavo, Person, SopsYaml};
 use crate::config::{check_age, check_ssh, valid_name};
 use crate::key::FoundKey;
-use crate::term::clean;
+use crate::term::clean_line;
 use crate::unlock::Me;
 
 const README_PATH: &str = "secrets/README.md";
@@ -53,7 +53,7 @@ fn pick_name(
             Ok(name.to_string())
         } else {
             Err(Error::BadName {
-                name: clean(name).into_owned(),
+                name: clean_line(name).into_owned(),
             })
         };
     }
@@ -107,7 +107,7 @@ pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
     }
     if !valid_name(name) {
         return Err(Error::BadName {
-            name: clean(name).into_owned(),
+            name: clean_line(name).into_owned(),
         });
     }
     let ssh = format!("{algorithm} {key}");

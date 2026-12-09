@@ -9,7 +9,7 @@ use crate::key::{
     verify,
 };
 use crate::prompt::Prompt;
-use crate::term::clean;
+use crate::term::clean_line;
 
 /// Who you are: your key, and your name if `.sops.yaml` lists it.
 #[derive(Clone, Debug)]
@@ -164,7 +164,7 @@ impl Unlock {
             unreachable: self
                 .unreachable
                 .iter()
-                .map(|u| format!("{}: {}", clean(&u.location), clean(&u.reason)))
+                .map(|u| format!("{}: {}", clean_line(&u.location), clean_line(&u.reason)))
                 .collect(),
         }
     }

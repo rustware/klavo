@@ -15,7 +15,7 @@ use super::sync::{Problem, open as decrypt, sops_reason};
 use crate::Error;
 use crate::files::{self, FileState};
 use crate::suggest;
-use crate::term::clean;
+use crate::term::clean_line;
 
 /// What the child gets, and what Klavo left out.
 pub struct Env {
@@ -146,29 +146,29 @@ fn is_k8s_secret(top: &[Entry]) -> bool {
 }
 
 fn push_var(out: &mut Vars, path: &str, name: &str, value: Zeroizing<String>) -> Result<(), Error> {
-    let shown = || clean(path).into_owned();
+    let shown = || clean_line(path).into_owned();
     if name.is_empty() || name.contains('=') || name.contains('\0') {
         return Err(Error::BadEnvName {
             file: shown(),
-            name: clean(name).into_owned(),
+            name: clean_line(name).into_owned(),
         });
     }
     if denied(name) {
         return Err(Error::DeniedName {
             file: shown(),
-            name: clean(name).into_owned(),
+            name: clean_line(name).into_owned(),
         });
     }
     if value.contains('\0') {
         return Err(Error::BadEnvValue {
             file: shown(),
-            name: clean(name).into_owned(),
+            name: clean_line(name).into_owned(),
         });
     }
     if out.iter().any(|(n, _)| n == name) {
         // Both come from this one file.
         return Err(Error::NameConflict {
-            name: clean(name).into_owned(),
+            name: clean_line(name).into_owned(),
             files: (shown(), shown()),
         });
     }
@@ -183,7 +183,7 @@ fn push_var(out: &mut Vars, path: &str, name: &str, value: Zeroizing<String>) ->
 /// keys (nested ones are skipped with a note); a Kubernetes Secret gives
 /// `data` (base64-decoded) and `stringData`.
 pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Error> {
-    let shown = clean(path).into_owned();
+    let shown = clean_line(path).into_owned();
     let mut vars = Vars::new();
     let mut notes = Vec::new();
     let Node::Map(top) = &doc.tree else {
@@ -197,7 +197,7 @@ pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Erro
         let Entry::Pair(key, node) = entry else {
             continue;
         };
-        let label = clean(key).into_owned();
+        let label = clean_line(key).into_owned();
         if k8s {
             let encoded = match key.as_str() {
                 "data" => true,
@@ -217,7 +217,7 @@ pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Erro
                     if let Entry::Pair(name, _) = item {
                         notes.push(format!(
                             "`{}` in `{shown}` is nested, so it was skipped",
-                            clean(name)
+                            clean_line(name)
                         ));
                     }
                     continue;
@@ -234,7 +234,7 @@ pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Erro
                         None => {
                             notes.push(format!(
                                 "`{}` in `{shown}` isn't base64 text, so it was skipped",
-                                clean(name)
+                                clean_line(name)
                             ));
                             continue;
                         }
@@ -266,7 +266,7 @@ pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Erro
 /// The fixed reason a file of your groups stops `run`.
 fn stop(path: &str, reason: &str) -> Error {
     Error::CantUse {
-        path: clean(path).into_owned(),
+        path: clean_line(path).into_owned(),
         reason: reason.to_string(),
     }
 }
@@ -287,7 +287,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
         .map(|p| (&p.name, &p.age))
         .chain(klavo.machines.iter().map(|m| (&m.name, &m.age)))
         .find(|(_, age)| mine.contains(age))
-        .map(|(n, _)| clean(n).into_owned())
+        .map(|(n, _)| clean_line(n).into_owned())
         .unwrap_or_else(|| "you".to_string());
 
     let mut notes = Vec::new();
@@ -306,14 +306,14 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
         for g in groups {
             if !klavo.groups.iter().any(|k| &k.name == g) {
                 return Err(Error::UnknownGroup {
-                    name: clean(g).into_owned(),
+                    name: clean_line(g).into_owned(),
                     did_you_mean: suggest::closest(g, klavo.groups.iter().map(|k| k.name.as_str()))
-                        .map(|s| clean(s).into_owned()),
+                        .map(|s| clean_line(s).into_owned()),
                 });
             }
             if !is_mine(g) {
                 return Err(Error::NotAMemberOf {
-                    group: clean(g).into_owned(),
+                    group: clean_line(g).into_owned(),
                 });
             }
         }
@@ -330,7 +330,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
         else {
             continue;
         };
-        let shown = clean(&file.path).into_owned();
+        let shown = clean_line(&file.path).into_owned();
         match &file.state {
             FileState::NonAge => {
                 notes.push(format!(
@@ -367,7 +367,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             Err(Problem::NotMine) => {
                 return Err(Error::NeedsSyncForRun {
                     path: shown,
-                    group: clean(group).into_owned(),
+                    group: clean_line(group).into_owned(),
                     you,
                 });
             }
@@ -376,8 +376,8 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
         if needs_sync {
             notes.push(format!(
                 "`{shown}` isn't encrypted for everyone in {} yet; it was read with your key. Someone in {} should run `klavo sync`",
-                clean(group),
-                clean(group)
+                clean_line(group),
+                clean_line(group)
             ));
         }
         let (found, skipped) = values_of(&doc, &file.path)?;
@@ -385,7 +385,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
         for (name, value) in found {
             if let Some(i) = vars.iter().position(|(n, _)| *n == name) {
                 return Err(Error::NameConflict {
-                    name: clean(&name).into_owned(),
+                    name: clean_line(&name).into_owned(),
                     files: (origin[i].clone(), shown),
                 });
             }
@@ -414,7 +414,7 @@ pub fn spawn(cmd: &[OsString], env: Env) -> Result<i32, Error> {
     for (name, value) in &env.vars {
         child.env(name, value.as_str());
     }
-    let shown = || clean(&Path::new(program).to_string_lossy()).into_owned();
+    let shown = || clean_line(&Path::new(program).to_string_lossy()).into_owned();
     let status = child
         .status()
         .map_err(|_| Error::CommandNotFound { cmd: shown() })?;

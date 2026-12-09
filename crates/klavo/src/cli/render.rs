@@ -22,6 +22,13 @@ pub fn agent_kind(kind: AgentKind) -> &'static str {
     }
 }
 
+/// An error as Klavo prints it. Errors are one line; text from git can
+/// span several, and those lines are indented so none can pass for a line
+/// of Klavo's own.
+pub fn error(e: &crate::Error) -> String {
+    format!("error: {}", clean(&e.to_string()).replace('\n', "\n  "))
+}
+
 /// A summary from an operation as a sentence: capital letter, full stop.
 pub fn sentence(summary: &str) -> String {
     let s = clean_line(summary);
@@ -102,12 +109,23 @@ pub fn removed(r: &Removed) -> (String, bool) {
     (out, failed)
 }
 
-/// The text `machine add` prints around a generated private key.
-pub fn machine_key(name: &str, key: &str) -> String {
-    format!(
-        "Machine {} added. Its private key, shown only this once:\n\n{key}\n\nStore it as a secret in your CI (for example a GitHub Actions secret) and expose it to Klavo as KLAVO_AGE_KEY.\n",
+/// What `machine add` prints around a generated private key. The key is
+/// written as it is, never copied into a `String` of its own.
+pub fn write_machine_key(
+    out: &mut dyn std::io::Write,
+    name: &str,
+    key: &zeroize::Zeroizing<String>,
+) -> std::io::Result<()> {
+    write!(
+        out,
+        "Machine {} added. Its private key, shown only this once:\n\n",
         clean_line(name)
-    )
+    )?;
+    out.write_all(key.as_bytes())?;
+    out.write_all(
+        b"\n\nStore it as a secret in your CI (for example a GitHub Actions secret) and expose it to Klavo as KLAVO_AGE_KEY.\n",
+    )?;
+    out.flush()
 }
 
 /// The state words `status` uses.
@@ -232,7 +250,13 @@ fn who(a: &Access, klavo: &Klavo, loses: bool) -> String {
     let key = clean_line(&a.key);
     let current = klavo.people.iter().any(|p| p.age == a.key)
         || klavo.machines.iter().any(|m| m.age == a.key);
+    let listed = klavo.people.iter().any(|p| p.name == a.who)
+        || klavo.machines.iter().any(|m| m.name == a.who);
     match &a.kind {
+        // Still listed, with another key: their key was replaced (`onboard`).
+        _ if loses && !current && listed && a.kind != MemberKind::Unknown => {
+            format!("{name}'s previous key ({key})")
+        }
         _ if loses && !current && a.kind != MemberKind::Unknown => {
             format!("{name} (former member {key})")
         }
