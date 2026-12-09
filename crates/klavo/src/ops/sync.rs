@@ -1,22 +1,24 @@
 //! `sync`: re-encrypts secret files so each matches its group's members and
 //! rules. [`plan`] works out what would change; [`apply`] does it.
 //!
-//! A file that only gains recipients keeps its data key (re-wrapped); any
-//! loss, and any change of rules, means a new data key. Paths in the plan
-//! are as git lists them: clean them before showing them.
-
-use std::path::Path;
+//! Every file goes through `sops`, whatever its format. A file that only
+//! gains recipients keeps its data key and every encrypted value as it is
+//! (`sops updatekeys`); any loss, and any change of rules, means a new data
+//! key (decrypt, then encrypt). Paths in the plan are as git lists them:
+//! clean them before showing them.
 
 use age::x25519::Identity;
-use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, SopsFile};
+use klavo_sops::{Entry, Format, Metadata, Node, PlainDoc, Rules};
 
 use super::Ctx;
 use super::config_change::{SOPS_YAML, ensure_clean, publish};
+use super::crypt::{self, Plain, Refused, Rekey};
 use crate::Error;
 use crate::agent::AgentKey;
 use crate::config::{Klavo, SopsYaml};
 use crate::files::{self, FileState, effective_rules};
 use crate::git::{Change, FormerMember, Git, Published};
+use crate::sops::{AgeKeys, SopsFailure};
 use crate::term::clean_line;
 use crate::workspace::Workspace;
 
@@ -137,11 +139,12 @@ struct Target {
 }
 
 /// The group's members and rules for a file in a group Klavo manages.
+/// `have`: the file's recipients.
 fn target(
     cfg: &SopsYaml,
     roster: &Roster,
     path: &str,
-    file: &SopsFile,
+    have: &[String],
 ) -> Result<Option<Target>, Error> {
     let Some(rule) = cfg.rule_for(path)? else {
         return Ok(None);
@@ -153,9 +156,9 @@ fn target(
         return Ok(None);
     }
     let mut unknown: Vec<String> = Vec::new();
-    for key in file.recipients() {
-        if !roster.knows(&key) && !unknown.contains(&key) {
-            unknown.push(key);
+    for key in have {
+        if !roster.knows(key) && !unknown.contains(key) {
+            unknown.push(key.clone());
         }
     }
     Ok(Some(Target {
@@ -185,63 +188,36 @@ fn load(ctx: &Ctx) -> Result<(SopsYaml, Klavo), Error> {
     Ok((cfg, klavo))
 }
 
-/// Why a file can't be opened, without anything from the file.
-pub(super) enum Problem {
-    /// None of your keys is a recipient.
-    NotMine,
-    Broken(String),
-}
+const NOT_SOPS: &str = "it isn't a SOPS file Klavo can read; restore it with git";
 
-/// Fixed text per error: klavo-sops's messages can quote the file.
-pub(super) fn sops_reason(e: &klavo_sops::Error) -> &'static str {
-    use klavo_sops::Error as E;
-    match e {
-        E::NotARecipient => {
-            "none of your keys is one of its recipients: ask someone who can read it to run `klavo sync`"
-        }
-        E::MacMismatch => {
-            "its values don't match its checksum (MAC): it was changed by hand or damaged; restore it with git"
-        }
-        E::Decrypt { .. } => {
-            "a value in it can't be decrypted: it was damaged or moved from another key; restore it with git"
-        }
-        E::InvalidRules(_) => {
-            "its group's encryption rules in .sops.yaml can't be used for it; fix that rule in .sops.yaml"
-        }
-        E::Age(_) => "a recipient's age key can't be used; check the keys in .sops.yaml",
-        E::Parse { .. } | E::NoMetadata | E::Unsupported(_) => {
-            "it isn't a SOPS file Klavo can read; restore it with git"
-        }
-    }
-}
+const NON_AGE: &str = "it is also encrypted for KMS or PGP keys, which Klavo doesn't manage: update its recipients with sops, or move it out of its group's paths";
 
-/// The file as it is now, or why it can't be read.
-fn read_sops(ws: &Workspace, path: &str) -> Result<SopsFile, String> {
-    let not_sops = || sops_reason(&klavo_sops::Error::NoMetadata).to_string();
-    let format = Format::from_path(Path::new(path));
-    if matches!(format, Format::Ini | Format::Binary) {
-        return Err(not_sops());
-    }
+const RULES_UNCHECKABLE: &str = "its encryption rules differ from its group's, and Klavo can't check what new rules would expose in an INI or binary file: re-encrypt it with `sops` by hand, or move it out of the group's paths";
+
+const NOT_MINE: &str =
+    "none of your keys is one of its recipients: ask someone who can read it to run `klavo sync`";
+
+/// The file's text and its sops metadata as they are now, or why they
+/// can't be read. Nothing is decrypted.
+fn read_meta(ws: &Workspace, path: &str, format: Format) -> Result<(String, Metadata), String> {
     let text = ws
         .read(path)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "it no longer exists".to_string())?;
-    SopsFile::parse(format, &text).map_err(|e| sops_reason(&e).to_string())
+    let meta = Metadata::read(format, &text).map_err(|_| NOT_SOPS.to_string())?;
+    Ok((text, meta))
 }
 
-/// Decrypts with the first of `ids` that is a recipient.
-pub(super) fn open<'a>(
-    file: &SopsFile,
-    ids: &'a [Identity],
-) -> Result<(PlainDoc, &'a Identity), Problem> {
-    for id in ids {
-        match file.decrypt(id) {
-            Ok(doc) => return Ok((doc, id)),
-            Err(klavo_sops::Error::NotARecipient) => continue,
-            Err(e) => return Err(Problem::Broken(sops_reason(&e).into())),
-        }
+/// Why a file wasn't handed to `sops`, or why `sops` failed on it, for a
+/// command whose input is ciphertext (decrypt, updatekeys), so sops's own
+/// message may be part of it. `action` is what `sops` was asked to do.
+fn refused_reason(path: &str, action: &str, refused: Refused) -> String {
+    match refused {
+        Refused::NonAge => NON_AGE.to_string(),
+        Refused::NotSops => again(NOT_SOPS),
+        Refused::Sops(SopsFailure::NotARecipient) => NOT_MINE.to_string(),
+        Refused::Sops(failure) => crypt::failure_reason(path, action, failure),
     }
-    Err(Problem::NotMine)
 }
 
 /// Where in a document a value or comment is.
@@ -346,24 +322,35 @@ fn exposed_reason(spot: &Spot) -> String {
     }
 }
 
-/// How to bring a file Klavo can't re-encrypt in line with its group by hand.
-/// `path` is already cleaned.
-pub(crate) fn other_format_reason(path: &str) -> String {
-    format!(
-        "Klavo 0.1 can't re-encrypt this format: .sops.yaml already lists its group's members, so run `sops updatekeys {path}` to give it their keys, then `sops rotate -i {path}` for a new data key; or convert it to .yaml, .json or .env"
-    )
-}
-
 fn again(reason: &str) -> String {
     format!("{reason}, then run `klavo sync` again")
 }
 
 /// A file in the plan, with what `apply` needs to re-encrypt it.
 struct Prepared {
-    file: SopsFile,
+    format: Format,
+    /// The file's content when it was planned: exactly what is checked and
+    /// handed to `sops`.
+    text: String,
     /// The group's member keys, in member order.
     members: Vec<String>,
     rules: Rules,
+}
+
+/// Your keys, once a file needs them.
+struct Mine {
+    /// Your age public keys.
+    public: Vec<String>,
+    keys: AgeKeys,
+}
+
+impl Mine {
+    fn of(ids: &[Identity]) -> Mine {
+        Mine {
+            public: ids.iter().map(|i| i.to_public().to_string()).collect(),
+            keys: AgeKeys::from_identities(ids),
+        }
+    }
 }
 
 /// Refuses to encrypt for anyone while a person's entry has no valid proof
@@ -450,9 +437,10 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         ..SyncPlan::default()
     };
     let mut prepared: Vec<(FilePlan, Prepared)> = Vec::new();
-    let mut ids: Option<Vec<Identity>> = None;
+    let mut mine: Option<Mine> = None;
     for f in scanned {
         let path = f.path;
+        let format = f.format;
         match f.state {
             FileState::UpToDate if f.group.is_some() => continue,
             FileState::Plaintext => {
@@ -473,34 +461,29 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
                 continue;
             }
             FileState::NonAge if f.group.is_some() => {
-                out.blocked.push((
-                    path,
-                    "it is also encrypted for KMS or PGP keys, which Klavo doesn't manage: update its recipients with sops, or move it out of its group's paths".to_string(),
-                ));
-                continue;
-            }
-            // Klavo can't re-encrypt INI and whole-file (binary) files yet.
-            FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. }
-                if matches!(f.format, Format::Ini | Format::Binary) =>
-            {
-                let shown = clean_line(&path).into_owned();
-                out.blocked.push((path, other_format_reason(&shown)));
+                out.blocked.push((path, NON_AGE.to_string()));
                 continue;
             }
             FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. } => {}
             _ => continue,
         }
-        let file = match read_sops(ctx.ws, &path) {
-            Ok(file) => file,
+        let (text, meta) = match read_meta(ctx.ws, &path, format) {
+            Ok(read) => read,
             Err(reason) => {
                 out.blocked.push((path, again(&reason)));
                 continue;
             }
         };
-        let Some(t) = target(&cfg, &roster, &path, &file)? else {
+        // `sops` acts on every key the file lists, and may reach the
+        // network for one that isn't an age key: it never sees such a file.
+        if !crypt::only_age_keys(&meta) {
+            out.blocked.push((path, NON_AGE.to_string()));
+            continue;
+        }
+        let have: Vec<String> = meta.age.iter().map(|s| s.recipient.clone()).collect();
+        let Some(t) = target(&cfg, &roster, &path, &have)? else {
             continue;
         };
-        let have = file.recipients();
         let gains: Vec<Access> = t
             .members
             .iter()
@@ -517,8 +500,14 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
                 loses.push(roster.access_of(k));
             }
         }
-        let rules_change = file.metadata.rules != t.rules;
+        // sops keeps no rules in a file it stores whole.
+        let rules_change = format != Format::Binary && meta.rules != t.rules;
         if gains.is_empty() && loses.is_empty() && !rules_change && t.unknown.is_empty() {
+            continue;
+        }
+        // Only a parsed document shows what new rules would expose.
+        if rules_change && !matches!(format, Format::Yaml | Format::Json | Format::Dotenv) {
+            out.blocked.push((path, RULES_UNCHECKABLE.to_string()));
             continue;
         }
         if t.rules.validate().is_err() {
@@ -534,27 +523,46 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         if !no_commit && !other.is_empty() {
             return Err(dirty());
         }
-        let ids = match &mut ids {
-            Some(ids) => ids,
-            none => none.insert(ctx.unlock.identities(
+        let mine = match &mut mine {
+            Some(mine) => mine,
+            none => none.insert(Mine::of(&ctx.unlock.identities(
                 &roster.klavo.people,
                 ctx.key,
                 &mut *ctx.prompt,
-            )?),
+            )?)),
         };
-        let doc = match open(&file, ids) {
-            Ok((doc, _)) => doc,
-            Err(Problem::NotMine) => {
-                out.unreadable.push(path);
-                continue;
-            }
-            Err(Problem::Broken(reason)) => {
-                out.blocked.push((path, again(&reason)));
-                continue;
-            }
-        };
+        if !have.iter().any(|k| mine.public.contains(k)) {
+            out.unreadable.push(path);
+            continue;
+        }
         if rules_change {
-            if let Some(spot) = exposed(&doc.tree, &file.metadata.rules, &t.rules) {
+            let sops = ctx.sops.get()?;
+            let plain = match crypt::decrypt(sops, format, &text, &mine.keys) {
+                Ok(plain) => plain,
+                Err(Refused::Sops(SopsFailure::NotARecipient)) => {
+                    out.unreadable.push(path);
+                    continue;
+                }
+                Err(refused) => {
+                    let reason = refused_reason(&path, "decrypt", refused);
+                    out.blocked.push((path, reason));
+                    continue;
+                }
+            };
+            let doc = std::str::from_utf8(&plain)
+                .ok()
+                .and_then(|text| PlainDoc::parse(format, text).ok());
+            let Some(doc) = doc else {
+                out.blocked.push((
+                    path,
+                    again(&format!(
+                        "sops decrypted it to something that isn't valid {}: restore it with git",
+                        crypt::format_name(format)
+                    )),
+                ));
+                continue;
+            };
+            if let Some(spot) = exposed(&doc.tree, &meta.rules, &t.rules) {
                 out.blocked.push((path, exposed_reason(&spot)));
                 continue;
             }
@@ -570,7 +578,8 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
                 rules_change,
             },
             Prepared {
-                file,
+                format,
+                text,
                 members: t.members,
                 rules: t.rules,
             },
@@ -587,9 +596,11 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
     })
 }
 
-/// Works out what `sync` would change. Decrypts the files that change (one
-/// approval, only if there are any) to check that they can be read and that
-/// new rules wouldn't expose a value. Writes nothing.
+/// Works out what `sync` would change. Reads only the files' metadata: a
+/// file that changes and that none of your keys is a recipient of is
+/// [`SyncPlan::unreadable`] (your keys take one approval, only if a file
+/// changes). Only a file whose rules change is decrypted, with `sops`, to
+/// check that the new rules wouldn't expose a value. Writes nothing.
 ///
 /// A key that an earlier committed `.sops.yaml` listed for a person or
 /// machine who is no longer a member is a loss, not an unknown key.
@@ -685,28 +696,62 @@ pub fn apply(
 
     // Everything is encrypted before anything is written.
     let people = load(ctx)?.1.people;
-    let ids = ctx.unlock.identities(&people, ctx.key, &mut *ctx.prompt)?;
+    let mut keys: Option<AgeKeys> = None;
     let mut texts: Vec<(&str, String)> = Vec::with_capacity(paths.len());
     for (f, job) in now.files.iter().zip(&prepared) {
         let Some(rotate) = writes(f, drop_unknown) else {
             continue;
         };
-        let fail = |reason: &str| failed(&[], &f.path, reason.to_string());
+        let fail = |reason: String| failed(&[], &f.path, reason);
+        let sops = ctx.sops.get()?;
+        let keys = match &mut keys {
+            Some(keys) => keys,
+            none => none.insert(AgeKeys::from_identities(&ctx.unlock.identities(
+                &people,
+                ctx.key,
+                &mut *ctx.prompt,
+            )?)),
+        };
         let mut recipients = job.members.clone();
         if !drop_unknown {
             recipients.extend(f.unknown.iter().cloned());
         }
-        let (doc, id) = open(&job.file, &ids).map_err(|p| match p {
-            Problem::NotMine => fail(sops_reason(&klavo_sops::Error::NotARecipient)),
-            Problem::Broken(reason) => fail(&reason),
-        })?;
+        // Decrypting also proves the file intact: `updatekeys` alone would
+        // pass a file changed without its key on to its new recipients.
+        let plain = crypt::decrypt(sops, job.format, &job.text, keys)
+            .map_err(|r| fail(refused_reason(&f.path, "decrypt", r)))?;
         let new = if rotate {
-            SopsFile::encrypt(&doc, &job.rules, &recipients, ctx.now)
+            crypt::encrypt(
+                sops,
+                &f.path,
+                job.format,
+                &plain,
+                Plain::Built,
+                &recipients,
+                &job.rules,
+            )
+            .map_err(|e| match e {
+                Error::CantUse { reason, .. } => fail(reason),
+                // What sops encrypted is wrong: a bug, said as such.
+                other => other,
+            })?
         } else {
-            job.file.rewrap(id, &recipients)
-        }
-        .map_err(|e| fail(sops_reason(&e)))?;
-        texts.push((&f.path, new.to_string()));
+            drop(plain);
+            crypt::updatekeys(
+                sops,
+                &f.path,
+                job.format,
+                &job.text,
+                &recipients,
+                &job.rules,
+                keys,
+            )
+            .map_err(|e| match e {
+                Rekey::Refused(r) => fail(refused_reason(&f.path, "give it the new keys", r)),
+                Rekey::Output(e) => e,
+            })?
+        };
+        texts.push((&f.path, new));
     }
 
     let previous = Git::new(ctx.ws).current_branch()?;

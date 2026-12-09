@@ -38,7 +38,7 @@ pub(super) fn format_name(format: Format) -> &'static str {
 
 /// Whether every key that holds the data key is an age key. Sections Klavo
 /// doesn't know that hold anything count as other keys.
-fn only_age_keys(meta: &Metadata) -> bool {
+pub(super) fn only_age_keys(meta: &Metadata) -> bool {
     let holds_something = |node: &Node| match node {
         Node::Map(entries) | Node::List(entries) => !entries.is_empty(),
         Node::Scalar(_) => false,
@@ -55,6 +55,14 @@ pub(super) fn decrypt(
     text: &str,
     keys: &AgeKeys,
 ) -> Result<Zeroizing<Vec<u8>>, Refused> {
+    let copy = checked_copy(format, text)?;
+    sops.decrypt(copy.path(), format, keys)
+        .map_err(Refused::Sops)
+}
+
+/// A private copy of `text`, once its metadata shows that only age keys
+/// hold its data key: `sops` may only ever see these checked bytes.
+fn checked_copy(format: Format, text: &str) -> Result<tempfile::NamedTempFile, Refused> {
     let meta = Metadata::read(format, text).map_err(|_| Refused::NotSops)?;
     if !only_age_keys(&meta) {
         return Err(Refused::NonAge);
@@ -71,8 +79,39 @@ pub(super) fn decrypt(
     copy.write_all(text.as_bytes())
         .and_then(|()| copy.flush())
         .map_err(failed)?;
-    sops.decrypt(copy.path(), format, keys)
-        .map_err(Refused::Sops)
+    Ok(copy)
+}
+
+/// Why a file wasn't re-keyed.
+pub(super) enum Rekey {
+    /// `sops` wasn't run, or failed.
+    Refused(Refused),
+    /// What `sops` wrote isn't for exactly the recipients and rules asked
+    /// for; nothing may be written.
+    Output(Error),
+}
+
+/// `text`, the content of a sops file, re-keyed for exactly `recipients`
+/// with every encrypted value left as it is, after checking that this is
+/// what `sops` produced. Like [`decrypt`], these exact bytes are checked and
+/// handed to `sops` through a private copy, so sops's messages name that
+/// copy, not the file. `path` only names the file in errors.
+pub(super) fn updatekeys(
+    sops: &Sops,
+    path: &str,
+    format: Format,
+    text: &str,
+    recipients: &[String],
+    rules: &Rules,
+    keys: &AgeKeys,
+) -> Result<String, Rekey> {
+    let copy = checked_copy(format, text).map_err(Rekey::Refused)?;
+    let out = sops
+        .updatekeys(copy.path(), format, recipients, rules, keys)
+        .map_err(|f| Rekey::Refused(Refused::Sops(f)))?;
+    check_output(format, &out, recipients, rules)
+        .map_err(|reason| Rekey::Output(output_error(path, reason)))?;
+    Ok(out)
 }
 
 /// Where the plaintext handed to [`encrypt`] comes from.
@@ -118,11 +157,16 @@ pub(super) fn encrypt(
             });
         }
     };
-    check_output(format, &text, recipients, rules).map_err(|reason| Error::SopsOutput {
+    check_output(format, &text, recipients, rules).map_err(|reason| output_error(path, reason))?;
+    Ok(text)
+}
+
+/// The error for output of `sops` that isn't what Klavo asked for.
+fn output_error(path: &str, reason: &str) -> Error {
+    Error::SopsOutput {
         path: clean_line(path).into_owned(),
         reason: reason.to_string(),
-    })?;
-    Ok(text)
+    }
 }
 
 /// Whether `text` is encrypted for exactly `recipients`, with `rules`
@@ -154,23 +198,29 @@ pub(super) const NOT_A_RECIPIENT: &str = "none of your keys is one of its recipi
 /// The error for a failed `sops decrypt` of `path`. Its input is
 /// ciphertext, so sops's own message may be shown.
 pub(super) fn decrypt_error(path: &str, failure: SopsFailure) -> Error {
-    let shown = clean_line(path).into_owned();
-    let reason = match failure {
+    Error::CantUse {
+        path: clean_line(path).into_owned(),
+        reason: failure_reason(path, "decrypt", failure),
+    }
+}
+
+/// Why `sops` couldn't `action` the file at `path`, for a command whose
+/// input is ciphertext (decrypt, updatekeys), so sops's own message may be
+/// shown.
+pub(super) fn failure_reason(path: &str, action: &str, failure: SopsFailure) -> String {
+    match failure {
         SopsFailure::NotARecipient => NOT_A_RECIPIENT.to_string(),
         SopsFailure::Tampered => format!(
-            "it was changed without its key, so sops refuses it: restore it with `git checkout -- {shown}`"
+            "it was changed without its key, so sops refuses it: restore it with `git checkout -- {}`",
+            clean_line(path)
         ),
         SopsFailure::Failed { detail } => {
             let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
             format!(
-                "sops couldn't decrypt it: {}; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues",
+                "sops couldn't {action} it: {}; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues",
                 detail.trim_end_matches('.')
             )
         }
-    };
-    Error::CantUse {
-        path: shown,
-        reason,
     }
 }
 
@@ -268,6 +318,19 @@ mod tests {
                     decrypt(&sops, Format::Yaml, &text, &keys),
                     Err(Refused::NonAge)
                 ),
+                "{extra}"
+            );
+            let rekeyed = updatekeys(
+                &sops,
+                "s/a.yaml",
+                Format::Yaml,
+                &text,
+                std::slice::from_ref(&a),
+                &Rules::sops_default(),
+                &keys,
+            );
+            assert!(
+                matches!(rekeyed, Err(Rekey::Refused(Refused::NonAge))),
                 "{extra}"
             );
         }
