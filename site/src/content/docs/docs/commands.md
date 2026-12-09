@@ -177,7 +177,7 @@ Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doe
 
 Before anything else, `sync` checks every person's proof. If an entry's proof is missing or doesn't match its keys, it refuses, naming the person: ask them to run `klavo onboard` on this branch, which signs their entry again.
 
-Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, or is an INI or binary file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand.
+Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, is an INI file with syntax Klavo can't check, or is an INI or binary file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand.
 
 `sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
 
@@ -195,9 +195,9 @@ Approvals: 1.
 klavo status
 ```
 
-Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *up to date*, *not managed by Klavo*, or *no group*.
+Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *up to date*, *not managed by Klavo*, or *no group*.
 
-Exits with 3 when something needs attention: a person whose entry has no valid proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS, PGP or another non-age key type. It exits with 0 otherwise, so you can use it as a CI check.
+Exits with 3 when something needs attention: a person whose entry has no valid proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
 
 Approvals: 0.
 

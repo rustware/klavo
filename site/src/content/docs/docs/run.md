@@ -29,6 +29,7 @@ You approve once per `run`, however many files it reads.
 - A file in your groups that you can't decrypt stops the run and tells you to run `klavo sync`. That happens when you were added to a group and nobody has re-encrypted its files for you yet.
 - A file that isn't encrypted, or that Klavo can't read as a SOPS file, stops the run and says why.
 - A file that is also encrypted with KMS, PGP, Vault, Azure, GCP or HuaweiCloud keys, or any key type Klavo doesn't know, is skipped, with a note. Klavo only manages files encrypted for age keys, and never hands anything else to `sops`.
+- So is an INI file with syntax Klavo can't check: a value that may span lines (an unclosed `"""` or backtick, or a line ending in `\`), or a quoted key.
 - A file sops stores as INI or whole (such as `.key` or `.env.production`) is skipped, with a note. `run` reads YAML, JSON and dotenv files, because only they hold named values.
 
 ## The command's exit code

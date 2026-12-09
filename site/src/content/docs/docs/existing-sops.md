@@ -45,6 +45,8 @@ Once the group covers everything the old rule did, you can delete the old rule f
 
 Klavo only manages files encrypted for age keys. A file whose sops metadata also lists AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, HuaweiCloud KMS, PGP or any key type Klavo doesn't know stays under its own rules. Klavo never hands such a file to `sops`: it refuses to put it into a group, naming the file, and skips it in `klavo run` with an explanation. Every other file still works.
 
+The same goes for an INI file with a line Klavo can't be sure `sops` reads as Klavo does: a value that may span lines (an unclosed `"""` or backtick, or a line ending in `\`) or a quoted key. Klavo calls it *uses INI syntax Klavo can't check*. Rewrite that line, or manage the file with `sops` directly.
+
 Klavo hands every file it manages to the official `sops` program. `sync` handles every format `sops` does; the table shows what the other commands handle:
 
 | Format | `sync` | `edit` | `set` and `run` |

@@ -40,13 +40,27 @@ sops encrypt --age $K1,$K2 --encrypted-regex '^(A#B|C)$' plain.ini > hash.ini
 ## INI files that hide a key
 
 Each `hidden-by-*.ini` file is `sample.ini` with an AWS KMS key added to its `[sops]` section,
-which sops reads, written so that a reader that doesn't parse INI the way sops does would
-miss it. None of them is real sops output.
+written so that a reader that doesn't split INI lines the way go-ini (the INI library sops
+uses) does would miss it. None of them is real sops output. `sops` 3.13.3 loads all of them
+(`sops filestatus`) except `hidden-by-header-comment.ini`. Klavo must find none of them
+age-only.
 
-- `hidden-by-section.ini`: a later `[SOPS]` section empties the KMS fields. sops matches
-  section names exactly, so for it that section is data.
-- `hidden-by-triple-quote.ini`: the lines that empty the KMS fields sit inside a `"""` value.
+- `hidden-by-section.ini`: a later `[SOPS]` section empties the KMS fields. go-ini matches
+  section names exactly, so for sops that section is data.
+- `hidden-by-triple-quote.ini`: a `version = """3.13.3` value goes on to a later `"""` line,
+  so the lines in between, which empty the KMS fields, are part of that value. The real
+  `version` comes after it.
 - `hidden-by-continuation.ini`: each line that empties a KMS field follows a line ending in
-  `\`, which continues onto it.
+  `\`, which go-ini continues onto it.
 - `hidden-by-header-comment.ini`: the KMS key is in a second `[sops] ; …` header after a data
-  section; sops reads both as one `[sops]` section.
+  section. sops 3.13.3 refuses this file (a duplicate sops entry), so it only tests Klavo's own
+  reader: a `sops` header with more on its line is syntax Klavo doesn't check.
+- `hidden-by-backtick.ini`: a key in `[sops]` opens a backtick value that isn't closed on its
+  line. go-ini reads on to the next line holding a backtick, so the `[db2]` header is part of
+  the value and the KMS lines after it belong to `[sops]`.
+- `hidden-by-bom.ini`: the file starts with a byte order mark, which go-ini drops, so its first
+  line is a `[sops]` section with the KMS key. A data value opened by a backtick holds a
+  second, age-only `[sops]` block, for a reader that keeps the mark and misses the first.
+- `hidden-by-quoted-key.ini`: like `hidden-by-bom.ini`, but the value is opened by `"""` after
+  a quoted key that holds `=` (`"Z=1" = """x`), so a reader that ends the key at the first `=`
+  doesn't see the opener.
