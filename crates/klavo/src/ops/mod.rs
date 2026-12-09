@@ -4,6 +4,7 @@
 mod config_change;
 mod join;
 mod manage;
+pub mod run;
 mod status;
 mod sync;
 mod values;

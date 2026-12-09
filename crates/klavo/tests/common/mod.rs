@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod child;
 pub mod fake_agent;
 pub mod repo;
 pub mod secrets;

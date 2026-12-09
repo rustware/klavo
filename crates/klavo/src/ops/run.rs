@@ -1,0 +1,432 @@
+//! `run`: the secrets of your groups as environment variables, and the
+//! child that gets them.
+
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Command;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use klavo_sops::{Entry, Format, Node, PlainDoc, Scalar, SopsFile};
+use zeroize::Zeroizing;
+
+use super::Ctx;
+use super::sync::{Problem, open as decrypt, sops_reason};
+use crate::Error;
+use crate::files::{self, FileState};
+use crate::suggest;
+use crate::term::clean;
+
+/// What the child gets, and what Klavo left out.
+pub struct Env {
+    pub vars: Vec<(String, Zeroizing<String>)>,
+    /// Things that were skipped or need attention. Paths and names only.
+    pub notes: Vec<String>,
+}
+
+impl std::fmt::Debug for Env {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Env")
+            .field(
+                "names",
+                &self.vars.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            )
+            .field("notes", &self.notes)
+            .finish()
+    }
+}
+
+/// Names that change how programs start or where they connect. A trailing
+/// `*` means prefix, a leading `*` means suffix.
+const DENIED: &[&str] = &[
+    "PATH",
+    "HOME",
+    "ENV",
+    "BASH_ENV",
+    "SHELL",
+    "IFS",
+    "PS4",
+    "PROMPT_COMMAND",
+    "LD_*",
+    "DYLD_*",
+    "NODE_*",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONHOME",
+    "RUBYOPT",
+    "RUBYLIB",
+    "PERL5OPT",
+    "PERL5LIB",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "GIT_*",
+    "SSH_*",
+    "*_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "GNUPGHOME",
+    "SOPS_*",
+    "KLAVO_*",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+];
+
+/// Whether `klavo run` refuses to set this name (case-insensitive).
+pub fn denied(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    DENIED.iter().any(|pat| {
+        if let Some(prefix) = pat.strip_suffix('*') {
+            name.starts_with(prefix)
+        } else if let Some(suffix) = pat.strip_prefix('*') {
+            name.ends_with(suffix)
+        } else {
+            name == *pat
+        }
+    })
+}
+
+type Vars = Vec<(String, Zeroizing<String>)>;
+
+/// Removes matching surrounding quotes; `"…"` also unescapes `\n`, `\"`
+/// and `\\`. Unquoted values lose trailing whitespace.
+fn dotenv_value(raw: &str) -> Zeroizing<String> {
+    let b = raw.as_bytes();
+    if b.len() >= 2 && b[0] == b[b.len() - 1] {
+        let inner = &raw[1..raw.len() - 1];
+        match b[0] {
+            b'\'' => return Zeroizing::new(inner.to_string()),
+            b'"' => {
+                let mut out = Zeroizing::new(String::with_capacity(inner.len()));
+                let mut chars = inner.chars();
+                while let Some(c) = chars.next() {
+                    if c != '\\' {
+                        out.push(c);
+                        continue;
+                    }
+                    match chars.next() {
+                        Some('n') => out.push('\n'),
+                        Some('"') => out.push('"'),
+                        Some('\\') => out.push('\\'),
+                        Some(other) => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                        None => out.push('\\'),
+                    }
+                }
+                return out;
+            }
+            _ => {}
+        }
+    }
+    Zeroizing::new(raw.trim_end().to_string())
+}
+
+fn scalar_text(s: &Scalar) -> Zeroizing<String> {
+    Zeroizing::new(match s {
+        Scalar::Str(v) | Scalar::Time(v) => v.clone(),
+        Scalar::Int(i) => i.to_string(),
+        Scalar::Bool(b) => b.to_string(),
+        Scalar::Float(_) => String::from_utf8_lossy(&s.sops_bytes()).into_owned(),
+        Scalar::Null => String::new(),
+    })
+}
+
+fn is_k8s_secret(top: &[Entry]) -> bool {
+    top.iter().any(|e| {
+        matches!(e, Entry::Pair(k, Node::Scalar(Scalar::Str(v))) if k == "kind" && v == "Secret")
+    })
+}
+
+fn push_var(out: &mut Vars, path: &str, name: &str, value: Zeroizing<String>) -> Result<(), Error> {
+    let shown = || clean(path).into_owned();
+    if name.is_empty() || name.contains('=') || name.contains('\0') {
+        return Err(Error::BadEnvName {
+            file: shown(),
+            name: clean(name).into_owned(),
+        });
+    }
+    if denied(name) {
+        return Err(Error::DeniedName {
+            file: shown(),
+            name: clean(name).into_owned(),
+        });
+    }
+    if value.contains('\0') {
+        return Err(Error::BadEnvValue {
+            file: shown(),
+            name: clean(name).into_owned(),
+        });
+    }
+    if out.iter().any(|(n, _)| n == name) {
+        // Both come from this one file.
+        return Err(Error::NameConflict {
+            name: clean(name).into_owned(),
+            files: (shown(), shown()),
+        });
+    }
+    out.push((name.to_string(), value));
+    Ok(())
+}
+
+/// The variables one decrypted file holds, and notes on what was skipped.
+/// `path` only names the file in errors and notes.
+///
+/// Dotenv files give their lines; YAML and JSON give their top-level scalar
+/// keys (nested ones are skipped with a note); a Kubernetes Secret gives
+/// `data` (base64-decoded) and `stringData`.
+pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Error> {
+    let shown = clean(path).into_owned();
+    let mut vars = Vars::new();
+    let mut notes = Vec::new();
+    let Node::Map(top) = &doc.tree else {
+        notes.push(format!(
+            "`{shown}` has no keys and values at its top level, so it was skipped"
+        ));
+        return Ok((vars, notes));
+    };
+    let k8s = doc.format != Format::Dotenv && is_k8s_secret(top);
+    for entry in top {
+        let Entry::Pair(key, node) = entry else {
+            continue;
+        };
+        let label = clean(key).into_owned();
+        if k8s {
+            let encoded = match key.as_str() {
+                "data" => true,
+                "stringData" => false,
+                _ => continue,
+            };
+            let Node::Map(items) = node else {
+                if !matches!(node, Node::Scalar(Scalar::Null)) {
+                    notes.push(format!(
+                        "`{label}` in `{shown}` isn't a set of keys, so it was skipped"
+                    ));
+                }
+                continue;
+            };
+            for item in items {
+                let Entry::Pair(name, Node::Scalar(s)) = item else {
+                    if let Entry::Pair(name, _) = item {
+                        notes.push(format!(
+                            "`{}` in `{shown}` is nested, so it was skipped",
+                            clean(name)
+                        ));
+                    }
+                    continue;
+                };
+                let text = scalar_text(s);
+                let value = if encoded {
+                    let decoded = STANDARD
+                        .decode(text.trim())
+                        .map(Zeroizing::new)
+                        .ok()
+                        .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
+                    match decoded {
+                        Some(v) => Zeroizing::new(v),
+                        None => {
+                            notes.push(format!(
+                                "`{}` in `{shown}` isn't base64 text, so it was skipped",
+                                clean(name)
+                            ));
+                            continue;
+                        }
+                    }
+                } else {
+                    text
+                };
+                push_var(&mut vars, path, name, value)?;
+            }
+            continue;
+        }
+        match node {
+            Node::Scalar(s) => {
+                let value = if doc.format == Format::Dotenv {
+                    dotenv_value(&scalar_text(s))
+                } else {
+                    scalar_text(s)
+                };
+                push_var(&mut vars, path, key, value)?;
+            }
+            _ => notes.push(format!(
+                "`{label}` in `{shown}` is nested, so it was skipped"
+            )),
+        }
+    }
+    Ok((vars, notes))
+}
+
+/// The fixed reason a file of your groups stops `run`.
+fn stop(path: &str, reason: &str) -> Error {
+    Error::CantUse {
+        path: clean(path).into_owned(),
+        reason: reason.to_string(),
+    }
+}
+
+/// The secrets of the files in your groups, as variables. `groups` narrows
+/// them (already split on `,`); naming a group you aren't in is an error.
+pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
+    let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
+    let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
+    let ids = ctx
+        .unlock
+        .identities(&klavo.people, ctx.key, &mut *ctx.prompt)?;
+    let mine: Vec<String> = ids.iter().map(|i| i.to_public().to_string()).collect();
+    let is_mine = |group: &str| klavo.recipients(group).iter().any(|r| mine.contains(r));
+    let you = klavo
+        .people
+        .iter()
+        .map(|p| (&p.name, &p.age))
+        .chain(klavo.machines.iter().map(|m| (&m.name, &m.age)))
+        .find(|(_, age)| mine.contains(age))
+        .map(|(n, _)| clean(n).into_owned())
+        .unwrap_or_else(|| "you".to_string());
+
+    let mut notes = Vec::new();
+    let wanted: Vec<String> = if groups.is_empty() {
+        let own: Vec<String> = klavo
+            .groups
+            .iter()
+            .filter(|g| is_mine(&g.name))
+            .map(|g| g.name.clone())
+            .collect();
+        if own.is_empty() {
+            notes.push("you aren't in any group, so no secrets were loaded".to_string());
+        }
+        own
+    } else {
+        for g in groups {
+            if !klavo.groups.iter().any(|k| &k.name == g) {
+                return Err(Error::UnknownGroup {
+                    name: clean(g).into_owned(),
+                    did_you_mean: suggest::closest(g, klavo.groups.iter().map(|k| k.name.as_str()))
+                        .map(|s| clean(s).into_owned()),
+                });
+            }
+            if !is_mine(g) {
+                return Err(Error::NotAMemberOf {
+                    group: clean(g).into_owned(),
+                });
+            }
+        }
+        groups.to_vec()
+    };
+
+    let mut vars = Vars::new();
+    let mut origin: Vec<String> = Vec::new(); // the file of each var
+    for file in files::scan(ctx.ws, &cfg)? {
+        let Some(group) = file
+            .group
+            .as_deref()
+            .filter(|g| wanted.iter().any(|w| w == g))
+        else {
+            continue;
+        };
+        let shown = clean(&file.path).into_owned();
+        match &file.state {
+            FileState::NonAge => {
+                notes.push(format!(
+                    "`{shown}` is also encrypted for keys that aren't age keys, so it was skipped"
+                ));
+                continue;
+            }
+            FileState::NotManaged | FileState::NoGroup => continue,
+            FileState::Plaintext => {
+                return Err(stop(
+                    &file.path,
+                    "it isn't encrypted: encrypt it (`klavo edit` on a copy in an encrypted file) and remove the plain text, or move it out of the group's paths",
+                ));
+            }
+            FileState::Unreadable { .. } => {
+                return Err(stop(
+                    &file.path,
+                    "it isn't a SOPS file Klavo can read; restore it with git",
+                ));
+            }
+            FileState::UpToDate
+            | FileState::UnknownRecipients { .. }
+            | FileState::NeedsSync { .. } => {}
+        }
+        let needs_sync = matches!(file.state, FileState::NeedsSync { .. });
+        let text = ctx
+            .ws
+            .read(&file.path)?
+            .ok_or_else(|| stop(&file.path, "it disappeared while Klavo was reading it"))?;
+        let sops =
+            SopsFile::parse(file.format, &text).map_err(|e| stop(&file.path, sops_reason(&e)))?;
+        let doc = match decrypt(&sops, &ids) {
+            Ok((doc, _)) => doc,
+            Err(Problem::NotMine) => {
+                return Err(Error::NeedsSyncForRun {
+                    path: shown,
+                    group: clean(group).into_owned(),
+                    you,
+                });
+            }
+            Err(Problem::Broken(reason)) => return Err(stop(&file.path, &reason)),
+        };
+        if needs_sync {
+            notes.push(format!(
+                "`{shown}` isn't encrypted for everyone in {} yet; it was read with your key. Someone in {} should run `klavo sync`",
+                clean(group),
+                clean(group)
+            ));
+        }
+        let (found, skipped) = values_of(&doc, &file.path)?;
+        notes.extend(skipped);
+        for (name, value) in found {
+            if let Some(i) = vars.iter().position(|(n, _)| *n == name) {
+                return Err(Error::NameConflict {
+                    name: clean(&name).into_owned(),
+                    files: (origin[i].clone(), shown),
+                });
+            }
+            vars.push((name, value));
+            origin.push(shown.clone());
+        }
+    }
+    Ok(Env { vars, notes })
+}
+
+/// Runs the command (no shell) with the secrets added and Klavo's own key
+/// variables removed. Returns its exit code; a child ended by a signal gives
+/// 128 plus the signal number.
+pub fn spawn(cmd: &[OsString], env: Env) -> Result<i32, Error> {
+    let Some((program, args)) = cmd.split_first() else {
+        return Err(Error::NothingToDo {
+            what: "there is no command to run: write it after `--`, as in `klavo run -- <command>`"
+                .into(),
+        });
+    };
+    let mut child = Command::new(program);
+    child
+        .args(args)
+        .env_remove("KLAVO_AGE_KEY")
+        .env_remove("SOPS_AGE_KEY");
+    for (name, value) in &env.vars {
+        child.env(name, value.as_str());
+    }
+    let shown = || clean(&Path::new(program).to_string_lossy()).into_owned();
+    let status = child
+        .status()
+        .map_err(|_| Error::CommandNotFound { cmd: shown() })?;
+    if let Some(code) = status.code() {
+        return Ok(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return Ok(128 + sig);
+        }
+    }
+    Ok(1)
+}

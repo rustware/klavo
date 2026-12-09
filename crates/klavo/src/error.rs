@@ -216,6 +216,49 @@ pub enum Error {
     /// A file Klavo can't open or change, with a fixed reason (never content).
     #[error("can't use `{path}`: {reason}")]
     CantUse { path: String, reason: String },
+    /// `run` found a variable that would change how programs start.
+    #[error(
+        "`{file}` sets `{name}`, which `klavo run` won't pass on because it changes how programs start or where they connect: rename it in the file with `klavo edit {file}`, or set it in your shell instead"
+    )]
+    DeniedName { file: String, name: String },
+    /// Two files of your groups set the same variable.
+    #[error(
+        "`{name}` is set in both `{}` and `{}`: remove it from one of them with `klavo edit`, or pick one group with `-g`",
+        files.0, files.1
+    )]
+    NameConflict {
+        name: String,
+        files: (String, String),
+    },
+    /// A key that can't be an environment variable name.
+    #[error(
+        "`{file}` has a key (`{name}`) that can't be an environment variable name: rename it with `klavo edit {file}`"
+    )]
+    BadEnvName { file: String, name: String },
+    /// A value that can't be an environment variable's value.
+    #[error(
+        "the value of `{name}` in `{file}` contains a NUL character, which an environment variable can't hold: fix it with `klavo edit {file}`"
+    )]
+    BadEnvValue { file: String, name: String },
+    /// `-g` named a group you can't decrypt.
+    #[error(
+        "you aren't a member of {group}, so `klavo run` can't read its secrets: ask a member of {group} to run `klavo grant <you> {group}`"
+    )]
+    NotAMemberOf { group: String },
+    /// A file you can't decrypt yet.
+    #[error(
+        "{you} can't decrypt `{path}` yet: they were added to *{group}* but the file hasn't been re-encrypted. Someone in *{group}* needs to run `klavo sync`."
+    )]
+    NeedsSyncForRun {
+        path: String,
+        group: String,
+        you: String,
+    },
+    /// The command given to `run` can't be started.
+    #[error(
+        "can't start `{cmd}`: it wasn't found or can't be run; check the command, then run `klavo run -- <command>` again"
+    )]
+    CommandNotFound { cmd: String },
     /// Reading or writing a file failed.
     #[error("can't access {path}: {source}")]
     Io {
