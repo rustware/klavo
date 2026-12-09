@@ -217,6 +217,9 @@ fn install_with_limits(
         });
     }
     file.flush().map_err(|e| io_error(&part.path, e))?;
+    // On disk before it gets its final name, so a crash can't leave a
+    // truncated `sops` there.
+    file.sync_all().map_err(|e| io_error(&part.path, e))?;
     drop(file);
     make_executable(&part.path)?;
 
