@@ -458,3 +458,37 @@ fn plaintext_file_in_a_group_stops_run_with_the_way_out() {
         "{err}"
     );
 }
+
+/// On Windows, `npm`, `npx`, `yarn` and `code` are `.cmd` files, which
+/// `std::process::Command` doesn't find: Klavo looks them up itself.
+#[test]
+fn windows_programs_resolve_through_path_and_pathext() {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    let path = OsStr::new(r#"C:\bin;;"C:\Program Files\nodejs""#);
+    let pathext = OsStr::new(".COM;.EXE;.BAT;.CMD");
+    let node = Path::new(r"C:\Program Files\nodejs");
+    let bin = Path::new(r"C:\bin");
+    let files = [
+        node.join("npm.CMD"),
+        node.join("node.EXE"),
+        bin.join("node.EXE"),
+    ];
+    let exists = |p: &Path| files.iter().any(|f| f == p);
+    let find = |name: &str, ext: Option<&OsStr>| {
+        run::windows_program(OsStr::new(name), Some(path), ext, &exists)
+    };
+    assert_eq!(find("npm", Some(pathext)), Some(node.join("npm.CMD")));
+    // The first directory on PATH wins, as in cmd.exe.
+    assert_eq!(find("node", Some(pathext)), Some(bin.join("node.EXE")));
+    // Without PATHEXT, Windows's default list.
+    assert_eq!(find("npm", None), Some(node.join("npm.CMD")));
+    // Names with an extension or a directory are left to Windows.
+    for given in ["npm.cmd", r"C:\x\npm", "./npm", "missing"] {
+        assert_eq!(find(given, Some(pathext)), None::<PathBuf>, "{given}");
+    }
+    assert_eq!(
+        run::windows_program(OsStr::new("npm"), None, Some(pathext), &exists),
+        None
+    );
+}

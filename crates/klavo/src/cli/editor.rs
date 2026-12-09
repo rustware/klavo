@@ -223,7 +223,7 @@ fn run_editor(words: &[String], file: &Path) -> Result<(), Error> {
         cmd: clean_line(&words.join(" ")).into_owned(),
         reason: reason.into(),
     };
-    let status = Command::new(&words[0])
+    let status = Command::new(crate::ops::run::program_for(words[0].as_ref()))
         .args(&words[1..])
         .arg(file)
         .status()

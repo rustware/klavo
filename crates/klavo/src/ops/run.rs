@@ -1,8 +1,8 @@
 //! `run`: the secrets of your groups as environment variables, and the
 //! child that gets them.
 
-use std::ffi::OsString;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use base64::Engine;
@@ -401,6 +401,63 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
     Ok(Env { vars, notes })
 }
 
+/// Where Windows would find `program` the way a shell does: the first
+/// directory of `path` (`;`-separated) holding `program` with one of the
+/// extensions in `pathext` (Windows's default list when unset). Only for a
+/// bare name, without a directory or an extension: `std::process::Command`
+/// tries `.exe` alone, so `npm`, `npx` or `code` (`.cmd` files) aren't
+/// found otherwise. `None` leaves the name as it is.
+pub fn windows_program(
+    program: &OsStr,
+    path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let name = program.to_str()?;
+    if name.is_empty() || name.contains(['/', '\\']) || Path::new(name).extension().is_some() {
+        return None;
+    }
+    let path = path?.to_str()?;
+    let pathext = pathext
+        .and_then(OsStr::to_str)
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or(".COM;.EXE;.BAT;.CMD");
+    let exts: Vec<&str> = pathext
+        .split(';')
+        .map(str::trim)
+        .filter(|e| e.starts_with('.'))
+        .collect();
+    for dir in path.split(';').map(|d| d.trim().trim_matches('"')) {
+        if dir.is_empty() {
+            continue;
+        }
+        for ext in &exts {
+            let candidate = Path::new(dir).join(format!("{name}{ext}"));
+            if exists(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// The program to start for `program`: on Windows, a bare name is looked
+/// up through `PATH` and `PATHEXT`; elsewhere it is used as it is.
+pub fn program_for(program: &OsStr) -> OsString {
+    if cfg!(windows) {
+        let found = windows_program(
+            program,
+            std::env::var_os("PATH").as_deref(),
+            std::env::var_os("PATHEXT").as_deref(),
+            &|p| p.is_file(),
+        );
+        if let Some(found) = found {
+            return found.into_os_string();
+        }
+    }
+    program.to_os_string()
+}
+
 /// Runs the command (no shell) with the secrets added and Klavo's own key
 /// variables removed. Returns its exit code; a child ended by a signal gives
 /// 128 plus the signal number.
@@ -411,7 +468,7 @@ pub fn spawn(cmd: &[OsString], env: Env) -> Result<i32, Error> {
                 .into(),
         });
     };
-    let mut child = Command::new(program);
+    let mut child = Command::new(program_for(program));
     child.args(args);
     for name in crate::unlock::ENV_VARS {
         child.env_remove(name);
