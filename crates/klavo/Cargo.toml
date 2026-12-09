@@ -28,9 +28,12 @@ crossterm.workspace = true
 # `canonicalize` without Windows's verbatim `\\?\` prefix.
 dunce.workspace = true
 hkdf.workspace = true
+home.workspace = true
 klavo-sops.workspace = true
+rand.workspace = true
 regex.workspace = true
 regex-automata.workspace = true
+rustls.workspace = true
 saphyr-parser.workspace = true
 sha2.workspace = true
 shell-words.workspace = true
@@ -39,6 +42,7 @@ ssh-key = { workspace = true, features = ["ed25519"] }
 thiserror.workspace = true
 tempfile.workspace = true
 time.workspace = true
+ureq.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]

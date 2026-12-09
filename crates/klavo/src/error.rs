@@ -329,6 +329,36 @@ pub enum Error {
         "can't start `{cmd}`: it wasn't found or can't be run; check the command, then run `klavo run -- <command>` again"
     )]
     CommandNotFound { cmd: String },
+    /// The pinned `sops` couldn't be downloaded.
+    #[error(
+        "Klavo needs sops {version} and couldn't download it from {url}: {cause}. Download that file yourself, check that its SHA-256 is {sha256}, and save it as {dest}; or set KLAVO_SOPS to a sops 3.13.0 or newer you already have."
+    )]
+    SopsDownload {
+        version: String,
+        url: String,
+        sha256: String,
+        dest: String,
+        cause: String,
+    },
+    /// What was downloaded isn't the pinned release.
+    #[error(
+        "the sops download from {url} isn't the official release (SHA-256 {actual}, expected {expected}). Nothing was installed. If you set KLAVO_SOPS_MIRROR, check that mirror; otherwise try again later."
+    )]
+    SopsChecksum {
+        url: String,
+        expected: String,
+        actual: String,
+    },
+    /// `KLAVO_SOPS` doesn't name a usable `sops`.
+    #[error(
+        "KLAVO_SOPS points at {path}, which can't be used: {problem}. Set KLAVO_SOPS to a sops 3.13.0 or newer, or unset it so Klavo installs its own."
+    )]
+    SopsOverride { path: String, problem: String },
+    /// There is no pinned `sops` for this computer.
+    #[error(
+        "Klavo has no sops download for {os} on {arch}: install sops 3.13.0 or newer yourself, then set KLAVO_SOPS to its path."
+    )]
+    SopsUnsupportedPlatform { os: String, arch: String },
     /// Reading or writing a file failed.
     #[error(
         "can't access {path}: {source}. Check that it exists and that you may read and write it, then run the command again"

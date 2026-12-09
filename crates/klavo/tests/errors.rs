@@ -231,6 +231,26 @@ fn every_error() -> Vec<Error> {
             path: s("secrets/a.yaml"),
             source: io(),
         },
+        Error::SopsDownload {
+            version: s("3.13.3"),
+            url: s("https://example.com/v3.13.3/sops"),
+            sha256: s("abc123"),
+            dest: s("/home/a/.klavo/sops/3.13.3/sops"),
+            cause: s("connection refused"),
+        },
+        Error::SopsChecksum {
+            url: s("https://example.com/v3.13.3/sops"),
+            expected: s("abc123"),
+            actual: s("def456"),
+        },
+        Error::SopsOverride {
+            path: s("/opt/sops"),
+            problem: s("its version is 3.12.9"),
+        },
+        Error::SopsUnsupportedPlatform {
+            os: s("freebsd"),
+            arch: s("x86_64"),
+        },
     ]
 }
 
@@ -264,6 +284,9 @@ const NEXT_STEP: &[&str] = &[
     "remove ",
     "rewrite ",
     "use a name",
+    "download that file",
+    "set klavo_sops",
+    "install sops",
 ];
 
 fn variant(e: &Error) -> String {

@@ -4,10 +4,15 @@
 pub mod agent_server;
 pub mod child;
 pub mod fake_agent;
+pub mod http;
 pub mod repo;
 pub mod secrets;
+pub mod sops;
 
 use std::path::PathBuf;
+
+#[allow(unused_imports)]
+pub use sops::sops_path;
 
 /// A file under `tests/fixtures`.
 pub fn fixture(name: &str) -> PathBuf {
