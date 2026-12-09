@@ -43,11 +43,19 @@ Once the group covers everything the old rule did, you can delete the old rule f
 
 ## Files Klavo can't manage
 
-Klavo 0.1 reads and writes files encrypted for age keys only. Files whose rule or metadata uses AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, PGP, or several key groups stay under their own rules. Klavo refuses to put them into a group, naming the file, and skips them in `klavo run` with an explanation; every other file still works.
+Klavo only manages files encrypted for age keys. A file whose sops metadata also lists AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, HuaweiCloud KMS, PGP or any key type Klavo doesn't know stays under its own rules. Klavo never hands such a file to `sops`: it refuses to put it into a group, naming the file, and skips it in `klavo run` with an explanation. Every other file still works.
 
-Klavo 0.1 also reads and writes only YAML (`.yaml`, `.yml`), JSON (`.json`) and dotenv (`.env`) files. sops stores `.ini` files as INI, and any other file, such as `.key`, `.pem`, `.txt` or `.env.production`, whole, in its "binary" format. Klavo recognises such files in a group's paths: `klavo status` lists them as *uses a format Klavo 0.1 can't re-encrypt* and exits with 3, `klavo remove` lists them among the files the person could read, `klavo run` skips them with a note, and `klavo group add` and `klavo group edit` refuse patterns that would take them in. `klavo sync` leaves them alone and exits with 1. Re-encrypt each one yourself when its group changes: `.sops.yaml` already lists the group's members, so `sops updatekeys <file>` gives the file their keys, and `sops rotate -i <file>` gives it a new data key after someone lost access. Or convert it to YAML, JSON or dotenv, and Klavo manages it like any other file.
+Klavo hands every file it manages to the official `sops` program, so it handles every format `sops` does:
 
-Version 0.2 will hand such files to the `sops` program when it's installed, so you can run and edit them through Klavo too.
+| Format | `sync` | `edit` | `set` and `run` |
+|---|---|---|---|
+| YAML (`.yaml`, `.yml`), JSON (`.json`), dotenv (`.env`) | yes | yes | yes |
+| INI (`.ini`) | yes | yes | no |
+| Binary: any other file, such as `.key`, `.pem`, `.txt` or `.env.production`, which `sops` stores whole | yes | no: use `sops edit` | no |
+
+`klavo run` skips INI and binary files with a note, and `klavo set` refuses them, because they have no named values to read or change. A group's patterns may cover INI and binary files, and `klavo sync` re-keys them like any other file: it adds and removes recipients and gives the file a new data key when someone loses access.
+
+One thing `sync` won't do for INI and binary files is change their encryption rules. If such a file's rules differ from its group's, `sync` blocks it and exits with 1, telling you to re-encrypt it with `sops` by hand, because Klavo can't check what the new rules would expose. Re-encrypt it with `sops`, or move it out of the group's paths.
 
 ## Your own settings stay yours
 

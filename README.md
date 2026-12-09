@@ -8,6 +8,9 @@ manager's SSH agent, so every use is approved with Touch ID or Windows Hello and
 file ever sits on disk. Machines such as CI use plain age keys. Klavo manages who can read
 which files, onboarding by pull request, and running your app with the right values.
 
+Klavo is one binary. It runs the official `sops` release for the encryption, and fetches it,
+checked against a pinned hash, the first time it needs it: there's no `sops` or `age` to install.
+
 > **Work in progress.** Klavo isn't released yet.
 
 ## Install

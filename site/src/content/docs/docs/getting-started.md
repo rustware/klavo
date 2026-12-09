@@ -14,7 +14,7 @@ npm i -g klavo        # or run it once with: npx klavo
 cargo install klavo   # builds from source
 ```
 
-Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://github.com/rustware/klavo/releases), with checksums. Klavo is a single program: you don't need to install `sops` or `age`.
+Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://github.com/rustware/klavo/releases), with checksums. Klavo is a single program: you don't need to install `sops` or `age`. The first command that needs `sops` downloads the official release once (about 50 MB), checks it against a hash built into Klavo, and keeps it in `~/.klavo/sops/`.
 
 ## Set up a key in your password manager
 

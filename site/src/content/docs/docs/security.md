@@ -7,7 +7,7 @@ This page explains what Klavo protects, what it relies on, and the rules it foll
 
 ## What Klavo protects
 
-Your secrets are encrypted in your repository with SOPS (AES-256-GCM, one data key per file) and the data key is encrypted with age for each person and machine allowed to read the file. Someone with a copy of your repository but none of those keys learns your file names and the names of your values, not the values themselves.
+Your secrets are encrypted in your repository by the official `sops` program (AES-256-GCM, one data key per file) and the data key is encrypted with age for each person and machine allowed to read the file. Someone with a copy of your repository but none of those keys learns your file names and the names of your values, not the values themselves.
 
 A person's age key never exists outside memory. It's derived from a signature by their SSH key, which stays in their password manager. Each derivation needs their approval: Touch ID, Windows Hello or a master password. Malware running as you can still ask for a signature, but it can't do it silently.
 
@@ -22,12 +22,23 @@ A person's age key never exists outside memory. It's derived from a signature by
 ## Rules that are always on
 
 - **Klavo never prints a secret value or a private key.** The two exceptions: `klavo machine add` prints a new machine's private key once, and `klavo key show` prints your *public* key. Values you type are hidden.
-- **Data keys rotate automatically** whenever someone loses access to a file, and every time you `set` or `edit` it.
+- **Data keys rotate automatically** whenever someone loses access to a file or its rules change, and every time you `set` or `edit` it. A `sync` that only adds people keeps every value line unchanged.
 - **Secrets are never rotated for you.** After someone leaves, Klavo lists what they could read so your team can decide.
 - **A file's own settings aren't trusted.** Before writing a file, Klavo checks that the encryption settings stored in it match its group's rule. A file claiming `unencrypted_suffix: _TOKEN` would otherwise store a new `API_TOKEN` in plain text.
 - **Text from the repository is cleaned** of control characters before it reaches your terminal: file names, people's names, key comments and `sops`'s messages.
 - **Confirmations show everything they confirm,** and only a typed `y` accepts. Pasted input never answers a prompt.
 - **`klavo run` refuses dangerous names,** like `PATH` or `LD_PRELOAD`, and never passes your key to the command. See [Running your app](run.md#denied-names).
+
+## The `sops` program
+
+Klavo does no encryption of its own: it runs the official `sops` release. That release is pinned by version and SHA-256 inside Klavo. The first command that needs it downloads it from GitHub, once, into `~/.klavo/sops/<version>/` (`%USERPROFILE%\.klavo\sops\<version>\` on Windows), and checks it against the pinned hash before it is ever run.
+
+- **`sops` runs in a cleared environment with an empty home folder.** Your `SOPS_*` settings, `~/.config/sops` and the keys in `~/.ssh` are ignored.
+- **The key goes only in `SOPS_AGE_KEY`, and only for that one call.** Another program running as you could read it there while `sops` runs. That is the same exposure as your SSH agent socket.
+- **`sops` never sees your repository's `.sops.yaml`.** For each call Klavo gives it a config holding exactly the group's recipients and rules.
+- **Klavo checks what `sops` returns** (the recipients and the rules) before it writes anything, and writes the files atomically itself.
+- **Files that also list KMS, PGP, Vault, Azure, GCP, HuaweiCloud or an unknown key type are never handed to `sops`.** Klavo refuses them.
+- **`KLAVO_SOPS` and `KLAVO_SOPS_MIRROR`.** `KLAVO_SOPS=<path>` makes Klavo use your own `sops` (3.13.0 or newer) instead. `KLAVO_SOPS_MIRROR` downloads from a mirror, and the download is still checked against the pinned hash. See [Environment variables](commands.md#environment-variables).
 
 ## Keep your SSH agent to yourself
 
