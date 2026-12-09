@@ -3,12 +3,21 @@
 //! klavo`); HKDF-SHA256 turns the 64-byte Ed25519 signature into the 32
 //! bytes of an age X25519 identity. Ed25519 signatures are deterministic, so
 //! the same SSH key gives the same age key through any agent.
+//!
+//! A person's entry in `.sops.yaml` also carries a proof: their SSH key's
+//! signature (as `ssh-keygen -Y sign -n klavo.dev/age-binding`) of a public
+//! message that names their age key. Anyone can check it with the SSH key
+//! listed next to it; it reveals nothing about the derivation's signature,
+//! which signs another message in another namespace.
 
 use crate::Error;
 use crate::agent::wire::{self, Reader};
 use crate::agent::{Agent, AgentKey};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256, Sha512};
 use signature::Verifier;
+use ssh_key::{HashAlg, LineEnding, SshSig};
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
@@ -18,6 +27,12 @@ pub const NAMESPACE: &str = "klavo";
 pub const MESSAGE: &[u8] = b"klavo age key v1";
 /// HKDF's info string.
 pub const HKDF_INFO: &[u8] = b"klavo age key v1";
+/// The sshsig namespace of a proof.
+pub const PROOF_NAMESPACE: &str = "klavo.dev/age-binding";
+/// What a proof signs, followed by the age key.
+const PROOF_PREFIX: &str = "klavo age key binding v1\n";
+/// OpenSSH's line width for an armored signature.
+const ARMOR_WIDTH: usize = 70;
 
 /// A person's age key, derived from their SSH key.
 pub struct DerivedKey {
@@ -63,13 +78,14 @@ pub fn identity_from_signature(sig: &[u8; 64]) -> age::x25519::Identity {
     age::x25519::Identity::from_str(&encoded).expect("a well-formed age identity")
 }
 
-/// The 64 signature bytes from the agent's reply, checked against the key:
-/// a reply that isn't a valid signature by `key` would derive someone else's
-/// (or nobody's) age key.
+/// The 64 signature bytes from the agent's reply, checked against the key
+/// and `data`: a reply that isn't a valid signature by `key` would derive
+/// someone else's (or nobody's) age key.
 fn ed25519_signature(
     agent: &Agent,
     key: &AgentKey,
     blob: &[u8],
+    data: &[u8],
 ) -> Result<Zeroizing<[u8; 64]>, Error> {
     let bad = || Error::BadSignature {
         location: agent.location().to_string(),
@@ -85,33 +101,55 @@ fn ed25519_signature(
         ssh_key::Signature::new(ssh_key::Algorithm::Ed25519, sig.to_vec()).map_err(|_| bad())?;
     public
         .key_data()
-        .verify(&signed_data(), &signature)
+        .verify(data, &signature)
         .map_err(|_| bad())?;
     let mut out = Zeroizing::new([0u8; 64]);
     out.copy_from_slice(sig);
     Ok(out)
 }
 
-fn sign_once(agent: &mut Agent, key: &AgentKey) -> Result<Zeroizing<[u8; 64]>, Error> {
+/// Asks the agent to sign `data` (one approval).
+fn sign_data(agent: &mut Agent, key: &AgentKey, data: &[u8]) -> Result<Zeroizing<[u8; 64]>, Error> {
     if !key.is_ed25519() {
         return Err(Error::NotEd25519 {
             fingerprint: key.fingerprint(),
         });
     }
-    let blob = Zeroizing::new(agent.sign(key, &signed_data())?);
-    ed25519_signature(agent, key, &blob)
+    let blob = Zeroizing::new(agent.sign(key, data)?);
+    ed25519_signature(agent, key, &blob, data)
+}
+
+fn sign_once(agent: &mut Agent, key: &AgentKey) -> Result<Zeroizing<[u8; 64]>, Error> {
+    sign_data(agent, key, &signed_data())
+}
+
+fn derived_from(key: &AgentKey, sig: &[u8; 64]) -> DerivedKey {
+    let identity = identity_from_signature(sig);
+    let recipient = identity.to_public().to_string();
+    DerivedKey {
+        identity,
+        recipient,
+        ssh: key.public_line(),
+    }
 }
 
 /// Asks the agent for the signature (one approval) and derives the age key.
 pub fn derive(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
     let sig = sign_once(agent, key)?;
-    let identity = identity_from_signature(&sig);
-    let recipient = identity.to_public().to_string();
-    Ok(DerivedKey {
-        identity,
-        recipient,
-        ssh: key.public_line(),
-    })
+    Ok(derived_from(key, &sig))
+}
+
+/// Like [`derive`], but signs twice (two approvals) and refuses an agent
+/// whose signatures differ. The key comes from the first signature.
+pub fn derive_checked(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
+    let one = sign_once(agent, key)?;
+    let two = sign_once(agent, key)?;
+    if *one != *two {
+        return Err(Error::NotDeterministic {
+            fingerprint: key.fingerprint(),
+        });
+    }
+    Ok(derived_from(key, &one))
 }
 
 /// Signs twice and compares: an agent whose signatures differ can't hold an
@@ -126,4 +164,67 @@ pub fn check_deterministic(agent: &mut Agent, key: &AgentKey) -> Result<(), Erro
             fingerprint: key.fingerprint(),
         })
     }
+}
+
+/// The message a proof signs for `age`.
+fn proof_message(age: &str) -> Vec<u8> {
+    format!("{PROOF_PREFIX}{age}").into_bytes()
+}
+
+/// The proof that `key` vouches for the age key `age`: the agent signs once
+/// (one approval). One line of base64: the signature `ssh-keygen -Y sign`
+/// would armor.
+pub fn sign_proof(agent: &mut Agent, key: &AgentKey, age: &str) -> Result<String, Error> {
+    let location = agent.location().to_string();
+    let bad = || Error::BadSignature {
+        location: location.clone(),
+    };
+    let data = SshSig::signed_data(PROOF_NAMESPACE, HashAlg::Sha512, &proof_message(age))
+        .map_err(|_| bad())?;
+    let sig = sign_data(agent, key, &data)?;
+    let public = ssh_key::PublicKey::from_bytes(&key.blob).map_err(|_| bad())?;
+    let signature =
+        ssh_key::Signature::new(ssh_key::Algorithm::Ed25519, sig.to_vec()).map_err(|_| bad())?;
+    let sshsig = SshSig::new(
+        public.key_data().clone(),
+        PROOF_NAMESPACE,
+        HashAlg::Sha512,
+        signature,
+    )
+    .map_err(|_| bad())?;
+    let armored = sshsig.to_pem(LineEnding::LF).map_err(|_| bad())?;
+    Ok(armored
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect())
+}
+
+/// Whether `proof` is the SSH key `ssh`'s (`ssh-ed25519 AAAA…`) proof for
+/// the age key `age`.
+pub fn verify_proof(ssh: &str, age: &str, proof: &str) -> bool {
+    let Ok(public) = ssh_key::PublicKey::from_openssh(ssh) else {
+        return false;
+    };
+    let Some(sshsig) = decode_proof(proof) else {
+        return false;
+    };
+    public
+        .verify(PROOF_NAMESPACE, &proof_message(age), &sshsig)
+        .is_ok()
+}
+
+/// The signature in a proof: strict base64, armored again for the parser.
+fn decode_proof(proof: &str) -> Option<SshSig> {
+    let bytes = STANDARD.decode(proof).ok()?;
+    let canonical = STANDARD.encode(bytes);
+    let lines: Vec<&str> = canonical
+        .as_bytes()
+        .chunks(ARMOR_WIDTH)
+        .map(|c| std::str::from_utf8(c).expect("base64 is ASCII"))
+        .collect();
+    let armored = format!(
+        "-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n",
+        lines.join("\n")
+    );
+    SshSig::from_pem(armored).ok()
 }

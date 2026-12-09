@@ -1,10 +1,11 @@
 //! The `klavo:` section of `.sops.yaml`: people, machines and groups.
 
 use super::glob::{glob_to_regex, globs_overlap};
-use crate::Error;
+use crate::{Error, suggest};
 use std::str::FromStr;
 
-/// A person: their SSH public key and the age key derived from it.
+/// A person: their SSH public key, the age key derived from it, and the
+/// proof that the SSH key vouches for the age key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
     pub name: String,
@@ -12,6 +13,18 @@ pub struct Person {
     pub ssh: String,
     /// `age1…`
     pub age: String,
+    /// The SSH key's signature of the age key, as one line of base64 (see
+    /// [`crate::key::sign_proof`]). `None` when the entry has none.
+    pub proof: Option<String>,
+}
+
+impl Person {
+    /// Whether the entry's proof is the SSH key's signature of its age key.
+    pub fn proven(&self) -> bool {
+        self.proof
+            .as_deref()
+            .is_some_and(|proof| crate::key::verify_proof(&self.ssh, &self.age, proof))
+    }
 }
 
 /// A machine (CI, a cluster): a plain age key.
@@ -54,7 +67,7 @@ impl Default for Klavo {
 
 /// `[a-z][a-z0-9_-]{0,31}`, and not a word YAML reads as something other
 /// than text: names are written unquoted, so they must read back as names.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
         && b.len() <= 32
@@ -64,7 +77,7 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
 
-fn check_age(name: &str, age: &str) -> Result<(), Error> {
+pub(crate) fn check_age(name: &str, age: &str) -> Result<(), Error> {
     age::x25519::Recipient::from_str(age)
         .map(|_| ())
         .map_err(|_| Error::BadKey {
@@ -73,7 +86,7 @@ fn check_age(name: &str, age: &str) -> Result<(), Error> {
         })
 }
 
-fn check_ssh(name: &str, ssh: &str) -> Result<(), Error> {
+pub(crate) fn check_ssh(name: &str, ssh: &str) -> Result<(), Error> {
     let bad = |reason: &str| Error::BadKey {
         name: name.into(),
         reason: reason.into(),
@@ -127,11 +140,22 @@ impl Klavo {
         self.member_names().any(|n| n == name)
     }
 
+    fn unknown_member(&self, name: &str) -> Error {
+        Error::UnknownMember {
+            name: crate::term::clean_line(name).into_owned(),
+            did_you_mean: suggest::closest(name, self.member_names()).map(String::from),
+        }
+    }
+
     fn group_index(&self, name: &str) -> Result<usize, Error> {
         self.groups
             .iter()
             .position(|g| g.name == name)
-            .ok_or_else(|| Error::UnknownGroup { name: name.into() })
+            .ok_or_else(|| Error::UnknownGroup {
+                name: crate::term::clean_line(name).into_owned(),
+                did_you_mean: suggest::closest(name, self.groups.iter().map(|g| g.name.as_str()))
+                    .map(String::from),
+            })
     }
 
     fn age_of(&self, name: &str) -> Option<&str> {
@@ -147,7 +171,8 @@ impl Klavo {
             })
     }
 
-    /// Checks everything; see the design's §7.4.
+    /// Checks the whole section: the version, every name and key, and every
+    /// group's members and paths.
     pub fn validate(&self) -> Result<(), Error> {
         if self.version != 1 {
             return Err(Error::UnsupportedVersion {
@@ -157,7 +182,9 @@ impl Klavo {
         let mut names: Vec<&str> = Vec::new();
         for name in self.member_names() {
             if !valid_name(name) {
-                return Err(Error::BadName { name: name.into() });
+                return Err(Error::BadName {
+                    name: crate::term::clean_line(name).into_owned(),
+                });
             }
             if names.contains(&name) {
                 return Err(Error::DuplicateName { name: name.into() });
@@ -192,7 +219,7 @@ impl Klavo {
         for g in &self.groups {
             if !valid_name(&g.name) {
                 return Err(Error::BadName {
-                    name: g.name.clone(),
+                    name: crate::term::clean_line(&g.name).into_owned(),
                 });
             }
             if group_names.contains(&g.name.as_str()) {
@@ -216,7 +243,7 @@ impl Klavo {
             }
             for (i, m) in g.members.iter().enumerate() {
                 if !self.is_member_name(m) {
-                    return Err(Error::UnknownMember { name: m.clone() });
+                    return Err(self.unknown_member(m));
                 }
                 if g.members[..i].contains(m) {
                     return Err(Error::AlreadyMember {
@@ -277,6 +304,29 @@ impl Klavo {
         })
     }
 
+    /// Gives an existing person new keys and proof; their groups stay.
+    pub fn set_person_keys(
+        &mut self,
+        name: &str,
+        ssh: String,
+        age: String,
+        proof: Option<String>,
+    ) -> Result<(), Error> {
+        self.update(|k| {
+            let Some(i) = k.people.iter().position(|p| p.name == name) else {
+                return Err(Error::UnknownMember {
+                    name: crate::term::clean_line(name).into_owned(),
+                    did_you_mean: suggest::closest(name, k.people.iter().map(|p| p.name.as_str()))
+                        .map(String::from),
+                });
+            };
+            k.people[i].ssh = ssh;
+            k.people[i].age = age;
+            k.people[i].proof = proof;
+            Ok(())
+        })
+    }
+
     pub fn add_machine(&mut self, m: Machine) -> Result<(), Error> {
         self.update(|k| {
             k.machines.push(m);
@@ -289,7 +339,7 @@ impl Klavo {
     pub fn remove_member(&mut self, name: &str) -> Result<Vec<String>, Error> {
         self.update(|k| {
             if !k.is_member_name(name) {
-                return Err(Error::UnknownMember { name: name.into() });
+                return Err(k.unknown_member(name));
             }
             let mut left = Vec::new();
             for g in &mut k.groups {
@@ -313,7 +363,7 @@ impl Klavo {
     pub fn grant(&mut self, name: &str, group: &str) -> Result<(), Error> {
         self.update(|k| {
             if !k.is_member_name(name) {
-                return Err(Error::UnknownMember { name: name.into() });
+                return Err(k.unknown_member(name));
             }
             let g = k.group_index(group)?;
             if k.groups[g].members.iter().any(|m| m == name) {
@@ -369,6 +419,28 @@ impl Klavo {
             k.groups.remove(g);
             Ok(())
         })
+    }
+
+    /// The people whose entry has no valid proof, in order.
+    pub fn unproven(&self) -> Vec<String> {
+        self.people
+            .iter()
+            .filter(|p| !p.proven())
+            .map(|p| p.name.clone())
+            .collect()
+    }
+
+    /// The members of `group` who are people and whose entry has no valid
+    /// proof, in member order. Machines have no proof.
+    pub fn unproven_in(&self, group: &str) -> Vec<String> {
+        let Some(g) = self.groups.iter().find(|g| g.name == group) else {
+            return Vec::new();
+        };
+        g.members
+            .iter()
+            .filter(|m| self.people.iter().any(|p| &p.name == *m && !p.proven()))
+            .cloned()
+            .collect()
     }
 
     /// The age keys of a group's members, in member order.

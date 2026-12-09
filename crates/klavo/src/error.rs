@@ -4,54 +4,70 @@
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
     /// Talking to an SSH agent failed.
-    #[error("can't talk to the SSH agent at {location}: {source}")]
+    #[error(
+        "can't talk to the SSH agent at {location}: {source}. Check that your password manager is open and its SSH agent is on, then run the command again"
+    )]
     AgentIo {
         location: String,
         #[source]
         source: std::io::Error,
     },
     /// The SSH agent answered something that isn't valid.
-    #[error("the SSH agent at {location} sent an answer Klavo can't read: {reason}")]
+    #[error(
+        "the SSH agent at {location} sent an answer Klavo can't read: {reason}. Restart your password manager or its SSH agent, then run the command again"
+    )]
     AgentProtocol { location: String, reason: String },
     /// The SSH agent declined to sign (often: the approval prompt was cancelled).
     #[error(
-        "the SSH agent at {location} didn't sign: the approval was declined or the key isn't available"
+        "the SSH agent at {location} didn't sign: the approval was declined or the key isn't available. Unlock your password manager and approve the request, then run the command again"
     )]
     SignRefused { location: String },
     /// Only Ed25519 SSH keys can hold an age key.
-    #[error("the SSH key {fingerprint} isn't an Ed25519 key; Klavo needs an Ed25519 key")]
+    #[error(
+        "the SSH key {fingerprint} isn't an Ed25519 key, and Klavo needs one: create an Ed25519 key in your password manager, or pick another with --key <fingerprint> (`klavo key list` shows your keys)"
+    )]
     NotEd25519 { fingerprint: String },
     /// The agent's signature isn't an Ed25519 signature.
     #[error(
-        "the SSH agent at {location} returned a signature that isn't a valid Ed25519 signature"
+        "the SSH agent at {location} returned a signature that isn't a valid Ed25519 signature: check that it is your password manager's agent, then run the command again"
     )]
     BadSignature { location: String },
     /// Two signatures of the same message differ.
     #[error(
-        "the SSH agent signs differently each time with {fingerprint}, so it can't hold a stable age key"
+        "the SSH agent signs differently each time with {fingerprint}, so it can't hold a stable age key: use another Ed25519 key, picked with --key <fingerprint> (`klavo key list` shows your keys)"
     )]
     NotDeterministic { fingerprint: String },
     /// Keys of more than one listed person are in the agents.
-    #[error("your SSH agents hold keys of several people listed in .sops.yaml ({}); Klavo won't guess which one is you", names.join(", "))]
+    #[error("your SSH agents hold keys of several people listed in .sops.yaml ({}); Klavo won't guess which one is you: run the command again with --key <fingerprint> (`klavo key list` shows whose each key is)", names.join(", "))]
     KeysOfSeveralPeople { names: Vec<String> },
     /// The requested key isn't in any agent.
-    #[error("no SSH agent holds the key {fingerprint}")]
+    #[error(
+        "no SSH agent holds the key {fingerprint}: run `klavo key list` to see the keys your agents hold"
+    )]
     KeyNotFound { fingerprint: String },
     /// The derived key isn't the one listed for this person.
-    #[error("the age key derived from your SSH key isn't the one .sops.yaml lists for {name}")]
+    #[error(
+        "the age key your SSH key gives isn't the one .sops.yaml lists for {name}, so .sops.yaml was changed by hand: run `klavo onboard` to list the right key"
+    )]
     KeyMismatch { name: String },
     /// A line that should be an age secret key isn't one.
-    #[error("{origin}, line {line}: not an age secret key (AGE-SECRET-KEY-1…)")]
+    #[error(
+        "{origin}, line {line}: not an age secret key (AGE-SECRET-KEY-1…): fix or remove that line, then run the command again"
+    )]
     BadAgeKey { origin: String, line: usize },
     /// An age key file can't be read.
-    #[error("can't read the age key file {path}: {source}")]
+    #[error(
+        "can't read the age key file {path}: {source}. Check that you may read it, or point SOPS_AGE_KEY_FILE at another file, then run the command again"
+    )]
     KeyFile {
         path: String,
         #[source]
         source: std::io::Error,
     },
     /// A group path isn't a glob Klavo supports.
-    #[error("the path pattern `{glob}` can't be used: {reason}")]
+    #[error(
+        "the path pattern `{glob}` can't be used: {reason}. Fix the pattern, then run the command again"
+    )]
     BadGlob { glob: String, reason: String },
     /// The `klavo:` section is from a newer Klavo.
     #[error(
@@ -60,54 +76,333 @@ pub enum Error {
     UnsupportedVersion { found: u32 },
     /// A name with characters Klavo doesn't allow.
     #[error(
-        "`{name}` can't be used as a name: use lowercase letters, digits, `-` and `_`, starting with a letter, at most 32 characters (and not `null`, `true` or `false`)"
+        "`{name}` can't be used as a name: use lowercase letters, digits, `-` and `_`, starting with a letter, at most 32 characters (and not `null`, `true` or `false`), then run the command again"
     )]
     BadName { name: String },
     /// The name is taken.
-    #[error("the name `{name}` is already used")]
+    #[error(
+        "the name `{name}` is already used: pick another name (`klavo status` lists the names in use)"
+    )]
     DuplicateName { name: String },
     /// The key is already listed for someone else.
-    #[error("{name}'s key is already listed for {other}")]
+    #[error(
+        "{name}'s key is already listed for {other}, and a key can belong to only one person or machine: if they are the same, use the name {other} (`klavo status` lists everyone)"
+    )]
     DuplicateKey { name: String, other: String },
     /// A key that isn't valid.
-    #[error("{name}: {reason}")]
+    #[error(
+        "{name}: {reason}. Fix the key on the command line or in .sops.yaml, then run the command again"
+    )]
     BadKey { name: String, reason: String },
     /// No person or machine by that name.
-    #[error("no person or machine named `{name}`")]
-    UnknownMember { name: String },
+    #[error("no person or machine named `{name}`{}", suggestion(.did_you_mean, "everyone"))]
+    UnknownMember {
+        name: String,
+        did_you_mean: Option<String>,
+    },
     /// No group by that name.
-    #[error("no group named `{name}`")]
-    UnknownGroup { name: String },
-    #[error("{name} is already in {group}")]
+    #[error("no group named `{name}`{}", suggestion(.did_you_mean, "the groups"))]
+    UnknownGroup {
+        name: String,
+        did_you_mean: Option<String>,
+    },
+    #[error("{name} is already in {group}: `klavo status` shows each group's members")]
     AlreadyMember { name: String, group: String },
-    #[error("{name} isn't in {group}")]
+    #[error("{name} isn't in {group}: `klavo status` shows each group's members")]
     NotMember { name: String, group: String },
     /// Removing them would leave a group nobody can decrypt.
     #[error("{name} is the last member of {group}; add someone else to {group} first")]
     LastMember { name: String, group: String },
-    #[error("the group {group} has no members")]
+    #[error(
+        "the group {group} has no members: list at least one under its `members:` in .sops.yaml, or remove the group there"
+    )]
     EmptyGroup { group: String },
-    #[error("the group {group} has no paths")]
+    #[error(
+        "the group {group} has no paths: add at least one under its `paths:` in .sops.yaml, or remove the group there"
+    )]
     NoPaths { group: String },
     /// A file would belong to two groups.
-    #[error("the groups {a} and {b} overlap{}", file.as_ref().map(|f| format!(": `{f}` matches both")).unwrap_or_else(|| ": a file could match both".into()))]
+    #[error("the groups {a} and {b} overlap{}: give them patterns that don't overlap (`klavo group edit <group> <patterns>` changes a group's), then run the command again", file.as_ref().map(|f| format!(": `{f}` matches both")).unwrap_or_else(|| ": a file could match both".into()))]
     GroupsOverlap {
         a: String,
         b: String,
         file: Option<String>,
     },
+    /// A file with non-age keys would fall into a group Klavo manages.
+    #[error(
+        "`{file}` is also encrypted for keys that aren't age keys (KMS, PGP), so Klavo can't manage it in the group {group}: move it out of {group}'s paths or narrow the paths, then run the command again"
+    )]
+    NonAgeInGroup { group: String, file: String },
+    /// A sops file in a format Klavo can't re-encrypt would fall into a group.
+    #[error(
+        "`{file}` is a sops file in a format Klavo 0.1 can't re-encrypt, so Klavo can't manage it in the group {group}: convert it to .yaml, .json or .env, or narrow {group}'s paths so they leave it out, then run the command again"
+    )]
+    OtherFormatInGroup { group: String, file: String },
+    /// Removing a group would leave its files with their old recipients.
+    #[error(
+        "the group {group} still has files ({}): move or delete these files first, or give another group their paths, then run the command again",
+        files.join(", ")
+    )]
+    GroupHasFiles { group: String, files: Vec<String> },
     /// `.sops.yaml` isn't something Klavo can read.
-    #[error(".sops.yaml{}: {reason}", line.map(|l| format!(", line {l}")).unwrap_or_default())]
+    #[error(".sops.yaml{}: {reason}. Fix .sops.yaml, then run the command again", line.map(|l| format!(", line {l}")).unwrap_or_default())]
     SopsYaml { line: Option<usize>, reason: String },
     /// A creation rule's `path_regex` doesn't compile.
-    #[error(".sops.yaml: creation rule {} has a path_regex that isn't a valid regex: {reason}", index + 1)]
+    #[error(".sops.yaml: creation rule {} has a path_regex that isn't a valid regex: {reason}. Fix it in .sops.yaml, then run the command again", index + 1)]
     BadRegex { index: usize, reason: String },
     /// The rewritten `.sops.yaml` didn't come out as intended; nothing was written.
-    #[error("Klavo stopped before changing .sops.yaml: {reason}. Nothing was written")]
+    #[error(
+        "Klavo stopped before changing .sops.yaml: {reason}. Nothing was written. This is a bug in Klavo: please report it, and make the change in .sops.yaml by hand meanwhile"
+    )]
     EditCheck { reason: String },
     /// `creation_rules` is written as a flow list (`[ … ]`).
     #[error(
         ".sops.yaml writes creation_rules as `[ … ]`; rewrite it as a list with one `- ` item per line so Klavo can add its rules"
     )]
     FlowRules,
+    /// Klavo works inside a git repository.
+    #[error("this isn't a git repository: run Klavo inside one, or create one with `git init`")]
+    NotARepo,
+    /// Files Klavo is about to change have uncommitted changes.
+    #[error("commit or stash your changes to {}, then run the command again", files.join(", "))]
+    Dirty { files: Vec<String> },
+    /// Running git failed.
+    #[error("git couldn't {action}: {reason}. Fix what git reports, then run the command again")]
+    Git { action: String, reason: String },
+    /// There is no `.sops.yaml` to work with.
+    #[error(
+        "Klavo found no .sops.yaml in this directory or the directories above it, up to the repository root: run Klavo in the directory that holds .sops.yaml (or below it), or, if this repository has none yet, run `klavo init` to start one"
+    )]
+    NoSopsYaml,
+    /// `.sops.yaml` has no `klavo:` section.
+    #[error("this `.sops.yaml` isn't set up for Klavo yet: run `klavo init`")]
+    NoKlavoSection,
+    /// Klavo can't ask here, so the answer must come as a flag.
+    #[error("Klavo can't ask you this here (no terminal): run the command again with {flag}")]
+    NeedsFlag { flag: String },
+    /// A value to store, with no terminal to type it in.
+    #[error(
+        "Klavo can't ask for the value here (no terminal): pipe it in, as in `printf %s \"$VALUE\" | klavo set <file> <name>`"
+    )]
+    NeedsValue,
+    /// The person cancelled a question (Ctrl-C).
+    #[error("cancelled: nothing was changed; run the command again when you're ready")]
+    Cancelled,
+    /// A second, different SSH key was asked to unlock in the same run.
+    #[error(
+        "Klavo already unlocked with another SSH key in this run; run the command again with only one key"
+    )]
+    DifferentKey,
+    /// Nothing can unlock the secrets.
+    #[error("Klavo found no key: open your password manager and enable its SSH agent, or set KLAVO_AGE_KEY{}", unreachable_note(.unreachable))]
+    NoKey { unreachable: Vec<String> },
+    /// The command needs an SSH key, but `KLAVO_AGE_KEY` turns agents off.
+    #[error(
+        "KLAVO_AGE_KEY is set, so Klavo uses only that key and asks no SSH agent, but this command needs your SSH key: run the command again without KLAVO_AGE_KEY"
+    )]
+    MachineKeyOnly,
+    /// `init` on a repository that already uses Klavo.
+    #[error("this repository already uses Klavo: run `klavo onboard` to add yourself")]
+    AlreadyInitialized,
+    /// The command would change nothing.
+    #[error("{what}")]
+    NothingToDo { what: String },
+    /// Your user name can't be used as a Klavo name.
+    #[error(
+        "Klavo can't turn your user name into a name: run the command again with --name <name> (lowercase letters, digits, `-` and `_`, starting with a letter)"
+    )]
+    NoName,
+    /// A line that isn't what `klavo whoami` prints.
+    #[error(
+        "that isn't a line `klavo whoami` prints ({reason}): ask them to run `klavo whoami` and send you the whole line"
+    )]
+    BadWhoami { reason: String },
+    /// People whose entry in `.sops.yaml` has no valid proof that their SSH
+    /// key vouches for their age key: missing, or the entry was edited.
+    #[error("{}", unproven_text(.names))]
+    Unproven { names: Vec<String> },
+    /// `sync` stopped before re-encrypting every file. The files it wrote
+    /// are valid SOPS files; nothing was committed.
+    #[error(
+        "sync stopped at {failed}: {reason}. {}Nothing was committed: fix the problem, then run `klavo sync` again",
+        written_note(.written)
+    )]
+    SyncFailed {
+        written: Vec<String>,
+        failed: String,
+        reason: String,
+    },
+    /// The files or `.sops.yaml` changed between `sync`'s plan and its
+    /// confirmation; nothing was written.
+    #[error(
+        "the secret files or .sops.yaml changed since you confirmed what sync would do; nothing was written: run `klavo sync` again to see the new plan"
+    )]
+    PlanChanged,
+    /// Klavo changed files but couldn't commit them. `reason` is git's
+    /// failure, already cleaned; `branch` is the branch Klavo is on now,
+    /// `previous` the one it started on.
+    #[error("{}", not_committed(.reason, .branch, .previous, .files))]
+    NotCommitted {
+        reason: String,
+        branch: Option<String>,
+        previous: Option<String>,
+        files: Vec<String>,
+    },
+    /// `set` and `edit` only touch files that match their group exactly.
+    #[error(
+        "`{path}` isn't encrypted for exactly the members of {group} yet: someone in {group} needs to run `klavo sync` first"
+    )]
+    NotInSync { path: String, group: String },
+    /// A file in a group's paths that isn't encrypted.
+    #[error(
+        "`{path}` is in a group's paths but isn't encrypted, so if it was ever committed its values are in git history and should be changed (rotated): remove the file, then recreate the values with `klavo set {path} <KEY>`, which encrypts the new file for its group"
+    )]
+    PlaintextInGroup { path: String },
+    /// The file isn't in a group Klavo manages.
+    #[error(
+        "`{path}` isn't in one of Klavo's groups, so Klavo won't change it: Klavo only changes files in its groups (`klavo status` lists them); use sops for other files"
+    )]
+    NotKlavos { path: String },
+    /// The path has no format SOPS can store.
+    #[error(
+        "`{path}` isn't a format Klavo can edit: use a name ending in .yaml, .yml, .json or .env"
+    )]
+    UnsupportedFormat { path: String },
+    /// The text typed in the editor can't be stored. `reason` holds no content.
+    #[error(
+        "the edited text can't be saved: {reason}. Nothing was saved: run `klavo edit` again to fix it"
+    )]
+    EditedFileInvalid { reason: String },
+    /// A file Klavo can't open or change, with a fixed reason (never content).
+    #[error("can't use `{path}`: {reason}")]
+    CantUse { path: String, reason: String },
+    /// `run` found a variable that would change how programs start.
+    #[error(
+        "`{file}` sets `{name}`, which `klavo run` won't pass on because it changes how programs start or where they connect: rename it in the file with `klavo edit {file}`, or set it in your shell instead"
+    )]
+    DeniedName { file: String, name: String },
+    /// Two files of your groups set the same variable.
+    #[error(
+        "`{name}` is set in both `{}` and `{}`: remove it from one of them with `klavo edit`, or pick one group with `-g`",
+        files.0, files.1
+    )]
+    NameConflict {
+        name: String,
+        files: (String, String),
+    },
+    /// A key that can't be an environment variable name.
+    #[error(
+        "`{file}` has a key (`{name}`) that can't be an environment variable name: rename it with `klavo edit {file}`"
+    )]
+    BadEnvName { file: String, name: String },
+    /// A value that can't be an environment variable's value.
+    #[error(
+        "the value of `{name}` in `{file}` contains a NUL character, which an environment variable can't hold: fix it with `klavo edit {file}`"
+    )]
+    BadEnvValue { file: String, name: String },
+    /// `-g` named a group you can't decrypt.
+    #[error(
+        "you aren't a member of {group}, so `klavo run` can't read its secrets: ask a member of {group} to run `klavo grant <you> {group}`"
+    )]
+    NotAMemberOf { group: String },
+    /// A file you can't decrypt yet.
+    #[error(
+        "{you} can't decrypt `{path}` yet: they were added to *{group}* but the file hasn't been re-encrypted. Someone in *{group}* needs to run `klavo sync`."
+    )]
+    NeedsSyncForRun {
+        path: String,
+        group: String,
+        you: String,
+    },
+    /// `set` would have to read a value from a terminal it can't hide it on.
+    #[error(
+        "Klavo won't read the value from your terminal here, because it can't hide what you type (standard error isn't a terminal): pipe the value in, as in `printf %s \"$VALUE\" | klavo set <file> <name>`, or run the command in a terminal"
+    )]
+    ValueNeedsPipe,
+    /// The editor for `edit` couldn't be run, or failed. Nothing was saved.
+    #[error(
+        "the editor `{cmd}` {reason}, so nothing was saved: set VISUAL or EDITOR to an editor that waits until you close the file, then run `klavo edit` again"
+    )]
+    Editor { cmd: String, reason: String },
+    /// The command given to `run` can't be started.
+    #[error(
+        "can't start `{cmd}`: it wasn't found or can't be run; check the command, then run `klavo run -- <command>` again"
+    )]
+    CommandNotFound { cmd: String },
+    /// Reading or writing a file failed.
+    #[error(
+        "can't access {path}: {source}. Check that it exists and that you may read and write it, then run the command again"
+    )]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// A "did you mean", and where to see every name.
+fn suggestion(s: &Option<String>, what: &str) -> String {
+    match s {
+        Some(s) => format!("; did you mean \"{s}\"? Run `klavo status` to see {what}"),
+        None => format!(": run `klavo status` to see {what}"),
+    }
+}
+
+fn unreachable_note(agents: &[String]) -> String {
+    if agents.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ". These agents exist but couldn't be reached: {}",
+            agents.join("; ")
+        )
+    }
+}
+
+fn unproven_text(names: &[String]) -> String {
+    let (whose, has, who) = match names {
+        [one] => (format!("{one}'s entry"), "has", one.clone()),
+        many => (
+            format!("the entries of {}", many.join(", ")),
+            "have",
+            "each of them".to_string(),
+        ),
+    };
+    format!(
+        "{whose} in .sops.yaml {has} no valid proof that the SSH key vouches for the age key (it is missing, or the entry was edited by hand), so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which signs the entry again, then run your command again"
+    )
+}
+
+fn written_note(written: &[String]) -> String {
+    if written.is_empty() {
+        "No file was changed. ".into()
+    } else {
+        format!(
+            "These files were re-encrypted (they are valid, but not committed): {}. ",
+            written.join(", ")
+        )
+    }
+}
+
+fn not_committed(
+    reason: &str,
+    branch: &Option<String>,
+    previous: &Option<String>,
+    files: &[String],
+) -> String {
+    let list = files.join(", ");
+    let paths = files.join(" ");
+    let mut out = format!("{reason}. These files are changed but not committed: {list}. ");
+    match (branch, previous) {
+        (Some(b), Some(p)) if b != p => out.push_str(&format!(
+            "Klavo is on the new branch `{b}`. To keep the change, run `git commit -- {paths}` and `git push -u origin {b}`; to undo it, run `git checkout {p}` and `git branch -D {b}` (the changed files stay in your working tree)"
+        )),
+        (Some(b), _) => out.push_str(&format!(
+            "Klavo is on `{b}`. To keep the change, run `git commit -- {paths}` and `git push`"
+        )),
+        (None, _) => out.push_str(&format!(
+            "To keep the change, check out a branch and run `git commit -- {paths}`"
+        )),
+    }
+    out
 }

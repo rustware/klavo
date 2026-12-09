@@ -1,0 +1,62 @@
+//! `status`: who you are and the state of every secret file. No approval.
+
+use super::Ctx;
+use crate::Error;
+use crate::config::Klavo;
+use crate::files::{self, SecretFile};
+use crate::prompt::NoPrompt;
+use crate::unlock::Me;
+
+/// What `status` found.
+#[derive(Debug, Clone)]
+pub struct Status {
+    /// `None` when Klavo can't tell who you are without asking, when an
+    /// agent fails, in machine mode, or without an Ed25519 key.
+    pub me: Option<Me>,
+    /// Whether environment keys say who you are: `KLAVO_AGE_KEY`, or
+    /// sops's key variables when no agent holds a key of yours.
+    pub machine: bool,
+    pub klavo: Klavo,
+    /// The people whose entry has no valid proof that their SSH key vouches
+    /// for their age key: `sync` refuses until each runs `klavo onboard`.
+    pub unproven: Vec<String>,
+    /// Creation rules in `.sops.yaml` that Klavo doesn't manage.
+    pub unmanaged_rules: usize,
+    pub files: Vec<SecretFile>,
+}
+
+impl Status {
+    /// Whether any file needs `klavo sync` or a person's attention, or a
+    /// person's entry has no valid proof.
+    pub fn needs_attention(&self) -> bool {
+        !self.unproven.is_empty() || self.files.iter().any(SecretFile::needs_attention)
+    }
+}
+
+/// Reads `.sops.yaml` and classifies every secret file. Lists the agents'
+/// keys but never asks for a signature, and never asks the person. Only a
+/// `--key` that no agent holds stops it.
+pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
+    let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
+    let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
+    let me = match ctx.unlock.me(&klavo.people, ctx.key, &mut NoPrompt) {
+        Ok(me) => me,
+        // A key named with --key that no agent holds is the person's mistake.
+        Err(e @ Error::KeyNotFound { .. }) if ctx.key.is_some() => return Err(e),
+        // Picking among several keys would mean asking; an agent that
+        // fails doesn't stop the files from being reported.
+        Err(_) => None,
+    };
+    let unmanaged_rules = cfg.rules().iter().filter(|r| r.group.is_none()).count();
+    let files = files::scan(ctx.ws, &cfg)?;
+    // Without a key of yours in an agent, sops's key variables say who you are.
+    let machine = ctx.unlock.machine() || (me.is_none() && ctx.unlock.sops_env());
+    Ok(Status {
+        me,
+        machine,
+        unproven: klavo.unproven(),
+        klavo,
+        unmanaged_rules,
+        files,
+    })
+}

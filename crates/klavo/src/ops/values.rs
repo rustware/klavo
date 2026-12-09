@@ -1,0 +1,361 @@
+//! `set` and `edit`: change one value, or a whole file, and encrypt it again
+//! for its group with a new data key.
+//!
+//! Both only touch files that are in sync with their group: encrypted for
+//! exactly its members, with its rules. A file's own `sops:` metadata is
+//! untrusted, so what a file claims is never used to decide how to write it.
+
+use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, Scalar, SopsFile};
+use zeroize::Zeroizing;
+
+use super::Ctx;
+use super::sync::{Problem, open as decrypt, require_proofs, sops_reason};
+use crate::Error;
+use crate::config::Person;
+use crate::files::{self, FileState, effective_rules};
+use crate::term::clean_line;
+
+/// A file opened for editing.
+pub struct Editing {
+    pub path: String,
+    pub format: Format,
+    /// The decrypted text; empty for a file that doesn't exist yet.
+    pub plain: Zeroizing<String>,
+    pub is_new: bool,
+    /// The file's text when it was opened (ciphertext); `None` for a new file.
+    /// `save` refuses if the file is no longer exactly this.
+    pub original: Option<String>,
+}
+
+impl std::fmt::Debug for Editing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Editing")
+            .field("path", &self.path)
+            .field("is_new", &self.is_new)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// The text didn't change: nothing was written.
+    Unchanged,
+    Saved,
+}
+
+/// What a file's group asks of a write.
+struct Target {
+    path: String,
+    format: Format,
+    rules: Rules,
+    recipients: Vec<String>,
+    people: Vec<Person>,
+    /// The file as it is now; `None` if it doesn't exist yet.
+    existing: Option<SopsFile>,
+}
+
+fn cant_use(path: &str, reason: &str) -> Error {
+    Error::CantUse {
+        path: clean_line(path).into_owned(),
+        reason: reason.to_string(),
+    }
+}
+
+/// Every path component must be a plain name: no `.`, `..`, or empty part.
+fn plain_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\\')
+        && path.split('/').all(|c| !matches!(c, "" | "." | ".."))
+}
+
+/// Checks that Klavo may write `path`, and finds what to write it with.
+fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
+    let shown = || clean_line(path).into_owned();
+    let format = Format::from_path(std::path::Path::new(path))
+        .ok_or_else(|| Error::UnsupportedFormat { path: shown() })?;
+    if !plain_path(path) {
+        return Err(Error::NotKlavos { path: shown() });
+    }
+    let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
+    let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
+    let not_klavos = || Error::NotKlavos { path: shown() };
+
+    let exists = ctx.ws.read(path)?.is_some();
+    let group = if exists {
+        let found = files::scan(ctx.ws, &cfg)?
+            .into_iter()
+            .find(|f| f.path == path);
+        let Some(found) = found else {
+            return Err(not_klavos());
+        };
+        match found.state {
+            FileState::UpToDate => {}
+            FileState::Plaintext => {
+                return Err(Error::PlaintextInGroup { path: shown() });
+            }
+            FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. } => {
+                return Err(Error::NotInSync {
+                    path: shown(),
+                    group: clean_line(found.group.as_deref().unwrap_or("")).into_owned(),
+                });
+            }
+            FileState::Unreadable { .. } => {
+                return Err(cant_use(
+                    path,
+                    "it isn't a file Klavo can read: restore it with git",
+                ));
+            }
+            FileState::NonAge | FileState::NotManaged | FileState::NoGroup => {
+                return Err(not_klavos());
+            }
+            // Only files without a format Klavo reads; refused above.
+            FileState::OtherFormat => {
+                return Err(Error::UnsupportedFormat { path: shown() });
+            }
+        }
+        found.group.ok_or_else(not_klavos)?
+    } else {
+        // A new file: it must fall in a group, and that group's own rule must
+        // be the first one sops would pick.
+        let group = klavo.group_for(path).ok_or_else(not_klavos)?.name.clone();
+        let rule = cfg.rule_for(path)?.ok_or_else(not_klavos)?;
+        if rule.group.as_ref() != Some(&group) {
+            return Err(not_klavos());
+        }
+        group
+    };
+    // The group's people are the recipients: none may have an age key that
+    // their SSH key doesn't vouch for.
+    require_proofs(klavo.unproven_in(&group))?;
+    let rule = cfg
+        .rule_for(path)?
+        .filter(|r| r.group.as_ref() == Some(&group))
+        .ok_or_else(not_klavos)?;
+    let existing = match ctx.ws.read(path)? {
+        Some(text) => {
+            Some(SopsFile::parse(format, &text).map_err(|e| cant_use(path, sops_reason(&e)))?)
+        }
+        None => None,
+    };
+    Ok(Target {
+        path: path.to_string(),
+        format,
+        rules: effective_rules(rule),
+        recipients: klavo.recipients(&group),
+        people: klavo.people,
+        existing,
+    })
+}
+
+fn empty_doc(format: Format) -> PlainDoc {
+    let src = match format {
+        Format::Yaml | Format::Json => "{}",
+        Format::Dotenv => "",
+    };
+    PlainDoc::parse(format, src).expect("an empty document parses")
+}
+
+/// The file's current content, decrypted with one of your keys.
+fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<PlainDoc, Error> {
+    let Some(file) = &t.existing else {
+        return Ok(empty_doc(t.format));
+    };
+    let ids = ctx
+        .unlock
+        .identities(&t.people, ctx.key, &mut *ctx.prompt)?;
+    match decrypt(file, &ids) {
+        Ok((doc, _)) => Ok(doc),
+        // The file is encrypted for exactly its group, so you aren't in it.
+        Err(Problem::NotMine) => Err(cant_use(
+            &t.path,
+            "none of your keys is one of its recipients, so you aren't in its group: ask a member to add you with `klavo grant` and run `klavo sync`",
+        )),
+        Err(Problem::Broken(reason)) => Err(cant_use(&t.path, &reason)),
+    }
+}
+
+/// Encrypts with a new data key for the group.
+fn encrypt(ctx: &Ctx, t: &Target, doc: &PlainDoc) -> Result<SopsFile, Error> {
+    SopsFile::encrypt(doc, &t.rules, &t.recipients, ctx.now)
+        .map_err(|e| cant_use(&t.path, sops_reason(&e)))
+}
+
+/// Encrypts and writes the file.
+fn write(ctx: &Ctx, t: &Target, doc: &PlainDoc) -> Result<(), Error> {
+    ctx.ws.write(&t.path, &encrypt(ctx, t, doc)?.to_string())
+}
+
+/// Sets one top-level value (in a Kubernetes Secret: under `stringData`).
+/// An existing key keeps its place and comments; a new one goes last.
+pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> Result<(), Error> {
+    let t = guard(ctx, path)?;
+    if !valid_name(t.format, name) {
+        return Err(cant_use(
+            path,
+            "that name can't be used as a key in this file: pick another name",
+        ));
+    }
+    let mut doc = decrypt_existing(ctx, &t)?;
+    let Node::Map(top) = &mut doc.tree else {
+        return Err(cant_use(
+            path,
+            "its top level isn't a set of keys and values: fix it with `klavo edit`",
+        ));
+    };
+    let k8s = t.format != Format::Dotenv && is_k8s_secret(top);
+    let entries = if k8s {
+        string_data(top).ok_or_else(|| {
+            cant_use(
+                path,
+                "its `stringData` isn't a set of keys: fix it with `klavo edit`",
+            )
+        })?
+    } else {
+        top
+    };
+    let node = Node::Scalar(Scalar::Str(value.to_string()));
+    match entries
+        .iter_mut()
+        .find_map(|e| matches!(e, Entry::Pair(k, _) if k == name).then_some(e))
+    {
+        Some(Entry::Pair(_, existing)) => *existing = node,
+        _ => entries.push(Entry::Pair(name.to_string(), node)),
+    }
+    let file = encrypt(ctx, &t, &doc)?;
+    // Whether the rules encrypt this value depends on the comments around
+    // it, so ask the encryption itself. Empty values are never encrypted.
+    if !value.is_empty() && !stored_encrypted(&file.tree, k8s, name) {
+        return Err(cant_use(
+            path,
+            "the group's rules would leave that key unencrypted: use a name they encrypt",
+        ));
+    }
+    ctx.ws.write(&t.path, &file.to_string())
+}
+
+/// Whether the top-level `name` (under `stringData` for a Kubernetes
+/// Secret) holds an encrypted value.
+fn stored_encrypted(tree: &Node, k8s: bool, name: &str) -> bool {
+    fn find<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
+        let Node::Map(entries) = node else {
+            return None;
+        };
+        entries.iter().find_map(|e| match e {
+            Entry::Pair(k, v) if k == key => Some(v),
+            _ => None,
+        })
+    }
+    let holder = if k8s {
+        find(tree, "stringData")
+    } else {
+        Some(tree)
+    };
+    matches!(
+        holder.and_then(|h| find(h, name)),
+        Some(Node::Scalar(Scalar::Str(v))) if v.starts_with("ENC[")
+    )
+}
+
+fn valid_name(format: Format, name: &str) -> bool {
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return false;
+    }
+    match format {
+        // `sops_*` lines hold the metadata.
+        Format::Dotenv => !name.contains(['=', ' ', '\t', '#']) && !name.starts_with("sops_"),
+        Format::Yaml | Format::Json => name != "sops",
+    }
+}
+
+fn is_k8s_secret(top: &[Entry]) -> bool {
+    top.iter().any(|e| {
+        matches!(e, Entry::Pair(k, Node::Scalar(Scalar::Str(v))) if k == "kind" && v == "Secret")
+    })
+}
+
+/// The entries of `stringData`, created when missing.
+fn string_data(top: &mut Vec<Entry>) -> Option<&mut Vec<Entry>> {
+    let at = match top
+        .iter()
+        .position(|e| matches!(e, Entry::Pair(k, _) if k == "stringData"))
+    {
+        Some(i) => i,
+        None => {
+            top.push(Entry::Pair("stringData".into(), Node::Map(Vec::new())));
+            top.len() - 1
+        }
+    };
+    let Entry::Pair(_, node) = &mut top[at] else {
+        return None;
+    };
+    // `stringData:` with nothing under it.
+    if matches!(node, Node::Scalar(Scalar::Null)) {
+        *node = Node::Map(Vec::new());
+    }
+    match node {
+        Node::Map(entries) => Some(entries),
+        _ => None,
+    }
+}
+
+/// Opens a file for editing: its decrypted text, or nothing for a new file.
+pub fn open(ctx: &mut Ctx, path: &str) -> Result<Editing, Error> {
+    let t = guard(ctx, path)?;
+    let is_new = t.existing.is_none();
+    let plain = if is_new {
+        Zeroizing::new(String::new())
+    } else {
+        Zeroizing::new(decrypt_existing(ctx, &t)?.to_string())
+    };
+    Ok(Editing {
+        path: t.path,
+        format: t.format,
+        plain,
+        is_new,
+        original: ctx.ws.read(path)?,
+    })
+}
+
+/// Encrypts the edited text for the file's group and writes it. A new data
+/// key every time; text equal to what `open` gave writes nothing.
+pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome, Error> {
+    if text == editing.plain.as_str() || (editing.is_new && text.trim().is_empty()) {
+        return Ok(SaveOutcome::Unchanged);
+    }
+    let doc = parse_edited(editing.format, text)?;
+    let t = guard(ctx, &editing.path)?;
+    if ctx.ws.read(&t.path)? != editing.original {
+        return Err(cant_use(
+            &t.path,
+            "it changed while you were editing: run `klavo edit` again",
+        ));
+    }
+    write(ctx, &t, &doc)?;
+    Ok(SaveOutcome::Saved)
+}
+
+/// The edited text as a document. The reasons say where, never what.
+fn parse_edited(format: Format, text: &str) -> Result<PlainDoc, Error> {
+    let invalid = |reason: String| Error::EditedFileInvalid { reason };
+    if text.trim().is_empty() {
+        return Ok(empty_doc(format));
+    }
+    let name = match format {
+        Format::Yaml => "YAML",
+        Format::Json => "JSON",
+        Format::Dotenv => "dotenv",
+    };
+    let doc = PlainDoc::parse(format, text).map_err(|e| match e {
+        klavo_sops::Error::Parse { line, .. } => invalid(format!("line {line} isn't valid {name}")),
+        klavo_sops::Error::Unsupported(_) => {
+            invalid("the text contains a `sops` section: remove it, Klavo adds its own".to_string())
+        }
+        _ => invalid(format!("it isn't valid {name}")),
+    })?;
+    if !matches!(doc.tree, Node::Map(_)) {
+        return Err(invalid(
+            "the top level must be keys with values".to_string(),
+        ));
+    }
+    Ok(doc)
+}

@@ -19,6 +19,17 @@ fn quoted(s: &str) -> String {
     out
 }
 
+/// A proof as it is when it has the shape of one (base64 that starts with
+/// the armor's `SSHSIG` magic), which YAML reads back as the same text;
+/// anything else quoted. Text like `true`, `null` or `123` is also base64,
+/// but plain YAML would read it as a bool, null or number.
+fn scalar(s: &str) -> String {
+    let proof_like = s.starts_with("U1NIU0lH")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='));
+    if proof_like { s.to_string() } else { quoted(s) }
+}
+
 /// The header line and the `klavo:` block, one entry per line.
 pub fn klavo_lines(k: &Klavo) -> Vec<String> {
     let mut out = vec![
@@ -34,6 +45,9 @@ pub fn klavo_lines(k: &Klavo) -> Vec<String> {
             out.push(format!("    {}:", p.name));
             out.push(format!("      ssh: {}", p.ssh));
             out.push(format!("      age: {}", p.age));
+            if let Some(proof) = &p.proof {
+                out.push(format!("      proof: {}", scalar(proof)));
+            }
         }
     }
     if k.machines.is_empty() {

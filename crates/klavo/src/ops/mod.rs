@@ -1,0 +1,36 @@
+//! What Klavo does, as library functions. They take a [`Ctx`], return
+//! plain result structs and never print.
+
+mod config_change;
+mod join;
+mod manage;
+pub mod run;
+mod status;
+mod sync;
+mod values;
+
+pub use config_change::{ChangeMeta, Changed, change_config};
+pub use join::{
+    AgentKeys, KeyList, WhoAmI, add, init, key_check, key_list, key_show, onboard, parse_whoami,
+    whoami,
+};
+pub use manage::{
+    MachineAdded, Removed, grant, group_add, group_edit, group_remove, machine_add, remove, revoke,
+};
+pub use status::{Status, status};
+pub use sync::{Access, FilePlan, MemberKind, SyncPlan, Synced, apply, plan};
+pub use values::{Editing, SaveOutcome, open, save, set};
+
+use crate::prompt::Prompt;
+use crate::unlock::Unlock;
+use crate::workspace::Workspace;
+
+/// Everything an operation needs from its surroundings.
+pub struct Ctx<'a> {
+    pub ws: &'a Workspace,
+    pub unlock: &'a mut Unlock,
+    pub prompt: &'a mut dyn Prompt,
+    /// The fingerprint of the SSH key to use (`--key`), if one was named.
+    pub key: Option<&'a str>,
+    pub now: time::OffsetDateTime,
+}

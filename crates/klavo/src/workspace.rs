@@ -1,0 +1,144 @@
+//! Where Klavo works: the git repository, the nearest `.sops.yaml`, and the
+//! files around it.
+//!
+//! Every Klavo path is `/`-separated and relative to the directory holding
+//! `.sops.yaml` (the config dir), which is what generated rules match.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::Error;
+use crate::config::SopsYaml;
+use crate::git::{check, run_git};
+
+const SOPS_YAML: &str = ".sops.yaml";
+
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    /// The repository's top-level directory.
+    pub root: PathBuf,
+    /// The directory holding the nearest `.sops.yaml` (or `root` if there is none).
+    pub config_dir: PathBuf,
+}
+
+pub(crate) fn io_error(path: &Path, source: std::io::Error) -> Error {
+    Error::Io {
+        path: crate::term::clean_line(&path.display().to_string()).into_owned(),
+        source,
+    }
+}
+
+impl Workspace {
+    /// Finds the repository containing `cwd`, and the nearest `.sops.yaml`
+    /// between `cwd` and the repository root.
+    pub fn find(cwd: &Path) -> Result<Workspace, Error> {
+        let out = run_git(cwd, &["rev-parse", "--show-toplevel"])?;
+        if !out.ok {
+            if out.stderr.contains("not a git repository") {
+                return Err(Error::NotARepo);
+            }
+            return Err(check("find the repository", out).unwrap_err());
+        }
+        let top = String::from_utf8_lossy(&out.stdout);
+        // `dunce`: on Windows, `canonicalize` gives `\\?\C:\…` paths that
+        // git refuses as a working directory and that read badly.
+        let root = dunce::canonicalize(Path::new(top.trim_end_matches(['\n', '\r'])))
+            .map_err(|e| io_error(Path::new(top.trim()), e))?;
+        let start = dunce::canonicalize(cwd).map_err(|e| io_error(cwd, e))?;
+        let config_dir = start
+            .ancestors()
+            .take_while(|dir| dir.starts_with(&root))
+            .find(|dir| dir.join(SOPS_YAML).is_file())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.clone());
+        Ok(Workspace { root, config_dir })
+    }
+
+    pub fn sops_yaml_path(&self) -> PathBuf {
+        self.config_dir.join(SOPS_YAML)
+    }
+
+    /// The parsed `.sops.yaml`, or `None` if the file doesn't exist.
+    pub fn load(&self) -> Result<Option<SopsYaml>, Error> {
+        match self.read(SOPS_YAML)? {
+            Some(text) => SopsYaml::parse(&text).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The files git knows or would add (ignored files excluded), sorted,
+    /// relative to the config dir.
+    pub fn files(&self) -> Result<Vec<String>, Error> {
+        let out = run_git(
+            &self.config_dir,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+        )?;
+        let out = check("list the files", out)?;
+        let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            // Tracked files deleted from disk, and submodules, aren't files.
+            .filter(|p| self.path_of(p).is_file())
+            .map(str::to_string)
+            .collect();
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// A file's text, or `None` if it doesn't exist.
+    pub fn read(&self, rel: &str) -> Result<Option<String>, Error> {
+        let path = self.path_of(rel);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, e)),
+        }
+    }
+
+    /// Replaces a file's content in one step: the text goes to a temporary
+    /// file in the same directory, which is then renamed over the target.
+    pub fn write(&self, rel: &str, text: &str) -> Result<(), Error> {
+        let path = self.path_of(rel);
+        let dir = path.parent().unwrap_or(&self.config_dir);
+        std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".klavo-")
+            .suffix(".tmp")
+            .tempfile_in(dir)
+            .map_err(|e| io_error(dir, e))?;
+        tmp.write_all(text.as_bytes())
+            .and_then(|()| tmp.as_file().sync_all())
+            .map_err(|e| io_error(&path, e))?;
+        // A rewritten file keeps the permissions it had.
+        if let Ok(meta) = std::fs::metadata(&path) {
+            let _ = tmp.as_file().set_permissions(meta.permissions());
+        }
+        tmp.persist(&path).map_err(|e| io_error(&path, e.error))?;
+        Ok(())
+    }
+
+    fn path_of(&self, rel: &str) -> PathBuf {
+        let mut path = self.config_dir.clone();
+        path.extend(rel.split('/'));
+        path
+    }
+
+    /// The path of `config_dir` inside the repository, `/`-separated, empty at the root.
+    pub(crate) fn config_prefix(&self) -> String {
+        let rel = self
+            .config_dir
+            .strip_prefix(&self.root)
+            .unwrap_or(Path::new(""));
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+}

@@ -1,0 +1,246 @@
+mod common;
+
+use common::fake_agent::{FakeAgent, seeded_key};
+use klavo::Error;
+use klavo::agent::discover::Unreachable;
+use klavo::agent::{Agent, AgentKey, AgentKind};
+use klavo::config::Person;
+use klavo::key::derive;
+use klavo::prompt::{Answer, NoPrompt, Prompt, Scripted};
+use klavo::unlock::Unlock;
+use std::sync::{Arc, Mutex};
+
+use common::fake_agent::Calls;
+
+fn agent_key(k: &ssh_key::PrivateKey) -> AgentKey {
+    AgentKey {
+        blob: k.public_key().to_bytes().unwrap(),
+        comment: k.comment().into(),
+    }
+}
+
+fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, Arc<Mutex<Calls>>) {
+    let fake = FakeAgent::new(keys);
+    let calls = fake.calls.clone();
+    (
+        Agent::new(AgentKind::EnvSocket, "test".into(), Box::new(fake)),
+        calls,
+    )
+}
+
+fn listed(name: &str, k: &ssh_key::PrivateKey, age: &str) -> Person {
+    Person {
+        name: name.into(),
+        ssh: agent_key(k).public_line(),
+        age: age.into(),
+        proof: None,
+    }
+}
+
+fn recipient_of(k: &ssh_key::PrivateKey) -> String {
+    let (mut a, _) = agent_with(vec![k.clone()]);
+    derive(&mut a, &agent_key(k)).unwrap().recipient
+}
+
+fn env_id() -> age::x25519::Identity {
+    age::x25519::Identity::generate()
+}
+
+#[test]
+fn machine_mode_never_asks_agent() {
+    let (a, calls) = agent_with(vec![seeded_key(1)]);
+    let id = env_id();
+    let want = id.to_public().to_string();
+    let mut u = Unlock::new(vec![a], vec![], vec![id], true);
+    let ids = u.identities(&[], None, &mut NoPrompt).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(ids[0].to_public().to_string(), want);
+    let c = calls.lock().unwrap();
+    assert_eq!((c.sign, c.list), (0, 0));
+}
+
+#[test]
+fn one_signature_per_process() {
+    let (a, calls) = agent_with(vec![seeded_key(1)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let first = u.identities(&[], None, &mut NoPrompt).unwrap();
+    let second = u.identities(&[], None, &mut NoPrompt).unwrap();
+    assert_eq!(calls.lock().unwrap().sign, 1);
+    assert_eq!(
+        first[0].to_public().to_string(),
+        second[0].to_public().to_string()
+    );
+}
+
+#[test]
+fn derived_key_comes_before_environment_keys() {
+    let (a, _) = agent_with(vec![seeded_key(1)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![env_id()], false);
+    let ids = u.identities(&[], None, &mut NoPrompt).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0].to_public().to_string(), recipient_of(&seeded_key(1)));
+}
+
+#[test]
+fn listed_key_mismatch_refused() {
+    let k = seeded_key(1);
+    let wrong = listed("ana", &k, &recipient_of(&seeded_key(2)));
+    let (a, _) = agent_with(vec![k]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    assert!(matches!(
+        u.identities(&[wrong], None, &mut NoPrompt),
+        Err(Error::KeyMismatch { name }) if name == "ana"
+    ));
+}
+
+#[test]
+fn listed_key_names_you_without_signing() {
+    let k = seeded_key(1);
+    let ana = listed("ana", &k, &recipient_of(&k));
+    let (a, calls) = agent_with(vec![seeded_key(2), k]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let me = u.me(&[ana], None, &mut NoPrompt).unwrap().unwrap();
+    assert_eq!(me.name.as_deref(), Some("ana"));
+    assert_eq!(calls.lock().unwrap().sign, 0);
+}
+
+#[test]
+fn me_is_none_in_machine_mode_and_without_ed25519_keys() {
+    let (a, _) = agent_with(vec![seeded_key(1)]);
+    let mut machine = Unlock::new(vec![a], vec![], vec![], true);
+    assert!(machine.me(&[], None, &mut NoPrompt).unwrap().is_none());
+    let (empty, _) = agent_with(vec![]);
+    let mut none = Unlock::new(vec![empty], vec![], vec![], false);
+    assert!(none.me(&[], None, &mut NoPrompt).unwrap().is_none());
+}
+
+#[test]
+fn pick_uses_prompt() {
+    let (a, _) = agent_with(vec![seeded_key(1), seeded_key(2)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let mut script = Scripted {
+        answers: [Answer::Pick(1)].into(),
+    };
+    let me = u.me(&[], None, &mut script).unwrap().unwrap();
+    assert_eq!(me.name, None);
+    assert_eq!(me.key.key, agent_key(&seeded_key(2)));
+
+    let mut refused = u.me(&[], None, &mut NoPrompt);
+    assert!(matches!(
+        refused,
+        Err(Error::NeedsFlag { ref flag }) if flag == "--key"
+    ));
+    refused = u.me(
+        &[],
+        None,
+        &mut Scripted {
+            answers: [Answer::Pick(5)].into(),
+        },
+    );
+    assert!(matches!(refused, Err(Error::NeedsFlag { .. })));
+}
+
+#[test]
+fn identities_use_the_preferred_key() {
+    let (a, _) = agent_with(vec![seeded_key(1), seeded_key(2)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    // Two unlisted keys: without a preference Klavo would have to ask.
+    assert!(matches!(
+        u.identities(&[], None, &mut NoPrompt),
+        Err(Error::NeedsFlag { .. })
+    ));
+    let preferred = agent_key(&seeded_key(2)).fingerprint();
+    let ids = u.identities(&[], Some(&preferred), &mut NoPrompt).unwrap();
+    assert_eq!(ids[0].to_public().to_string(), recipient_of(&seeded_key(2)));
+}
+
+#[test]
+fn no_key_explains_unreachable() {
+    let unreachable = Unreachable {
+        kind: AgentKind::EnvSocket,
+        location: "/run/agent\u{1b}[31m.sock".into(),
+        reason: "permission denied".into(),
+    };
+    let mut u = Unlock::new(vec![], vec![unreachable], vec![], false);
+    let Err(err) = u.identities(&[], None, &mut NoPrompt) else {
+        panic!("expected an error");
+    };
+    assert!(matches!(err, Error::NoKey { .. }));
+    let text = err.to_string();
+    assert!(text.contains("enable its SSH agent, or set KLAVO_AGE_KEY"));
+    assert!(text.contains("/run/agent\\u{1B}[31m.sock: permission denied"));
+    assert!(!text.contains('\u{1b}'));
+}
+
+#[test]
+fn no_prompt_refuses_everything() {
+    let mut p = NoPrompt;
+    assert!(!p.interactive());
+    assert!(matches!(p.pick_key(&[]), Err(Error::NeedsFlag { .. })));
+    assert!(matches!(p.confirm("ok?"), Err(Error::NeedsFlag { ref flag }) if flag == "--yes"));
+    assert!(matches!(p.secret("value"), Err(Error::NeedsValue)));
+}
+
+#[test]
+fn scripted_answers_in_order() {
+    let mut p = Scripted {
+        answers: [Answer::Yes, Answer::No, Answer::Secret("s3".into())].into(),
+    };
+    assert!(p.interactive());
+    assert!(p.confirm("a").unwrap());
+    assert!(!p.confirm("b").unwrap());
+    assert_eq!(p.secret("c").unwrap().as_str(), "s3");
+    assert!(p.confirm("d").is_err());
+}
+
+#[test]
+fn keys_lists_every_key_without_signing() {
+    let (a, calls) = agent_with(vec![seeded_key(1), seeded_key(2)]);
+    let (b, _) = agent_with(vec![seeded_key(3)]);
+    let mut u = Unlock::new(vec![a, b], vec![], vec![], false);
+    let keys = u.keys().unwrap();
+    assert_eq!(keys.len(), 3);
+    assert_eq!(keys[2].agent, 1);
+    assert_eq!(calls.lock().unwrap().sign, 0);
+}
+
+#[test]
+fn derive_twice_with_different_keys_is_refused() {
+    let (a, calls) = agent_with(vec![seeded_key(1), seeded_key(2)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let keys = u.keys().unwrap();
+    let me = |i: usize| klavo::unlock::Me {
+        name: None,
+        key: keys[i].clone(),
+    };
+    let first = u.derive(&me(0), &[], false).unwrap().recipient.clone();
+    assert_eq!(first, u.derive(&me(0), &[], false).unwrap().recipient);
+    assert!(matches!(
+        u.derive(&me(1), &[], false),
+        Err(Error::DifferentKey)
+    ));
+    assert_eq!(calls.lock().unwrap().sign, 1);
+}
+
+/// sops's keys stand in when the agents can't say which key is yours, but
+/// a key named with --key that no agent holds is still an error.
+#[test]
+fn sops_keys_stand_in_for_a_failing_agent_but_not_for_a_wrong_key() {
+    let id = env_id();
+    let want = id.to_public().to_string();
+    let broken = FakeAgent::new(vec![seeded_key(1)]).reply_with(vec![klavo::agent::wire::FAILURE]);
+    let a = Agent::new(AgentKind::EnvSocket, "test".into(), Box::new(broken));
+    let mut u = Unlock::new(vec![a], vec![], vec![id.clone()], false).with_sops_env(true);
+    let ids = u.identities(&[], None, &mut NoPrompt).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(ids[0].to_public().to_string(), want);
+
+    let (a, _) = agent_with(vec![seeded_key(1)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![id], false).with_sops_env(true);
+    let found = u.identities(&[], Some("SHA256:nobody"), &mut NoPrompt);
+    assert!(
+        matches!(found, Err(Error::KeyNotFound { .. })),
+        "{:?}",
+        found.map(|ids| ids.len())
+    );
+}

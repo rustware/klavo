@@ -23,6 +23,7 @@ fn person(name: &str, seed: u8) -> Person {
         name: name.into(),
         ssh: ssh(seed),
         age: age_key(),
+        proof: None,
     }
 }
 
@@ -212,7 +213,7 @@ fn unknown_member_in_group() {
     k.groups[0].members.push("zed".into());
     assert!(matches!(
         k.validate(),
-        Err(Error::UnknownMember { ref name }) if name == "zed"
+        Err(Error::UnknownMember { ref name, .. }) if name == "zed"
     ));
 }
 
@@ -289,7 +290,7 @@ fn unknown_group() {
     let mut k = team();
     assert!(matches!(
         k.grant("ben", "stagin"),
-        Err(Error::UnknownGroup { ref name }) if name == "stagin"
+        Err(Error::UnknownGroup { ref name, .. }) if name == "stagin"
     ));
     assert!(matches!(
         k.remove_group("x"),
@@ -297,4 +298,19 @@ fn unknown_group() {
     ));
     k.remove_group("prod").unwrap();
     assert_eq!(k.groups.len(), 1);
+}
+
+#[test]
+fn unknown_group_suggests() {
+    let mut k = team();
+    let err = k.grant("ana", "stagin").unwrap_err();
+    assert!(matches!(
+        err,
+        Error::UnknownGroup { did_you_mean: Some(ref s), .. } if s == "staging"
+    ));
+    assert!(
+        err.to_string()
+            .ends_with("did you mean \"staging\"? Run `klavo status` to see the groups"),
+        "{err}"
+    );
 }

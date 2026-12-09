@@ -1,0 +1,706 @@
+mod common;
+
+use age::x25519::Identity;
+use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
+use common::repo::TempRepo;
+use common::secrets::{encrypt_for_keys, sops_yaml};
+use klavo::Error;
+use klavo::agent::{Agent, AgentKey, AgentKind};
+use klavo::config::{Group, Klavo, Machine, Person};
+use klavo::key::derive;
+use klavo::ops::{self, Ctx, SaveOutcome};
+use klavo::prompt::NoPrompt;
+use klavo::unlock::Unlock;
+use klavo::workspace::Workspace;
+use klavo_sops::{Format, Rules, SopsFile};
+use zeroize::Zeroizing;
+
+fn agent_key(k: &ssh_key::PrivateKey) -> AgentKey {
+    AgentKey {
+        blob: k.public_key().to_bytes().unwrap(),
+        comment: k.comment().into(),
+    }
+}
+
+fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, std::sync::Arc<std::sync::Mutex<Calls>>) {
+    let fake = FakeAgent::new(keys);
+    let calls = fake.calls.clone();
+    (
+        Agent::new(AgentKind::EnvSocket, "test".into(), Box::new(fake)),
+        calls,
+    )
+}
+
+fn person(name: &str, seed: u8) -> (Person, Identity) {
+    let key = seeded_key(seed);
+    let (mut a, _) = agent_with(vec![key.clone()]);
+    let derived = derive(&mut a, &agent_key(&key)).unwrap();
+    (
+        Person {
+            name: name.into(),
+            proof: Some(proof(&key, &derived.recipient)),
+            ssh: derived.ssh,
+            age: derived.recipient,
+        },
+        derived.identity,
+    )
+}
+
+/// ana (key 1) and the machine ci are in `staging`, which owns
+/// `secrets/staging/**`; `legacy/` is unmanaged.
+struct Fx {
+    repo: TempRepo,
+    ana_id: Identity,
+    ana: String,
+    ci_id: Identity,
+    ci: String,
+}
+
+impl Fx {
+    fn new() -> Fx {
+        let (ana, ana_id) = person("ana", 1);
+        let ci_id = Identity::generate();
+        let fx = Fx {
+            repo: TempRepo::new(),
+            ana: ana.age.clone(),
+            ana_id,
+            ci: ci_id.to_public().to_string(),
+            ci_id,
+        };
+        let mut k = Klavo::new();
+        k.add_person(ana).unwrap();
+        k.add_machine(Machine {
+            name: "ci".into(),
+            age: fx.ci.clone(),
+        })
+        .unwrap();
+        k.add_group(Group {
+            name: "staging".into(),
+            paths: vec!["secrets/staging/**".into()],
+            members: vec!["ana".into(), "ci".into()],
+        })
+        .unwrap();
+        fx.repo.write(".sops.yaml", &sops_yaml(&k, &["^legacy/"]));
+        fx.repo.git(&["add", "-A"]);
+        fx.repo.git(&["commit", "-m", "config"]);
+        fx
+    }
+
+    fn put(&self, path: &str, format: Format, src: &str, rules: &Rules, who: &[&str]) {
+        let keys: Vec<String> = who
+            .iter()
+            .map(|w| match *w {
+                "ana" => self.ana.clone(),
+                "ci" => self.ci.clone(),
+                other => panic!("nobody named {other}"),
+            })
+            .collect();
+        self.repo
+            .write(path, &encrypt_for_keys(format, src, rules, &keys));
+    }
+
+    fn yaml(&self, path: &str, src: &str) {
+        self.put(
+            path,
+            Format::Yaml,
+            src,
+            &Rules::sops_default(),
+            &["ana", "ci"],
+        );
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.repo.path().join(path)).unwrap()
+    }
+
+    /// The file decrypted with `id`, as text.
+    fn plain(&self, path: &str, format: Format, id: &Identity) -> String {
+        SopsFile::parse(format, &self.read(path))
+            .unwrap()
+            .decrypt(id)
+            .unwrap()
+            .to_string()
+    }
+
+    fn unlock(&self) -> Unlock {
+        let (a, _) = agent_with(vec![seeded_key(1)]);
+        Unlock::new(vec![a], vec![], vec![], false)
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Ctx) -> Result<T, Error>) -> Result<T, Error> {
+        let ws = Workspace::find(self.repo.path()).unwrap();
+        let mut unlock = self.unlock();
+        let mut prompt = NoPrompt;
+        let mut ctx = Ctx {
+            ws: &ws,
+            unlock: &mut unlock,
+            prompt: &mut prompt,
+            key: None,
+            now: time::OffsetDateTime::UNIX_EPOCH,
+        };
+        f(&mut ctx)
+    }
+
+    fn set(&self, path: &str, name: &str, value: &str) -> Result<(), Error> {
+        self.with(|ctx| ops::set(ctx, path, name, Zeroizing::new(value.to_string())))
+    }
+}
+
+/// Every `ENC[…]` string in a file's text, in order.
+fn enc_strings(text: &str) -> Vec<String> {
+    text.split("ENC[")
+        .skip(1)
+        .map(|rest| format!("ENC[{}]", rest.split(']').next().unwrap()))
+        .collect()
+}
+
+const SRC: &str = "db:\n    password: hunter2\ntoken: abc123\n";
+
+#[test]
+fn set_replaces_in_place() {
+    let fx = Fx::new();
+    fx.yaml(
+        "secrets/staging/app.yaml",
+        "first: 1\n# the password\ndb_password: oldvalue\nlast: z\n",
+    );
+    fx.set("secrets/staging/app.yaml", "db_password", "newvalue")
+        .unwrap();
+    assert_eq!(
+        fx.plain("secrets/staging/app.yaml", Format::Yaml, &fx.ana_id),
+        "first: 1\n# the password\ndb_password: newvalue\nlast: z\n"
+    );
+    // ci can still read it.
+    assert!(
+        fx.plain("secrets/staging/app.yaml", Format::Yaml, &fx.ci_id)
+            .contains("newvalue")
+    );
+}
+
+#[test]
+fn set_appends_and_k8s_stringdata() {
+    let fx = Fx::new();
+    fx.put(
+        "secrets/staging/a.env",
+        Format::Dotenv,
+        "A=1\n",
+        &Rules::sops_default(),
+        &["ana", "ci"],
+    );
+    fx.set("secrets/staging/a.env", "B", "two words").unwrap();
+    assert_eq!(
+        fx.plain("secrets/staging/a.env", Format::Dotenv, &fx.ana_id),
+        "A=1\nB=two words\n"
+    );
+
+    fx.yaml("secrets/staging/plain.yaml", "a: 1\n");
+    fx.set("secrets/staging/plain.yaml", "b", "2").unwrap();
+    assert_eq!(
+        fx.plain("secrets/staging/plain.yaml", Format::Yaml, &fx.ana_id),
+        "a: 1\nb: \"2\"\n"
+    );
+
+    fx.yaml(
+        "secrets/staging/k8s.yaml",
+        "kind: Secret\nmetadata:\n    name: x\nstringData:\n    a: b\n",
+    );
+    fx.set("secrets/staging/k8s.yaml", "c", "d").unwrap();
+    assert_eq!(
+        fx.plain("secrets/staging/k8s.yaml", Format::Yaml, &fx.ana_id),
+        "kind: Secret\nmetadata:\n    name: x\nstringData:\n    a: b\n    c: d\n"
+    );
+
+    fx.yaml(
+        "secrets/staging/k8s2.yaml",
+        "kind: Secret\nmetadata:\n    name: x\n",
+    );
+    fx.set("secrets/staging/k8s2.yaml", "c", "d").unwrap();
+    assert_eq!(
+        fx.plain("secrets/staging/k8s2.yaml", Format::Yaml, &fx.ana_id),
+        "kind: Secret\nmetadata:\n    name: x\nstringData:\n    c: d\n"
+    );
+}
+
+#[test]
+fn set_creates_new_file() {
+    let fx = Fx::new();
+    fx.set("secrets/staging/deep/new.env", "TOKEN", "v1")
+        .unwrap();
+    for id in [&fx.ana_id, &fx.ci_id] {
+        assert_eq!(
+            fx.plain("secrets/staging/deep/new.env", Format::Dotenv, id),
+            "TOKEN=v1\n"
+        );
+    }
+    fx.set("secrets/staging/new.yaml", "k", "v").unwrap();
+    assert_eq!(
+        fx.plain("secrets/staging/new.yaml", Format::Yaml, &fx.ana_id),
+        "k: v\n"
+    );
+    fx.set("secrets/staging/new.json", "k", "v").unwrap();
+    assert!(
+        fx.plain("secrets/staging/new.json", Format::Json, &fx.ana_id)
+            .contains("\"k\"")
+    );
+}
+
+#[test]
+fn set_gives_a_new_data_key() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", SRC);
+    let before = enc_strings(&fx.read("secrets/staging/app.yaml"));
+    fx.set("secrets/staging/app.yaml", "extra", "x").unwrap();
+    let after = enc_strings(&fx.read("secrets/staging/app.yaml"));
+    assert!(before.iter().all(|b| !after.contains(b)));
+}
+
+#[test]
+fn set_refuses_out_of_sync() {
+    let fx = Fx::new();
+    fx.put(
+        "secrets/staging/short.yaml",
+        Format::Yaml,
+        SRC,
+        &Rules::sops_default(),
+        &["ana"],
+    );
+    let before = fx.read("secrets/staging/short.yaml");
+    let err = fx.set("secrets/staging/short.yaml", "x", "y").unwrap_err();
+    assert!(matches!(err, Error::NotInSync { .. }), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("klavo sync"), "{text}");
+    assert!(text.contains("staging"), "{text}");
+    assert_eq!(fx.read("secrets/staging/short.yaml"), before);
+}
+
+#[test]
+fn set_refuses_rules_mismatch() {
+    let fx = Fx::new();
+    let rules = Rules {
+        unencrypted_suffix: Some("_TOKEN".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        "secrets/staging/odd.yaml",
+        Format::Yaml,
+        "a: 1\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    let before = fx.read("secrets/staging/odd.yaml");
+    let err = fx
+        .set("secrets/staging/odd.yaml", "API_TOKEN", "topsecretvalue")
+        .unwrap_err();
+    assert!(matches!(err, Error::NotInSync { .. }), "{err}");
+    let after = fx.read("secrets/staging/odd.yaml");
+    assert_eq!(after, before);
+    assert!(!after.contains("topsecretvalue"));
+}
+
+#[test]
+fn set_refuses_files_klavo_does_not_manage() {
+    let fx = Fx::new();
+    fx.yaml("legacy/old.yaml", SRC);
+    fx.yaml("elsewhere/x.yaml", SRC);
+    for path in ["legacy/old.yaml", "elsewhere/x.yaml", "elsewhere/new.yaml"] {
+        let err = fx.set(path, "k", "v").unwrap_err();
+        assert!(matches!(err, Error::NotKlavos { .. }), "{path}: {err}");
+    }
+    assert!(!fx.repo.path().join("elsewhere/new.yaml").exists());
+    let err = fx.set("secrets/staging/notes.txt", "k", "v").unwrap_err();
+    assert!(matches!(err, Error::UnsupportedFormat { .. }), "{err}");
+    assert!(err.to_string().contains(".yaml"));
+    let err = fx
+        .set("secrets/staging/../../x.yaml", "k", "v")
+        .unwrap_err();
+    assert!(matches!(err, Error::NotKlavos { .. }), "{err}");
+}
+
+#[test]
+fn edit_round_trip() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", SRC);
+    let before = enc_strings(&fx.read("secrets/staging/app.yaml"));
+    let editing = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/app.yaml"))
+        .unwrap();
+    assert_eq!(editing.path, "secrets/staging/app.yaml");
+    assert_eq!(editing.format, Format::Yaml);
+    assert!(!editing.is_new);
+    assert_eq!(&*editing.plain, SRC);
+
+    let changed = editing.plain.replace("abc123", "zzz999");
+    let out = fx.with(|ctx| ops::save(ctx, &editing, &changed)).unwrap();
+    assert_eq!(out, SaveOutcome::Saved);
+
+    let after = enc_strings(&fx.read("secrets/staging/app.yaml"));
+    assert_eq!(before.len(), after.len());
+    assert!(before.iter().all(|b| !after.contains(b)));
+    assert_eq!(
+        fx.plain("secrets/staging/app.yaml", Format::Yaml, &fx.ci_id),
+        "db:\n    password: hunter2\ntoken: zzz999\n"
+    );
+}
+
+#[test]
+fn edit_unchanged_writes_nothing() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", SRC);
+    let before = fx.read("secrets/staging/app.yaml");
+    let editing = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/app.yaml"))
+        .unwrap();
+    let out = fx
+        .with(|ctx| ops::save(ctx, &editing, &editing.plain))
+        .unwrap();
+    assert_eq!(out, SaveOutcome::Unchanged);
+    assert_eq!(fx.read("secrets/staging/app.yaml"), before);
+}
+
+#[test]
+fn edit_invalid_text() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", SRC);
+    let before = fx.read("secrets/staging/app.yaml");
+    let editing = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/app.yaml"))
+        .unwrap();
+    let err = fx
+        .with(|ctx| ops::save(ctx, &editing, "a: [\n"))
+        .unwrap_err();
+    assert!(matches!(err, Error::EditedFileInvalid { .. }), "{err}");
+    assert!(!err.to_string().contains("a: ["), "{err}");
+    assert_eq!(fx.read("secrets/staging/app.yaml"), before);
+}
+
+#[test]
+fn edit_new_file() {
+    let fx = Fx::new();
+    let editing = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/fresh/n.env"))
+        .unwrap();
+    assert!(editing.is_new);
+    assert_eq!(editing.format, Format::Dotenv);
+    // Nothing typed: nothing created.
+    let out = fx
+        .with(|ctx| ops::save(ctx, &editing, &editing.plain))
+        .unwrap();
+    assert_eq!(out, SaveOutcome::Unchanged);
+    assert!(!fx.repo.path().join("secrets/staging/fresh/n.env").exists());
+    let out = fx.with(|ctx| ops::save(ctx, &editing, "K=v\n")).unwrap();
+    assert_eq!(out, SaveOutcome::Saved);
+    assert_eq!(
+        fx.plain("secrets/staging/fresh/n.env", Format::Dotenv, &fx.ci_id),
+        "K=v\n"
+    );
+}
+
+#[test]
+fn edit_refuses_out_of_sync() {
+    let fx = Fx::new();
+    fx.put(
+        "secrets/staging/short.yaml",
+        Format::Yaml,
+        SRC,
+        &Rules::sops_default(),
+        &["ana"],
+    );
+    let err = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/short.yaml"))
+        .unwrap_err();
+    assert!(matches!(err, Error::NotInSync { .. }), "{err}");
+}
+
+#[test]
+fn errors_hold_no_values() {
+    let fx = Fx::new();
+    let rules = Rules {
+        unencrypted_suffix: Some("_TOKEN".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        "secrets/staging/odd.yaml",
+        Format::Yaml,
+        SRC,
+        &rules,
+        &["ana", "ci"],
+    );
+    fx.put(
+        "secrets/staging/short.yaml",
+        Format::Yaml,
+        SRC,
+        &Rules::sops_default(),
+        &["ana"],
+    );
+    fx.yaml("legacy/old.yaml", SRC);
+    fx.yaml("secrets/staging/ok.yaml", SRC);
+    let secret = "pa55w0rd-value";
+    let mut errors: Vec<Error> = Vec::new();
+    for path in [
+        "secrets/staging/odd.yaml",
+        "secrets/staging/short.yaml",
+        "legacy/old.yaml",
+        "secrets/staging/x.txt",
+    ] {
+        errors.push(fx.set(path, "k", secret).unwrap_err());
+        errors.push(fx.with(|ctx| ops::open(ctx, path)).unwrap_err());
+    }
+    let editing = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/ok.yaml"))
+        .unwrap();
+    errors.push(
+        fx.with(|ctx| ops::save(ctx, &editing, &format!("a: [{secret}\n")))
+            .unwrap_err(),
+    );
+    errors.push(
+        fx.with(|ctx| ops::save(ctx, &editing, &format!("sops:\n  x: {secret}\n")))
+            .unwrap_err(),
+    );
+    for e in errors {
+        let text = e.to_string();
+        for value in ["hunter2", "abc123", secret] {
+            assert!(!text.contains(value), "{text}");
+        }
+    }
+}
+
+#[test]
+fn set_refuses_a_key_the_rules_would_leave_in_plain_text() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", "a: 1\n");
+    let before = fx.read("secrets/staging/app.yaml");
+    let err = fx
+        .set(
+            "secrets/staging/app.yaml",
+            "FOO_unencrypted",
+            "leaked-value",
+        )
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert!(err.to_string().contains("unencrypted"), "{err}");
+    assert_eq!(fx.read("secrets/staging/app.yaml"), before);
+
+    // A selector in the group's rule: only `password` keys are encrypted.
+    let rules = Rules {
+        encrypted_regex: Some("^(password)$".into()),
+        ..Rules::default()
+    };
+    let fx = Fx::new();
+    fx.repo.write(
+        ".sops.yaml",
+        &fx.read(".sops.yaml").replace(
+            "    klavo_group: staging\n",
+            "    klavo_group: staging\n    encrypted_regex: ^(password)$\n",
+        ),
+    );
+    fx.repo.git(&["add", "-A"]);
+    fx.repo.git(&["commit", "-m", "rules"]);
+    fx.put(
+        "secrets/staging/sel.yaml",
+        Format::Yaml,
+        "password: x\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    let before = fx.read("secrets/staging/sel.yaml");
+    let err = fx
+        .set("secrets/staging/sel.yaml", "api_key", "leaked-value")
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert_eq!(fx.read("secrets/staging/sel.yaml"), before);
+    fx.set("secrets/staging/sel.yaml", "password", "ok")
+        .unwrap();
+}
+
+#[test]
+fn save_refuses_a_file_that_changed_since_open() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", SRC);
+    let editing = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/app.yaml"))
+        .unwrap();
+    fx.set("secrets/staging/app.yaml", "other", "x").unwrap();
+    let during = fx.read("secrets/staging/app.yaml");
+    let err = fx
+        .with(|ctx| ops::save(ctx, &editing, "token: mine\n"))
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert!(
+        err.to_string().contains("changed while you were editing"),
+        "{err}"
+    );
+    assert_eq!(fx.read("secrets/staging/app.yaml"), during);
+}
+
+/// Adds a selector line to the group's rule in `.sops.yaml` and commits.
+fn add_selector(fx: &Fx, line: &str) {
+    fx.repo.write(
+        ".sops.yaml",
+        &fx.read(".sops.yaml").replace(
+            "    klavo_group: staging\n",
+            &format!("    klavo_group: staging\n    {line}\n"),
+        ),
+    );
+    fx.repo.git(&["add", "-A"]);
+    fx.repo.git(&["commit", "-m", "rules"]);
+}
+
+#[test]
+fn set_checks_comments_the_way_encryption_does() {
+    // A matching comment above the key keeps its value in plain text.
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_comment_regex: leaveplain");
+    let rules = Rules {
+        unencrypted_comment_regex: Some("leaveplain".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        "secrets/staging/c.yaml",
+        Format::Yaml,
+        "# leaveplain\nkey: old\nother: o\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    let before = fx.read("secrets/staging/c.yaml");
+    let err = fx
+        .set("secrets/staging/c.yaml", "key", "leaked-value")
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert_eq!(fx.read("secrets/staging/c.yaml"), before);
+    // A key without the comment is fine.
+    fx.set("secrets/staging/c.yaml", "other", "fine").unwrap();
+    assert!(!fx.read("secrets/staging/c.yaml").contains("fine"));
+
+    // With `encrypted_comment_regex`, only values under a matching comment are encrypted.
+    let fx = Fx::new();
+    add_selector(&fx, "encrypted_comment_regex: enc");
+    let rules = Rules {
+        encrypted_comment_regex: Some("enc".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        "secrets/staging/e.yaml",
+        Format::Yaml,
+        "# enc\nkey: old\nplain: p\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    fx.set("secrets/staging/e.yaml", "key", "new-value")
+        .unwrap();
+    let text = fx.read("secrets/staging/e.yaml");
+    assert!(!text.contains("new-value"));
+    assert!(
+        fx.plain("secrets/staging/e.yaml", Format::Yaml, &fx.ana_id)
+            .contains("key: new-value")
+    );
+    let before = fx.read("secrets/staging/e.yaml");
+    let err = fx.set("secrets/staging/e.yaml", "added", "v").unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert_eq!(fx.read("secrets/staging/e.yaml"), before);
+}
+
+/// A plain file in a group: set and edit name the leak and the way out,
+/// instead of sending the person to `klavo sync`.
+#[test]
+fn plaintext_file_in_a_group_is_refused_with_the_way_out() {
+    let fx = Fx::new();
+    let path = "secrets/staging/plain.yaml";
+    fx.repo.write(path, "token: leaked\n");
+    let expected = Error::PlaintextInGroup { path: path.into() }.to_string();
+    let err = fx.set(path, "token", "new").unwrap_err();
+    assert!(matches!(err, Error::PlaintextInGroup { .. }), "{err}");
+    let err = fx.with(|ctx| ops::open(ctx, path)).unwrap_err();
+    assert!(matches!(err, Error::PlaintextInGroup { .. }), "{err}");
+    assert_eq!(err.to_string(), expected);
+    assert!(
+        expected.contains("klavo set secrets/staging/plain.yaml <KEY>"),
+        "{expected}"
+    );
+    assert!(expected.contains("git history"), "{expected}");
+    assert!(!expected.contains("klavo sync"), "{expected}");
+    assert!(!expected.contains("leaked"), "{expected}");
+}
+
+/// Replaces ana's entry in `.sops.yaml` the way a hand edit would.
+fn hand_edit_ana(fx: &Fx, edit: impl FnOnce(&mut Person)) {
+    let ws = Workspace::find(fx.repo.path()).unwrap();
+    let mut k = ws.load().unwrap().unwrap().klavo().cloned().unwrap();
+    edit(&mut k.people[0]);
+    fx.repo.write(".sops.yaml", &sops_yaml(&k, &["^legacy/"]));
+}
+
+fn swap_ana_age_key(ana: &mut Person) {
+    ana.age = Identity::generate().to_public().to_string();
+}
+
+fn drop_ana_proof(ana: &mut Person) {
+    ana.proof = None;
+}
+
+#[test]
+fn set_refuses_a_new_file_for_an_unproven_key() {
+    for edit in [swap_ana_age_key, drop_ana_proof] {
+        let fx = Fx::new();
+        hand_edit_ana(&fx, edit);
+        let err = fx
+            .set("secrets/staging/new.env", "API_KEY", "v")
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Unproven { names } if names == &["ana"]),
+            "{err}"
+        );
+        assert!(
+            err.to_string()
+                .contains("ask ana to run `klavo onboard` on this branch"),
+            "{err}"
+        );
+        assert!(!fx.repo.path().join("secrets/staging/new.env").exists());
+    }
+}
+
+#[test]
+fn edit_refuses_a_new_file_for_an_unproven_key() {
+    for edit in [swap_ana_age_key, drop_ana_proof] {
+        let fx = Fx::new();
+        hand_edit_ana(&fx, edit);
+        let err = fx
+            .with(|ctx| ops::open(ctx, "secrets/staging/new.env"))
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Unproven { names } if names == &["ana"]),
+            "{err}"
+        );
+        assert!(!fx.repo.path().join("secrets/staging/new.env").exists());
+    }
+}
+
+/// A file that is in sync (the key is as it was, only its proof is gone) is
+/// refused too.
+#[test]
+fn set_and_edit_refuse_an_existing_file_for_an_unproven_key() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", SRC);
+    hand_edit_ana(&fx, drop_ana_proof);
+    let before = fx.read("secrets/staging/app.yaml");
+    let err = fx
+        .set("secrets/staging/app.yaml", "token", "x")
+        .unwrap_err();
+    assert!(matches!(err, Error::Unproven { .. }), "{err}");
+    let err = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/app.yaml"))
+        .unwrap_err();
+    assert!(matches!(err, Error::Unproven { .. }), "{err}");
+    assert_eq!(fx.read("secrets/staging/app.yaml"), before);
+}
+
+/// Only the people in the file's group count.
+#[test]
+fn an_unproven_person_outside_the_group_does_not_block_a_write() {
+    let fx = Fx::new();
+    let (mut ben, _) = person("ben", 2);
+    ben.proof = None;
+    let ws = Workspace::find(fx.repo.path()).unwrap();
+    let mut k = ws.load().unwrap().unwrap().klavo().cloned().unwrap();
+    k.add_person(ben).unwrap();
+    fx.repo.write(".sops.yaml", &sops_yaml(&k, &["^legacy/"]));
+    fx.set("secrets/staging/new.env", "K", "v").unwrap();
+}

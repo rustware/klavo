@@ -1,6 +1,11 @@
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod agent_server;
+pub mod child;
 pub mod fake_agent;
+pub mod repo;
+pub mod secrets;
 
 use std::path::PathBuf;
 

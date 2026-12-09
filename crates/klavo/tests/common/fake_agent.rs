@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Calls {
     pub sign: usize,
+    pub list: usize,
 }
 
 pub struct FakeAgent {
@@ -58,6 +59,7 @@ impl FakeAgent {
         let mut out = Vec::new();
         match r.u8() {
             Ok(wire::REQUEST_IDENTITIES) => {
+                self.calls.lock().unwrap().list += 1;
                 out.push(wire::IDENTITIES_ANSWER);
                 wire::put_u32(&mut out, self.keys.len() as u32);
                 for k in &self.keys {
@@ -116,6 +118,25 @@ pub fn fixture_key() -> PrivateKey {
 pub fn seeded_key(seed: u8) -> PrivateKey {
     let kp = Ed25519Keypair::from_seed(&[seed; 32]);
     PrivateKey::new(kp.into(), format!("key-{seed}")).unwrap()
+}
+
+/// The proof Klavo lists with a person: `key`'s SSH signature (sshsig,
+/// namespace `klavo.dev/age-binding`, SHA-512) of `klavo age key binding
+/// v1\n<age>`, as the base64 of the signature on one line.
+pub fn proof(key: &PrivateKey, age: &str) -> String {
+    let msg = format!("klavo age key binding v1\n{age}");
+    let sig = ssh_key::SshSig::sign(
+        key,
+        "klavo.dev/age-binding",
+        ssh_key::HashAlg::Sha512,
+        msg.as_bytes(),
+    )
+    .unwrap();
+    sig.to_pem(ssh_key::LineEnding::LF)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect()
 }
 
 /// A valid Ed25519 signature of `data` by `key` whose nonce differs from the

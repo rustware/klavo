@@ -12,7 +12,7 @@ const NOT_SEP: &str = r"[^/\\]";
 
 fn bad(glob: &str, reason: &str) -> Error {
     Error::BadGlob {
-        glob: glob.to_string(),
+        glob: crate::term::clean_line(glob).into_owned(),
         reason: reason.to_string(),
     }
 }
@@ -25,7 +25,7 @@ fn segments(glob: &str) -> Result<Vec<&str>, Error> {
     if glob.starts_with('/') {
         return Err(bad(
             glob,
-            "paths are relative to the repository; drop the leading `/`",
+            "patterns are relative to the directory that holds .sops.yaml; drop the leading `/`",
         ));
     }
     if let Some(c) = glob

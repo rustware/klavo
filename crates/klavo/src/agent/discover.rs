@@ -90,7 +90,7 @@ pub fn candidates(
         if !is_pipe(&location) && !location.exists() {
             continue;
         }
-        let key = std::fs::canonicalize(&location).unwrap_or_else(|_| location.clone());
+        let key = dunce::canonicalize(&location).unwrap_or_else(|_| location.clone());
         if seen.contains(&key) {
             continue;
         }

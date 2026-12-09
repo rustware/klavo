@@ -1,0 +1,495 @@
+mod common;
+
+use age::x25519::Identity;
+use common::child::{child_command, sha256_hex};
+use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
+use common::repo::TempRepo;
+use common::secrets::{encrypt_for_keys, sops_yaml};
+use klavo::Error;
+use klavo::agent::{Agent, AgentKey, AgentKind};
+use klavo::config::{Group, Klavo, Machine, Person};
+use klavo::key::derive;
+use klavo::ops::Ctx;
+use klavo::ops::run::{self, Env};
+use klavo::prompt::NoPrompt;
+use klavo::unlock::Unlock;
+use klavo::workspace::Workspace;
+use klavo_sops::{Format, PlainDoc, Rules};
+use zeroize::Zeroizing;
+
+/// The test binary re-invoked by `spawn_scrubs_and_exits`.
+#[test]
+fn child_helper() {
+    common::child::child_helper();
+}
+
+fn agent_key(k: &ssh_key::PrivateKey) -> AgentKey {
+    AgentKey {
+        blob: k.public_key().to_bytes().unwrap(),
+        comment: k.comment().into(),
+    }
+}
+
+fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, std::sync::Arc<std::sync::Mutex<Calls>>) {
+    let fake = FakeAgent::new(keys);
+    let calls = fake.calls.clone();
+    (
+        Agent::new(AgentKind::EnvSocket, "test".into(), Box::new(fake)),
+        calls,
+    )
+}
+
+fn person(name: &str, seed: u8) -> (Person, Identity) {
+    let key = seeded_key(seed);
+    let (mut a, _) = agent_with(vec![key.clone()]);
+    let derived = derive(&mut a, &agent_key(&key)).unwrap();
+    (
+        Person {
+            name: name.into(),
+            proof: Some(proof(&key, &derived.recipient)),
+            ssh: derived.ssh,
+            age: derived.recipient,
+        },
+        derived.identity,
+    )
+}
+
+/// ana (key 1), ben (key 2) and machine ci. `staging` = ana + ben + ci;
+/// `prod` = ci only. Files are encrypted by `put` for the keys it is given.
+struct Fx {
+    repo: TempRepo,
+    ana: String,
+    ben: String,
+    ci: String,
+}
+
+impl Fx {
+    fn new() -> Fx {
+        let (ana, _) = person("ana", 1);
+        let (ben, _) = person("ben", 2);
+        let ci = Identity::generate().to_public().to_string();
+        let fx = Fx {
+            repo: TempRepo::new(),
+            ana: ana.age.clone(),
+            ben: ben.age.clone(),
+            ci: ci.clone(),
+        };
+        let mut k = Klavo::new();
+        k.add_person(ana).unwrap();
+        k.add_person(ben).unwrap();
+        k.add_machine(Machine {
+            name: "ci".into(),
+            age: ci,
+        })
+        .unwrap();
+        for (name, path, members) in [
+            ("staging", "secrets/staging/**", vec!["ana", "ben", "ci"]),
+            ("prod", "secrets/prod/**", vec!["ci"]),
+            ("ops", "secrets/ops/**", vec!["ana", "ci"]),
+        ] {
+            k.add_group(Group {
+                name: name.into(),
+                paths: vec![path.into()],
+                members: members.into_iter().map(String::from).collect(),
+            })
+            .unwrap();
+        }
+        fx.repo.write(".sops.yaml", &sops_yaml(&k, &[]));
+        fx.repo.git(&["add", "-A"]);
+        fx.repo.git(&["commit", "-m", "config"]);
+        fx
+    }
+
+    fn put(&self, path: &str, format: Format, src: &str, who: &[&str]) {
+        let keys: Vec<String> = who
+            .iter()
+            .map(|w| match *w {
+                "ana" => self.ana.clone(),
+                "ben" => self.ben.clone(),
+                "ci" => self.ci.clone(),
+                other => panic!("nobody named {other}"),
+            })
+            .collect();
+        self.repo.write(
+            path,
+            &encrypt_for_keys(format, src, &Rules::sops_default(), &keys),
+        );
+    }
+
+    fn yaml(&self, path: &str, src: &str) {
+        self.put(path, Format::Yaml, src, &["ana", "ben", "ci"]);
+    }
+
+    /// Runs `env_for` as the person whose SSH key has this seed.
+    fn env_as(&self, seed: u8, groups: &[&str]) -> Result<Env, Error> {
+        let ws = Workspace::find(self.repo.path()).unwrap();
+        let (a, _) = agent_with(vec![seeded_key(seed)]);
+        let mut unlock = Unlock::new(vec![a], vec![], vec![], false);
+        let mut prompt = NoPrompt;
+        let mut ctx = Ctx {
+            ws: &ws,
+            unlock: &mut unlock,
+            prompt: &mut prompt,
+            key: None,
+            now: time::OffsetDateTime::UNIX_EPOCH,
+        };
+        let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
+        run::env_for(&mut ctx, &groups)
+    }
+
+    fn env(&self, groups: &[&str]) -> Result<Env, Error> {
+        self.env_as(1, groups)
+    }
+}
+
+fn var<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
+    env.vars
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+fn doc(format: Format, src: &str) -> PlainDoc {
+    PlainDoc::parse(format, src).unwrap()
+}
+
+fn values(format: Format, src: &str) -> (Vec<(String, Zeroizing<String>)>, Vec<String>) {
+    run::values_of(&doc(format, src), "f").unwrap()
+}
+
+fn get<'a>(vars: &'a [(String, Zeroizing<String>)], name: &str) -> &'a str {
+    vars.iter().find(|(n, _)| n == name).unwrap().1.as_str()
+}
+
+#[test]
+fn dotenv_values() {
+    let (vars, _) = values(
+        Format::Dotenv,
+        "A=\"x y\"\nB='$z'\nC=plain  \nD=\"l1\\nl2\"\n",
+    );
+    assert_eq!(get(&vars, "A"), "x y");
+    assert_eq!(get(&vars, "B"), "$z");
+    assert_eq!(get(&vars, "C"), "plain");
+    assert_eq!(get(&vars, "D"), "l1\nl2");
+}
+
+#[test]
+fn flat_yaml_and_k8s() {
+    let (vars, notes) = values(Format::Yaml, "port: 5432\ndebug: true\nnested:\n    a: 1\n");
+    assert_eq!(get(&vars, "port"), "5432");
+    assert_eq!(get(&vars, "debug"), "true");
+    assert_eq!(vars.len(), 2);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("nested"));
+
+    let (vars, _) = values(
+        Format::Yaml,
+        "apiVersion: v1\nkind: Secret\ndata:\n    T: aGk=\nstringData:\n    S: s\n",
+    );
+    assert_eq!(get(&vars, "T"), "hi");
+    assert_eq!(get(&vars, "S"), "s");
+    assert_eq!(vars.len(), 2);
+
+    // 0xff 0xfe is not UTF-8.
+    let (vars, notes) = values(Format::Yaml, "kind: Secret\ndata:\n    BIN: //4=\n");
+    assert!(vars.is_empty());
+    assert!(notes.iter().any(|n| n.contains("BIN")));
+}
+
+#[test]
+fn denied_names() {
+    for name in [
+        "path",
+        "Ld_Preload",
+        "HTTPS_PROXY",
+        "node_options",
+        "SOPS_AGE_KEY",
+        "KLAVO_AGE_KEY",
+    ] {
+        assert!(run::denied(name), "{name}");
+    }
+    for name in ["DATABASE_URL", "PATHS", "MY_LD_X"] {
+        assert!(!run::denied(name), "{name}");
+    }
+}
+
+#[test]
+fn denied_name_stops_run() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/a.yaml", "NODE_OPTIONS: supersecretvalue\n");
+    let err = fx.env(&[]).unwrap_err();
+    assert!(matches!(&err, Error::DeniedName { name, .. } if name == "NODE_OPTIONS"));
+    let msg = err.to_string();
+    assert!(msg.contains("secrets/staging/a.yaml"));
+    assert!(!msg.contains("supersecretvalue"));
+}
+
+#[test]
+fn conflict_names_both_files() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/a.yaml", "TOKEN: valueone\n");
+    fx.yaml("secrets/staging/b.yaml", "TOKEN: valuetwo\n");
+    let err = fx.env(&[]).unwrap_err();
+    let Error::NameConflict { name, files } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(name, "TOKEN");
+    let mut got = [files.0.clone(), files.1.clone()];
+    got.sort();
+    assert_eq!(got, ["secrets/staging/a.yaml", "secrets/staging/b.yaml"]);
+    let msg = err.to_string();
+    assert!(!msg.contains("valueone") && !msg.contains("valuetwo"));
+}
+
+#[test]
+fn unusable_names_refused() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/a.yaml", "\"A=B\": sekrit1\n");
+    let err = fx.env(&[]).unwrap_err();
+    assert!(matches!(err, Error::BadEnvName { .. }), "{err:?}");
+    assert!(!err.to_string().contains("sekrit1"));
+
+    let (name_err, value_err) = (
+        run::values_of(&doc(Format::Yaml, "\"\": x\n"), "f").unwrap_err(),
+        run::values_of(&doc(Format::Yaml, "K: \"a\\0b\"\n"), "f").unwrap_err(),
+    );
+    assert!(matches!(name_err, Error::BadEnvName { .. }));
+    assert!(matches!(&value_err, Error::BadEnvValue { name, .. } if name == "K"));
+}
+
+#[test]
+fn groups_narrow() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/a.yaml", "S: staging\n");
+    fx.put("secrets/prod/a.yaml", Format::Yaml, "P: prod\n", &["ci"]);
+
+    // ana is not in prod, so prod's file is never read.
+    fx.put(
+        "secrets/ops/a.yaml",
+        Format::Yaml,
+        "O: ops\n",
+        &["ana", "ci"],
+    );
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "S"), Some("staging"));
+    assert_eq!(var(&env, "O"), Some("ops"));
+    assert_eq!(var(&env, "P"), None);
+
+    let env = fx.env(&["staging"]).unwrap();
+    assert_eq!(var(&env, "S"), Some("staging"));
+    assert_eq!(var(&env, "O"), None);
+    assert_eq!(env.vars.len(), 1);
+
+    let err = fx.env(&["prod"]).unwrap_err();
+    assert!(matches!(&err, Error::NotAMemberOf { group } if group == "prod"));
+}
+
+#[test]
+fn needs_sync_message() {
+    let fx = Fx::new();
+    // ben was added to staging, but the file is still encrypted for ana and ci.
+    fx.put(
+        "secrets/staging/a.yaml",
+        Format::Yaml,
+        "S: staging\n",
+        &["ana", "ci"],
+    );
+    let err = fx.env_as(2, &[]).unwrap_err();
+    let Error::NeedsSyncForRun { path, group, you } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "{you} can't decrypt `{path}` yet: they were added to *{group}* but the file hasn't been re-encrypted. Someone in *{group}* needs to run `klavo sync`."
+        )
+    );
+    assert_eq!(
+        (path.as_str(), group.as_str(), you.as_str()),
+        ("secrets/staging/a.yaml", "staging", "ben")
+    );
+}
+
+#[test]
+fn needs_sync_but_decryptable_is_used_with_a_note() {
+    let fx = Fx::new();
+    // ana can read it, but it lacks ben (a member).
+    fx.put(
+        "secrets/staging/a.yaml",
+        Format::Yaml,
+        "S: staging\n",
+        &["ana", "ci"],
+    );
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "S"), Some("staging"));
+    let note = env
+        .notes
+        .iter()
+        .find(|n| n.contains("secrets/staging/a.yaml"))
+        .expect("a note names the file");
+    assert!(note.contains("klavo sync"));
+    assert!(!note.contains("staging\n"));
+}
+
+#[test]
+fn plaintext_and_unreadable_stop_run() {
+    let fx = Fx::new();
+    fx.repo.write("secrets/staging/plain.yaml", "S: leakme\n");
+    let err = fx.env(&[]).unwrap_err();
+    assert!(err.to_string().contains("secrets/staging/plain.yaml"));
+    assert!(!err.to_string().contains("leakme"));
+    std::fs::remove_file(fx.repo.path().join("secrets/staging/plain.yaml")).unwrap();
+
+    fx.repo.write("secrets/staging/bad.yaml", "key: [leakme\n");
+    let err = fx.env(&[]).unwrap_err();
+    assert!(err.to_string().contains("secrets/staging/bad.yaml"));
+    assert!(!err.to_string().contains("leakme"));
+}
+
+#[test]
+fn non_age_skipped_with_note_and_unknown_recipients_used() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/kms.yaml",
+        &common::secrets::encrypt_with_kms("K: v\n", &[&Identity::generate()]),
+    );
+    let stranger = Identity::generate().to_public().to_string();
+    let keys = vec![fx.ana.clone(), fx.ben.clone(), fx.ci.clone(), stranger];
+    fx.repo.write(
+        "secrets/staging/extra.yaml",
+        &encrypt_for_keys(Format::Yaml, "X: used\n", &Rules::sops_default(), &keys),
+    );
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "X"), Some("used"));
+    assert_eq!(var(&env, "K"), None);
+    assert!(env.notes.iter().any(|n| n.contains("kms.yaml")));
+}
+
+#[test]
+fn spawn_scrubs_and_exits() {
+    let out = std::env::temp_dir().join(format!("kt-child-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    // Removes the variables again, even if an assertion fails.
+    struct Scrub;
+    impl Drop for Scrub {
+        fn drop(&mut self) {
+            for name in ["KLAVO_AGE_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"] {
+                // SAFETY: no other test in this binary reads these names.
+                unsafe { std::env::remove_var(name) };
+            }
+        }
+    }
+    let _scrub = Scrub;
+    for name in ["KLAVO_AGE_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"] {
+        // SAFETY: no other test in this binary reads these names.
+        unsafe { std::env::set_var(name, "not-a-real-key") };
+    }
+    let secret = "s3cret value";
+    let z = |s: &str| Zeroizing::new(s.to_string());
+    let env = Env {
+        vars: vec![
+            ("KLAVO_TEST_CHILD".into(), z("1")),
+            ("KLAVO_TEST_CHILD_VAR".into(), z("DB_PASSWORD")),
+            ("KLAVO_TEST_CHILD_OUT".into(), z(out.to_str().unwrap())),
+            ("DB_PASSWORD".into(), z(secret)),
+        ],
+        notes: vec![],
+    };
+    let code = run::spawn(&child_command(), env).unwrap();
+    assert_eq!(code, 7);
+    let report = std::fs::read_to_string(&out).unwrap();
+    assert!(report.contains("KLAVO_AGE_KEY=unset"), "{report}");
+    assert!(report.contains("SOPS_AGE_KEY=unset"), "{report}");
+    assert!(report.contains("SOPS_AGE_KEY_FILE=unset"), "{report}");
+    assert!(
+        report.contains(&format!("VAR_SHA256={}", sha256_hex(secret))),
+        "{report}"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn spawn_missing_command() {
+    let env = Env {
+        vars: vec![],
+        notes: vec![],
+    };
+    let err = run::spawn(&["klavo-no-such-command-xyz".into()], env).unwrap_err();
+    assert!(matches!(&err, Error::CommandNotFound { cmd } if cmd == "klavo-no-such-command-xyz"));
+}
+
+#[cfg(unix)]
+#[test]
+fn spawn_maps_a_signal_to_128_plus_its_number() {
+    let env = Env {
+        vars: vec![],
+        notes: vec![],
+    };
+    let cmd = ["sh".into(), "-c".into(), "kill -TERM $$".into()];
+    assert_eq!(run::spawn(&cmd, env).unwrap(), 143);
+}
+
+#[test]
+fn file_in_other_format_is_skipped_with_a_note() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", "X: used\n");
+    let keys = vec![fx.ana.clone(), fx.ben.clone(), fx.ci.clone()];
+    fx.repo.write(
+        "secrets/staging/tls.key",
+        &common::secrets::sops_binary("key\n", &keys),
+    );
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "X"), Some("used"));
+    assert!(
+        env.notes
+            .iter()
+            .any(|n| n.contains("secrets/staging/tls.key") && n.contains("skipped")),
+        "{:?}",
+        env.notes
+    );
+}
+
+#[test]
+fn plaintext_file_in_a_group_stops_run_with_the_way_out() {
+    let fx = Fx::new();
+    fx.repo.write("secrets/staging/plain.yaml", "S: leakme\n");
+    let err = fx.env(&[]).unwrap_err();
+    assert!(
+        matches!(&err, Error::PlaintextInGroup { path } if path == "secrets/staging/plain.yaml"),
+        "{err}"
+    );
+}
+
+/// On Windows, `npm`, `npx`, `yarn` and `code` are `.cmd` files, which
+/// `std::process::Command` doesn't find: Klavo looks them up itself.
+#[test]
+fn windows_programs_resolve_through_path_and_pathext() {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    let path = OsStr::new(r#"C:\bin;;"C:\Program Files\nodejs""#);
+    let pathext = OsStr::new(".COM;.EXE;.BAT;.CMD");
+    let node = Path::new(r"C:\Program Files\nodejs");
+    let bin = Path::new(r"C:\bin");
+    let files = [
+        node.join("npm.CMD"),
+        node.join("node.EXE"),
+        bin.join("node.EXE"),
+    ];
+    let exists = |p: &Path| files.iter().any(|f| f == p);
+    let find = |name: &str, ext: Option<&OsStr>| {
+        run::windows_program(OsStr::new(name), Some(path), ext, &exists)
+    };
+    assert_eq!(find("npm", Some(pathext)), Some(node.join("npm.CMD")));
+    // The first directory on PATH wins, as in cmd.exe.
+    assert_eq!(find("node", Some(pathext)), Some(bin.join("node.EXE")));
+    // Without PATHEXT, Windows's default list.
+    assert_eq!(find("npm", None), Some(node.join("npm.CMD")));
+    // Names with an extension or a directory are left to Windows.
+    for given in ["npm.cmd", r"C:\x\npm", "./npm", "missing"] {
+        assert_eq!(find(given, Some(pathext)), None::<PathBuf>, "{given}");
+    }
+    assert_eq!(
+        run::windows_program(OsStr::new("npm"), None, Some(pathext), &exists),
+        None
+    );
+}

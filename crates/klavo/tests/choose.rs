@@ -22,6 +22,7 @@ fn person(name: &str, k: &ssh_key::PrivateKey) -> Person {
         name: name.into(),
         ssh: key(k).public_line(),
         age: "age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw".into(),
+        proof: None,
     }
 }
 
