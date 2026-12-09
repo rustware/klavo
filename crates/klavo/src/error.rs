@@ -116,6 +116,28 @@ pub enum Error {
         ".sops.yaml writes creation_rules as `[ … ]`; rewrite it as a list with one `- ` item per line so Klavo can add its rules"
     )]
     FlowRules,
+    /// Klavo works inside a git repository.
+    #[error("this isn't a git repository: run Klavo inside one, or create one with `git init`")]
+    NotARepo,
+    /// Files Klavo is about to change have uncommitted changes.
+    #[error("commit or stash your changes to: {}", files.join(", "))]
+    Dirty { files: Vec<String> },
+    /// Running git failed.
+    #[error("git couldn't {action}: {reason}")]
+    Git { action: String, reason: String },
+    /// There is no `.sops.yaml` to work with.
+    #[error("there is no .sops.yaml here: run `klavo init`")]
+    NoSopsYaml,
+    /// `.sops.yaml` has no `klavo:` section.
+    #[error("this `.sops.yaml` isn't set up for Klavo yet: run `klavo init`")]
+    NoKlavoSection,
+    /// Reading or writing a file failed.
+    #[error("can't access {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 fn suggestion(s: &Option<String>) -> String {

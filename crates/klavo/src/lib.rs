@@ -6,8 +6,10 @@
 pub mod agent;
 pub mod config;
 mod error;
+pub mod git;
 pub mod key;
 pub mod suggest;
 pub mod term;
+pub mod workspace;
 
 pub use error::Error;
