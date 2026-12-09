@@ -45,7 +45,7 @@ jobs:
           KLAVO_AGE_KEY: ${{ secrets.KLAVO_AGE_KEY }}
 ```
 
-The first `klavo` command in a fresh runner that needs `sops` downloads it: about 50 MB, checked against a hash pinned in Klavo. On a runner without network access, cache `~/.klavo` between runs, or put the release file in a folder on the runner and set `KLAVO_SOPS_MIRROR` to that folder's full path: Klavo checks the file against the pinned hash and installs it. You can also install `sops` 3.13.0 or newer yourself and point `KLAVO_SOPS` at it. `KLAVO_SOPS_MIRROR` can also be the URL of your own mirror. See [Environment variables](commands.md#environment-variables).
+The first `klavo` command in a fresh runner that needs `sops` downloads it: about 50 MB, checked against a hash pinned in Klavo. On a runner without network access, cache `~/.klavo` between runs, or put the release file in a folder on the runner and set `KLAVO_SOPS_MIRROR` to that folder's full path: Klavo checks the file against the pinned hash and installs it. You can also install `sops` 3.13.2 or newer yourself and point `KLAVO_SOPS` at it. `KLAVO_SOPS_MIRROR` can also be the URL of your own mirror. See [Environment variables](commands.md#environment-variables).
 
 Give each environment its own machine and group: a CI key that can read staging secrets shouldn't be able to read production ones.
 

@@ -338,7 +338,7 @@ pub enum Error {
     /// The pinned `sops` couldn't be downloaded. `from` is where Klavo
     /// tried, `url` the official release file.
     #[error(
-        "Klavo needs sops {version} and couldn't get it from {from}: {cause}. Download {url} yourself, put it in a folder, and run the command again with KLAVO_SOPS_MIRROR=<that folder's full path>: Klavo checks its SHA-256 ({sha256}) and installs it. Or set KLAVO_SOPS to the path of your own sops 3.13.0 or newer."
+        "Klavo needs sops {version} and couldn't get it from {from}: {cause}. Download {url} yourself, put it in a folder, and run the command again with KLAVO_SOPS_MIRROR=<that folder's full path>: Klavo checks its SHA-256 ({sha256}) and installs it. Or set KLAVO_SOPS to the path of your own sops 3.13.2 or newer."
     )]
     SopsDownload {
         version: String,
@@ -359,12 +359,12 @@ pub enum Error {
     },
     /// `KLAVO_SOPS` doesn't name a usable `sops`.
     #[error(
-        "KLAVO_SOPS points at {path}, which can't be used: {problem}. Set KLAVO_SOPS to a sops 3.13.0 or newer, or unset it so Klavo installs its own."
+        "KLAVO_SOPS points at {path}, which can't be used: {problem}. Set KLAVO_SOPS to a sops 3.13.2 or newer, or unset it so Klavo installs its own."
     )]
     SopsOverride { path: String, problem: String },
     /// There is no pinned `sops` for this computer.
     #[error(
-        "Klavo has no sops download for {os} on {arch}: install sops 3.13.0 or newer yourself, then set KLAVO_SOPS to its path."
+        "Klavo has no sops download for {os} on {arch}: install sops 3.13.2 or newer yourself, then set KLAVO_SOPS to its path."
     )]
     SopsUnsupportedPlatform { os: String, arch: String },
     /// Reading or writing a file failed.

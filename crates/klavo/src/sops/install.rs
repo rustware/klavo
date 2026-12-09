@@ -340,7 +340,7 @@ fn remove_stale_parts(dir: &Path) {
 }
 
 /// Checks the `sops` the user chose with `KLAVO_SOPS`: it must run and be
-/// 3.13.0 or newer. Each path is checked once per process.
+/// 3.13.2 or newer. Each path is checked once per process.
 pub fn from_override(path: &Path) -> Result<PathBuf, Error> {
     static CHECKED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
     let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());

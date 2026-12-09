@@ -10,8 +10,9 @@ pub struct Pin {
     pub sha256: &'static str,
 }
 
-/// The oldest `sops` Klavo accepts through `KLAVO_SOPS`.
-pub const MINIMUM: &str = "3.13.0";
+/// The oldest `sops` Klavo accepts through `KLAVO_SOPS`. sops 3.13.0 and
+/// 3.13.1 wrote INI metadata over several lines, which Klavo refuses to read.
+pub const MINIMUM: &str = "3.13.2";
 
 const VERSION: &str = "3.13.3";
 

@@ -127,7 +127,7 @@ fn download_failure_explains_manual_install() {
         assert!(text.contains("KLAVO_SOPS_MIRROR=<"), "{text}");
         assert!(text.contains(pin.sha256), "{text}");
         assert!(
-            text.contains("KLAVO_SOPS to the path of your own sops 3.13.0 or newer"),
+            text.contains("KLAVO_SOPS to the path of your own sops 3.13.2 or newer"),
             "{text}"
         );
         // Placing the file there by hand gives a sops that can't run.
@@ -384,7 +384,7 @@ fn override_requires_3_13_or_newer() {
         let err = from_override(&old).unwrap_err();
         assert!(matches!(err, Error::SopsOverride { .. }), "{err}");
         let text = err.to_string();
-        assert!(text.contains("3.12.9") && text.contains("3.13.0"), "{text}");
+        assert!(text.contains("3.12.9") && text.contains("3.13.2"), "{text}");
     }
 }
 

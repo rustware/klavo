@@ -28,12 +28,12 @@ jobs:
 
   sops-minimum:
     # The oldest sops Klavo accepts through KLAVO_SOPS.
-    name: Test (ubuntu-latest, sops 3.13.0)
+    name: Test (ubuntu-latest, sops 3.13.2)
     runs-on: ubuntu-latest
     env:
-      SOPS_VERSION: 3.13.0
-      # The official release's SHA-256 for sops-v3.13.0.linux.amd64.
-      SOPS_SHA256: f2e5ed5e57376789b0e12793adc848e54c2338906e51392246dd03461b320157
+      SOPS_VERSION: 3.13.2
+      # The official release's SHA-256 for sops-v3.13.2.linux.amd64.
+      SOPS_SHA256: 154dfe4cd70554bdd82b98e4cd4acf191d43d01ead6f00a73477aa44c4ac42ef
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
