@@ -11,8 +11,16 @@ use klavo::ops::{self, Ctx};
 use klavo::prompt::NoPrompt;
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
-use similar::{ChangeTag, TextDiff};
 use std::sync::{Arc, Mutex};
+
+const README: &str = "# Secrets
+
+The files in this directory are encrypted with [SOPS](https://github.com/getsops/sops). Who can read them is set in `.sops.yaml` and managed with [Klavo](https://klavo.dev).
+
+- Install Klavo: `npm i -g klavo` or `cargo install klavo`.
+- Get access: run `klavo onboard` and open the pull request it links to. Someone who already has access finishes it with `klavo sync`.
+- Run your app with these secrets: `klavo run -- <command>`.
+";
 
 type Spy = Arc<Mutex<Calls>>;
 
@@ -77,12 +85,22 @@ fn run<T>(
     unlock: &mut Unlock,
     f: impl FnOnce(&mut Ctx) -> Result<T, Error>,
 ) -> Result<T, Error> {
+    run_key(repo, unlock, None, f)
+}
+
+fn run_key<T>(
+    repo: &TempRepo,
+    unlock: &mut Unlock,
+    key: Option<&str>,
+    f: impl FnOnce(&mut Ctx) -> Result<T, Error>,
+) -> Result<T, Error> {
     let ws = Workspace::find(repo.path()).unwrap();
     let mut prompt = NoPrompt;
     let mut ctx = Ctx {
         ws: &ws,
         unlock,
         prompt: &mut prompt,
+        key,
         now: time::OffsetDateTime::UNIX_EPOCH,
     };
     f(&mut ctx)
@@ -128,10 +146,7 @@ fn init_new_repo() {
     assert_eq!(sops, SopsYaml::new_file(&expected).unwrap());
 
     let readme = std::fs::read_to_string(repo.path().join("secrets/README.md")).unwrap();
-    assert!(
-        readme.starts_with("# Secrets\n\nThe files in this directory are encrypted with [SOPS]")
-    );
-    assert!(readme.ends_with("`klavo run -- <command>`.\n"));
+    assert_eq!(readme, README);
     assert_eq!(calls.lock().unwrap().sign, 2);
     assert_eq!(done.published.branch.as_deref(), Some("klavo/init"));
     assert!(done.published.pushed);
@@ -157,12 +172,8 @@ fn init_adopts_existing() {
     run(&repo, &mut u, |ctx| ops::init(ctx, Some("ana"), false)).unwrap();
 
     let after = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
-    let removed: Vec<_> = TextDiff::from_lines(&before, &after)
-        .iter_all_changes()
-        .filter(|c| c.tag() == ChangeTag::Delete)
-        .map(|c| c.value().to_string())
-        .collect();
-    assert!(removed.is_empty(), "{removed:?}");
+    // Klavo's section goes in front; everything else is untouched.
+    assert!(after.ends_with(&before), "{after}");
     let k = klavo_on_disk(&repo);
     assert_eq!(k.people, vec![person("ana", 1)]);
     assert!(k.groups.is_empty());
@@ -184,7 +195,7 @@ fn onboard_adds_and_grants() {
     let (mut u, calls) = unlock_with(&[2]);
     let groups = vec!["staging".to_string()];
     let done = run(&repo, &mut u, |ctx| {
-        ops::onboard(ctx, &groups, Some("ben"), None, false)
+        ops::onboard(ctx, &groups, Some("ben"), false)
     })
     .unwrap();
     let k = klavo_on_disk(&repo);
@@ -207,7 +218,7 @@ fn onboard_replaces_keys() {
 
     let (mut u, _) = unlock_with(&[2]);
     run(&repo, &mut u, |ctx| {
-        ops::onboard(ctx, &[], Some("ben"), None, false)
+        ops::onboard(ctx, &[], Some("ben"), false)
     })
     .unwrap();
     let k = klavo_on_disk(&repo);
@@ -221,10 +232,7 @@ fn onboard_replaces_keys() {
 fn onboard_with_nothing_new_is_refused() {
     let (repo, _) = team();
     let (mut u, _) = unlock_with(&[1]);
-    let err = run(&repo, &mut u, |ctx| {
-        ops::onboard(ctx, &[], None, None, false)
-    })
-    .unwrap_err();
+    let err = run(&repo, &mut u, |ctx| ops::onboard(ctx, &[], None, false)).unwrap_err();
     assert!(matches!(err, Error::NothingToDo { .. }), "{err}");
     assert!(branches(&repo).is_empty());
 }
@@ -233,7 +241,7 @@ fn onboard_with_nothing_new_is_refused() {
 fn whoami_round_trips() {
     let (repo, _) = team();
     let (mut u, calls) = unlock_with(&[1]);
-    let me = run(&repo, &mut u, ops::whoami).unwrap();
+    let me = run(&repo, &mut u, |ctx| ops::whoami(ctx, None)).unwrap();
     assert_eq!(me.name, "ana");
     assert_eq!(ops::parse_whoami(&me.to_string()).unwrap(), me);
     assert_eq!(calls.lock().unwrap().sign, 1);
@@ -363,4 +371,28 @@ fn key_check_and_show() {
     let mut u = Unlock::new(vec![a], vec![], vec![], false);
     let err = run(&repo, &mut u, ops::key_check).unwrap_err();
     assert!(matches!(err, Error::NotDeterministic { .. }), "{err}");
+}
+
+#[test]
+fn whoami_uses_the_given_name() {
+    let (repo, _) = team();
+    let (mut u, _) = unlock_with(&[2]);
+    let me = run(&repo, &mut u, |ctx| ops::whoami(ctx, Some("ben"))).unwrap();
+    assert_eq!(me.name, "ben");
+    assert_eq!(me.age, person("ben", 2).age);
+    let (mut u, _) = unlock_with(&[2]);
+    let err = run(&repo, &mut u, |ctx| ops::whoami(ctx, Some("Ben B"))).unwrap_err();
+    assert!(matches!(err, Error::BadName { .. }), "{err}");
+}
+
+#[test]
+fn ctx_key_picks_among_unlisted_keys() {
+    let repo = TempRepo::new();
+    let want = agent_key(&seeded_key(2)).fingerprint();
+    let (mut u, calls) = unlock_with(&[1, 2]);
+    let err = run(&repo, &mut u, ops::key_show).unwrap_err();
+    assert!(matches!(err, Error::NeedsFlag { .. }), "{err}");
+    let age = run_key(&repo, &mut u, Some(&want), ops::key_show).unwrap();
+    assert_eq!(age, person("ben", 2).age);
+    assert_eq!(calls.lock().unwrap().sign, 1);
 }

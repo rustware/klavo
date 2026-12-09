@@ -19,5 +19,7 @@ pub struct Ctx<'a> {
     pub ws: &'a Workspace,
     pub unlock: &'a mut Unlock,
     pub prompt: &'a mut dyn Prompt,
+    /// The fingerprint of the SSH key to use (`--key`), if one was named.
+    pub key: Option<&'a str>,
     pub now: time::OffsetDateTime,
 }

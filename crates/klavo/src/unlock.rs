@@ -157,6 +157,17 @@ impl Unlock {
         Ok(derived)
     }
 
+    /// The error for "nothing can unlock", naming the agents that couldn't be reached.
+    pub fn no_key(&self) -> Error {
+        Error::NoKey {
+            unreachable: self
+                .unreachable
+                .iter()
+                .map(|u| format!("{}: {}", clean(&u.location), clean(&u.reason)))
+                .collect(),
+        }
+    }
+
     /// The keys that can decrypt: in machine mode the environment keys;
     /// otherwise the derived key (if you have an SSH key) and then the
     /// environment keys, which hold sops's default key file.
@@ -173,13 +184,7 @@ impl Unlock {
         }
         ids.extend(self.env.iter().cloned());
         if ids.is_empty() {
-            return Err(Error::NoKey {
-                unreachable: self
-                    .unreachable
-                    .iter()
-                    .map(|u| format!("{}: {}", clean(&u.location), clean(&u.reason)))
-                    .collect(),
-            });
+            return Err(self.no_key());
         }
         Ok(ids)
     }

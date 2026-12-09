@@ -26,8 +26,8 @@ The files in this directory are encrypted with [SOPS](https://github.com/getsops
 ";
 
 /// A name made from the user name: lowercase, anything else becomes `-`.
-fn name_from_user(user: &str) -> Option<String> {
-    let name: String = user
+fn default_name_from(user: Option<&str>) -> Option<String> {
+    let name: String = user?
         .to_lowercase()
         .chars()
         .map(|c| {
@@ -41,25 +41,37 @@ fn name_from_user(user: &str) -> Option<String> {
     valid_name(&name).then_some(name)
 }
 
-fn default_name() -> Result<String, Error> {
-    let var = if cfg!(windows) { "USERNAME" } else { "USER" };
-    std::env::var(var)
-        .ok()
-        .and_then(|u| name_from_user(&u))
-        .ok_or(Error::NoName)
+/// The name to use: the one given, else your listed one, else one made
+/// from the user name.
+fn pick_name(
+    given: Option<&str>,
+    listed: Option<&str>,
+    user: Option<&str>,
+) -> Result<String, Error> {
+    if let Some(name) = given {
+        return if valid_name(name) {
+            Ok(name.to_string())
+        } else {
+            Err(Error::BadName {
+                name: clean(name).into_owned(),
+            })
+        };
+    }
+    match listed {
+        Some(name) => Ok(name.to_string()),
+        None => default_name_from(user).ok_or(Error::NoName),
+    }
 }
 
-/// Your key, as found in the agents. `preferred` is a fingerprint.
-fn resolve_me(ctx: &mut Ctx, people: &[Person], preferred: Option<&str>) -> Result<Me, Error> {
-    let found = ctx.unlock.me(people, preferred, &mut *ctx.prompt)?;
-    found.ok_or_else(|| Error::NoKey {
-        unreachable: ctx
-            .unlock
-            .unreachable()
-            .iter()
-            .map(|u| format!("{}: {}", clean(&u.location), clean(&u.reason)))
-            .collect(),
-    })
+fn user_name() -> Option<String> {
+    std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok()
+}
+
+/// Your key, as found in the agents (`ctx.key` narrows the search).
+fn resolve_me(ctx: &mut Ctx, people: &[Person]) -> Result<Me, Error> {
+    let key = ctx.key;
+    let found = ctx.unlock.me(people, key, &mut *ctx.prompt)?;
+    found.ok_or_else(|| ctx.unlock.no_key())
 }
 
 /// What a person's key line says: their name, SSH key and age key.
@@ -110,15 +122,12 @@ pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
 
 /// Who you are: your listed name (or one made from your user name) and
 /// keys. One approval.
-pub fn whoami(ctx: &mut Ctx) -> Result<WhoAmI, Error> {
+pub fn whoami(ctx: &mut Ctx, name: Option<&str>) -> Result<WhoAmI, Error> {
     let people = optional_people(ctx)?;
-    let me = resolve_me(ctx, &people, None)?;
+    let me = resolve_me(ctx, &people)?;
     let derived = ctx.unlock.derive(&me, &people, false)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
-    let name = match me.name {
-        Some(name) => name,
-        None => default_name()?,
-    };
+    let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
     Ok(WhoAmI { name, ssh, age })
 }
 
@@ -160,13 +169,10 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
     }
     ensure_clean(ctx, &paths, no_commit)?;
 
-    let me = resolve_me(ctx, &[], None)?;
+    let me = resolve_me(ctx, &[])?;
     let derived = ctx.unlock.derive(&me, &[], true)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
-    let name = match name {
-        Some(n) => n.to_string(),
-        None => default_name()?,
-    };
+    let name = pick_name(name, None, user_name().as_deref())?;
 
     let mut klavo = Klavo::new();
     klavo.add_person(Person {
@@ -207,19 +213,14 @@ pub fn onboard(
     ctx: &mut Ctx,
     groups: &[String],
     name: Option<&str>,
-    key: Option<&str>,
     no_commit: bool,
 ) -> Result<Changed, Error> {
     let people = current_klavo(ctx)?.people;
     ensure_clean(ctx, &[SOPS_YAML.to_string()], no_commit)?;
-    let me = resolve_me(ctx, &people, key)?;
+    let me = resolve_me(ctx, &people)?;
     let derived = ctx.unlock.derive(&me, &people, true)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
-    let name = match (name, &me.name) {
-        (Some(n), _) => n.to_string(),
-        (None, Some(listed)) => listed.clone(),
-        (None, None) => default_name()?,
-    };
+    let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
     let meta = ChangeMeta {
         action: "onboard".into(),
         name: name.clone(),
@@ -331,7 +332,7 @@ pub fn key_list(ctx: &mut Ctx) -> Result<KeyList, Error> {
 /// Signs twice and checks that the agent gives the same answer. Two approvals.
 pub fn key_check(ctx: &mut Ctx) -> Result<(), Error> {
     let people = optional_people(ctx)?;
-    let me = resolve_me(ctx, &people, None)?;
+    let me = resolve_me(ctx, &people)?;
     ctx.unlock.derive(&me, &people, true)?;
     Ok(())
 }
@@ -340,6 +341,43 @@ pub fn key_check(ctx: &mut Ctx) -> Result<(), Error> {
 /// approval.
 pub fn key_show(ctx: &mut Ctx) -> Result<String, Error> {
     let people = optional_people(ctx)?;
-    let me = resolve_me(ctx, &people, None)?;
+    let me = resolve_me(ctx, &people)?;
     Ok(ctx.unlock.derive(&me, &people, false)?.recipient.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_name_follows_the_rules() {
+        let name = |u: &str| default_name_from(Some(u));
+        assert_eq!(name("Jan"), Some("jan".into()));
+        assert_eq!(name("jan.de Vries"), Some("jan-de-vries".into()));
+        assert_eq!(name("a_b-c9"), Some("a_b-c9".into()));
+        assert_eq!(name("1jan"), None);
+        assert_eq!(name(""), None);
+        assert_eq!(name("true"), None);
+        assert_eq!(name(&"x".repeat(33)), None);
+        assert_eq!(default_name_from(None), None);
+    }
+
+    #[test]
+    fn pick_name_order_and_failure() {
+        assert_eq!(
+            pick_name(Some("ben"), Some("ana"), Some("jo")).unwrap(),
+            "ben"
+        );
+        assert_eq!(pick_name(None, Some("ana"), Some("jo")).unwrap(), "ana");
+        assert_eq!(pick_name(None, None, Some("Jo")).unwrap(), "jo");
+        assert!(matches!(
+            pick_name(None, None, Some("1")),
+            Err(Error::NoName)
+        ));
+        assert!(matches!(pick_name(None, None, None), Err(Error::NoName)));
+        assert!(matches!(
+            pick_name(Some("Ben"), None, Some("jo")),
+            Err(Error::BadName { .. })
+        ));
+    }
 }
