@@ -519,10 +519,14 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
     } else {
         1
     };
+    // `--yes` asks nothing: unknown keys stay unless `--drop-unknown`.
+    let unknown = plan.files.iter().any(|f| !f.unknown.is_empty());
     let mut drop_unknown = drop_flag;
-    if !drop_unknown && ctx.prompt.interactive() && plan.files.iter().any(|f| !f.unknown.is_empty())
-    {
+    if unknown && !drop_unknown && !yes && ctx.prompt.interactive() {
         drop_unknown = ctx.prompt.confirm("Drop these keys Klavo doesn't know?")?;
+    }
+    if unknown && !drop_unknown {
+        println!("Keeping the keys Klavo doesn't know (`--drop-unknown` drops them).");
     }
     let n = render::files_to_write(&plan, drop_unknown);
     if n == 0 {

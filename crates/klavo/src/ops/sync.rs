@@ -491,6 +491,14 @@ pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
     survey(ctx).map(|(plan, _)| plan)
 }
 
+impl FilePlan {
+    /// Whether [`apply`] writes this file. A file whose only change would
+    /// be dropping unknown keys is left alone unless they are dropped.
+    pub fn is_written(&self, drop_unknown: bool) -> bool {
+        writes(self, drop_unknown).is_some()
+    }
+}
+
 /// Whether `apply` writes this file, and whether with a new data key.
 fn writes(f: &FilePlan, drop_unknown: bool) -> Option<bool> {
     let drops = drop_unknown && !f.unknown.is_empty();

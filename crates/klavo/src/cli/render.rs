@@ -76,7 +76,7 @@ pub fn changed(c: &Changed) -> (String, bool) {
         let name = clean_line(rest.split("'s keys").next().unwrap_or(rest));
         let _ = writeln!(
             out,
-            "Replaced {name}'s keys. If you aren't {name}, don't merge this: close the pull request and run `klavo onboard --name <your name>`.\n"
+            "Warning: replaced {name}'s keys. If you aren't {name}, don't merge this: close the pull request and run `klavo onboard --name <your name>`.\n"
         );
     }
     let _ = writeln!(out, "{}", sentence(&c.summary));
@@ -332,9 +332,7 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
 pub fn files_to_write(plan: &SyncPlan, drop_unknown: bool) -> usize {
     plan.files
         .iter()
-        .filter(|f| {
-            f.new_data_key || !f.gains.is_empty() || (drop_unknown && !f.unknown.is_empty())
-        })
+        .filter(|f| f.is_written(drop_unknown))
         .count()
 }
 

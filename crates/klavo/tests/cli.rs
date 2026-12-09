@@ -526,3 +526,57 @@ fn sync_plan_names_former_members_and_unknown_keys() {
         "{text}"
     );
 }
+
+#[test]
+fn file_count_follows_what_apply_writes() {
+    let plan_file = |gains: usize, rotate: bool, unknown: bool| FilePlan {
+        path: "p".into(),
+        group: "g".into(),
+        gains: (0..gains)
+            .map(|_| person("ben", "SHA256:x", "age1ben"))
+            .collect(),
+        loses: vec![],
+        unknown: if unknown {
+            vec!["age1u".into()]
+        } else {
+            vec![]
+        },
+        new_data_key: rotate,
+        rules_change: false,
+    };
+    // Only unknown keys: written only when they are dropped.
+    assert!(!plan_file(0, false, true).is_written(false));
+    assert!(plan_file(0, false, true).is_written(true));
+    assert!(plan_file(1, false, false).is_written(false));
+    assert!(plan_file(0, true, false).is_written(false));
+    assert!(!plan_file(0, false, false).is_written(true));
+}
+
+#[test]
+fn sync_without_terminal_keeps_unknown_keys_and_says_so() {
+    let fx = Fx::new();
+    let stranger = Team::pub_of(&fx.team.stranger);
+    let ana = Team::pub_of(&fx.team.ana);
+    let ci = Team::pub_of(&fx.team.ci);
+    fx.repo.write(
+        "secrets/staging/b.env",
+        &common::secrets::encrypt_for_keys(
+            Format::Dotenv,
+            "Y=1\n",
+            &Rules::sops_default(),
+            &[ana, ci, stranger.clone()],
+        ),
+    );
+    fx.repo.git(&["add", "-A"]);
+    fx.repo.git(&["commit", "-m", "b"]);
+    let out = fx.klavo(&["sync", "--yes"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.stdout.contains(&stranger), "{}", out.stdout);
+    assert!(out.stdout.contains("--drop-unknown"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("Nothing to re-encrypt."),
+        "{}",
+        out.stdout
+    );
+    assert!(fx.read("secrets/staging/b.env").contains(&stranger));
+}

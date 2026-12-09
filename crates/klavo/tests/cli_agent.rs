@@ -203,3 +203,19 @@ fn whoami_and_key_commands() {
     assert!(who.stdout.trim_end().ends_with(show.stdout.trim()));
     ana.klavo_ok(&["key", "check"], "");
 }
+
+#[test]
+fn onboard_replacing_someones_keys_warns_first() {
+    let repo = TempRepo::new();
+    let ana = Person::new(repo.path(), 1);
+    ana.klavo_ok(&["init", "--name", "ana", "--no-commit"], "");
+    ana.git(&["add", "-A"]);
+    ana.git(&["commit", "-m", "klavo"]);
+    let other = Person::new(repo.path(), 3);
+    let out = other.klavo_ok(&["onboard", "--name", "ana", "--no-commit"], "");
+    assert!(
+        out.stdout.starts_with("Warning: replaced ana's keys."),
+        "{}",
+        out.stdout
+    );
+}
