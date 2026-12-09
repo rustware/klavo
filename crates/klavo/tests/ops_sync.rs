@@ -13,7 +13,9 @@ use klavo::files::FileState;
 use klavo::key::derive;
 use klavo::ops::{self, Access, Ctx, MemberKind, SyncPlan};
 use klavo::prompt::NoPrompt;
-use klavo::sops::{LazySops, Sops, SopsFailure};
+#[cfg(unix)]
+use klavo::sops::Sops;
+use klavo::sops::{LazySops, SopsFailure};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
 use klavo_sops::{Format, Metadata, PlainDoc, Rules};
