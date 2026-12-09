@@ -69,7 +69,7 @@ pub struct AgeKeys(Zeroizing<String>);
 impl AgeKeys {
     pub fn from_identities(identities: &[age::x25519::Identity]) -> AgeKeys {
         use age::secrecy::ExposeSecret;
-        let mut joined = Zeroizing::new(String::new());
+        let mut joined = Zeroizing::new(String::with_capacity(identities.len() * 80));
         for (i, identity) in identities.iter().enumerate() {
             if i > 0 {
                 joined.push('\n');
@@ -305,7 +305,7 @@ impl Sops {
         let mut err_pipe = child.stderr.take().expect("stderr is piped");
         let in_pipe = child.stdin.take();
 
-        let (status, stdout, stderr) = std::thread::scope(|scope| {
+        let (status, stdout, stderr, sent) = std::thread::scope(|scope| {
             let out = scope.spawn(move || read_zeroizing(&mut out_pipe, size_hint));
             let err = scope.spawn(move || {
                 let mut buf = Vec::new();
@@ -315,27 +315,56 @@ impl Sops {
                 let _ = std::io::copy(&mut err_pipe, &mut std::io::sink());
                 buf
             });
-            if let (Some(mut pipe), Some(data)) = (in_pipe, stdin) {
-                scope.spawn(move || {
-                    // A `sops` that stops reading early shows up in its exit status.
-                    let _ = pipe.write_all(data);
-                });
-            }
+            let writer = match (in_pipe, stdin) {
+                (Some(mut pipe), Some(data)) => Some(scope.spawn(move || pipe.write_all(data))),
+                _ => None,
+            };
             let status = child.wait();
+            let panicked = || std::io::Error::other("a reader thread panicked");
             (
                 status,
-                out.join().unwrap_or_default(),
+                out.join().unwrap_or_else(|_| Err(panicked())),
                 err.join().unwrap_or_default(),
+                match writer {
+                    Some(w) => w.join().unwrap_or_else(|_| Err(panicked())),
+                    None => Ok(()),
+                },
             )
         });
         let status = status.map_err(|e| SopsFailure::Failed {
             detail: format!("can't wait for sops: {e}"),
         })?;
-        if status.success() {
-            return Ok(stdout);
-        }
-        Err(classify(status.code(), &String::from_utf8_lossy(&stderr)))
+        outcome(
+            status.success(),
+            status.code(),
+            &String::from_utf8_lossy(&stderr),
+            stdout,
+            sent,
+        )
     }
+}
+
+/// What a finished call comes to. A failed `sops` is explained by its own
+/// stderr; if it exited cleanly, a pipe that broke on Klavo's side still
+/// fails the call, so a short read or write is never taken for a result.
+/// Only the error kind is reported, never any data.
+fn outcome(
+    success: bool,
+    code: Option<i32>,
+    stderr: &str,
+    stdout: std::io::Result<Zeroizing<Vec<u8>>>,
+    sent: std::io::Result<()>,
+) -> Result<Zeroizing<Vec<u8>>, SopsFailure> {
+    if !success {
+        return Err(classify(code, stderr));
+    }
+    let out = stdout.map_err(|e| SopsFailure::Failed {
+        detail: format!("couldn't read sops's output: {:?}", e.kind()),
+    })?;
+    sent.map_err(|e| SopsFailure::Failed {
+        detail: format!("couldn't send the input to sops: {:?}", e.kind()),
+    })?;
+    Ok(out)
 }
 
 fn text_of(bytes: Zeroizing<Vec<u8>>) -> Result<String, SopsFailure> {
@@ -347,13 +376,15 @@ fn text_of(bytes: Zeroizing<Vec<u8>>) -> Result<String, SopsFailure> {
 /// Reads everything into a buffer that is wiped when dropped. When it fills
 /// up, the data moves to a bigger wiped buffer and the old one is wiped, so
 /// no stray copy is left behind.
-fn read_zeroizing(reader: &mut impl Read, hint: usize) -> Zeroizing<Vec<u8>> {
+fn read_zeroizing(reader: &mut impl Read, hint: usize) -> std::io::Result<Zeroizing<Vec<u8>>> {
     let mut out = Zeroizing::new(Vec::with_capacity(hint.max(4096)));
     let mut chunk = Zeroizing::new([0u8; 16 * 1024]);
     loop {
         let n = match reader.read(&mut chunk[..]) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
         };
         if out.capacity() - out.len() < n {
             let mut bigger = Zeroizing::new(Vec::with_capacity(out.capacity() * 2 + n));
@@ -362,7 +393,7 @@ fn read_zeroizing(reader: &mut impl Read, hint: usize) -> Zeroizing<Vec<u8>> {
         }
         out.extend_from_slice(&chunk[..n]);
     }
-    out
+    Ok(out)
 }
 
 fn classify(code: Option<i32>, stderr: &str) -> SopsFailure {
@@ -422,4 +453,54 @@ pub fn resolve(on_download: &mut dyn FnMut(&pin::Pin, u64)) -> Result<Sops, Erro
         on_download(&release, size)
     })?;
     Ok(Sops::at(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    fn bytes(text: &str) -> std::io::Result<Zeroizing<Vec<u8>>> {
+        Ok(Zeroizing::new(text.as_bytes().to_vec()))
+    }
+
+    #[test]
+    fn a_read_error_after_a_clean_exit_fails_the_call() {
+        let broken = Err(Error::new(ErrorKind::UnexpectedEof, "secret-ish text"));
+        let err = outcome(true, Some(0), "", broken, Ok(())).unwrap_err();
+        let SopsFailure::Failed { detail } = err else {
+            panic!("expected Failed")
+        };
+        assert!(detail.contains("UnexpectedEof") && !detail.contains("secret"));
+    }
+
+    #[test]
+    fn a_write_error_after_a_clean_exit_fails_the_call() {
+        let sent = Err(Error::from(ErrorKind::BrokenPipe));
+        assert!(matches!(
+            outcome(true, Some(0), "", bytes("x"), sent),
+            Err(SopsFailure::Failed { .. })
+        ));
+    }
+
+    #[test]
+    fn sops_own_failure_wins_over_pipe_errors() {
+        let sent = Err(Error::from(ErrorKind::BrokenPipe));
+        let read = Err(Error::from(ErrorKind::UnexpectedEof));
+        let err = outcome(false, Some(1), "bad thing happened", read, sent).unwrap_err();
+        assert_eq!(
+            err,
+            SopsFailure::Failed {
+                detail: "bad thing happened".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_clean_run_returns_the_output() {
+        assert_eq!(
+            &**outcome(true, Some(0), "", bytes("ok"), Ok(())).unwrap(),
+            b"ok"
+        );
+    }
 }
