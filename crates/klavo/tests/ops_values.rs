@@ -899,29 +899,116 @@ fn tampered_file_says_restore_with_git() {
     assert_eq!(fx.read(path), tampered);
 }
 
+const SENTINEL: &str = "SENTINEL-VALUE-42";
+
+/// A `sops` that prints `stderr` and fails, as sops does when it quotes
+/// the plaintext it was given.
+#[cfg(unix)]
+fn failing_sops(dir: &std::path::Path, stderr: &str) -> Sops {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(format!("sops-{}", stderr.len()));
+    std::fs::write(&path, format!("#!/bin/sh\necho '{stderr}' >&2\nexit 1\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Sops::at(path)
+}
+
+/// What sops says on stderr: some messages quote the plaintext.
+#[cfg(unix)]
+fn sops_messages() -> [String; 2] {
+    [
+        format!("could not do it: {SENTINEL}"),
+        format!("Error unmarshalling file: key-value delimiter not found: {SENTINEL}"),
+    ]
+}
+
+const ENCRYPT_FAILED: &str = "run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues";
+
+#[cfg(unix)]
 #[test]
 fn a_failing_sops_says_run_again_and_where_to_report() {
     let fx = Fx::new();
-    let missing = fx.repo.path().join("no-sops-here");
-    let err = fx
-        .with_sops(&mut LazySops::ready(Sops::at(missing)), |ctx| {
-            ops::set(
-                ctx,
-                "secrets/staging/new.env",
-                "K",
-                Zeroizing::new("v".into()),
+    let dir = tempfile::tempdir().unwrap();
+    for message in sops_messages() {
+        let err = fx
+            .with_sops(
+                &mut LazySops::ready(failing_sops(dir.path(), &message)),
+                |ctx| {
+                    ops::set(
+                        ctx,
+                        "secrets/staging/new.env",
+                        "K",
+                        Zeroizing::new("v".into()),
+                    )
+                },
             )
-        })
-        .unwrap_err();
+            .unwrap_err();
+        assert!(matches!(err, Error::CantUse { .. }), "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.contains(&format!(
+                "sops couldn't encrypt it as dotenv: {ENCRYPT_FAILED}"
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains(SENTINEL), "{shown}");
+        assert!(!shown.contains("klavo edit"), "{shown}");
+        assert!(!fx.repo.path().join("secrets/staging/new.env").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_sops_never_shows_its_message_when_saving() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.ini";
+    fx.put(
+        path,
+        Format::Ini,
+        "A = 1\n",
+        &Rules::sops_default(),
+        &["ana", "ci"],
+    );
+    let before = fx.read(path);
+    let editing = fx.with(|ctx| ops::open(ctx, path)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let [other, unreadable] = sops_messages();
+    let save = |message: &str| {
+        fx.with_sops(
+            &mut LazySops::ready(failing_sops(dir.path(), message)),
+            |ctx| ops::save(ctx, &editing, "A = 2\n"),
+        )
+        .unwrap_err()
+    };
+    let err = save(&other);
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
     let shown = err.to_string();
-    assert!(shown.contains("sops couldn't encrypt it: "), "{shown}");
     assert!(
-        shown.contains(
-            "run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"
-        ),
+        shown.contains(&format!(
+            "sops couldn't encrypt it as ini: {ENCRYPT_FAILED}"
+        )),
         "{shown}"
     );
-    assert!(!fx.repo.path().join("secrets/staging/new.env").exists());
+    assert!(!shown.contains(SENTINEL), "{shown}");
+    // sops couldn't read the text: the edit-again loop takes over.
+    let err = save(&unreadable);
+    assert!(matches!(err, Error::EditedFileInvalid { .. }), "{err}");
+    assert!(!err.to_string().contains(SENTINEL), "{err}");
+    assert_eq!(fx.read(path), before);
+}
+
+/// On first use `sops` may have to be downloaded: that happens, and can
+/// fail, before anyone types a secret into the editor.
+#[test]
+fn edit_resolves_sops_before_the_editor_opens() {
+    let fx = Fx::new();
+    let asked = Cell::new(false);
+    let err = fx
+        .with_sops(&mut never_resolved(&asked), |ctx| {
+            ops::open(ctx, "secrets/staging/brand-new.env")
+        })
+        .unwrap_err();
+    assert!(asked.get());
+    assert!(err.to_string().contains("sops was asked for"), "{err}");
 }
 
 #[test]

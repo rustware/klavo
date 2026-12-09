@@ -391,7 +391,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
                 });
             }
             Err(Refused::Sops(failure)) => {
-                return Err(crypt::sops_error(&file.path, "decrypt", failure));
+                return Err(crypt::decrypt_error(&file.path, failure));
             }
         };
         let doc = std::str::from_utf8(&plain)

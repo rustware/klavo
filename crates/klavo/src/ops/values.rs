@@ -10,7 +10,7 @@ use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, Scalar, SopsFile};
 use zeroize::Zeroizing;
 
 use super::Ctx;
-use super::crypt::{self, Refused};
+use super::crypt::{self, Plain, Refused};
 use super::sync::require_proofs;
 use crate::Error;
 use crate::config::Person;
@@ -200,7 +200,7 @@ fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<Zeroizing<String>, Erro
         ),
         // The file is encrypted for exactly its group: a key that isn't
         // one of its recipients isn't in the group.
-        Refused::Sops(failure) => crypt::sops_error(&t.path, "decrypt", failure),
+        Refused::Sops(failure) => crypt::decrypt_error(&t.path, failure),
     })?;
     match std::str::from_utf8(&plain) {
         Ok(text) => Ok(Zeroizing::new(text.to_owned())),
@@ -230,13 +230,14 @@ fn decrypt_doc(ctx: &mut Ctx, t: &Target) -> Result<PlainDoc, Error> {
 }
 
 /// Encrypts with a new data key for the group, and checks what `sops` made.
-fn encrypt(ctx: &mut Ctx, t: &Target, plain: &str) -> Result<String, Error> {
+fn encrypt(ctx: &mut Ctx, t: &Target, plain: &str, source: Plain) -> Result<String, Error> {
     let sops = ctx.sops.get()?.clone();
     crypt::encrypt(
         &sops,
         &t.path,
         t.format,
         plain.as_bytes(),
+        source,
         &t.recipients,
         &t.rules,
     )
@@ -280,7 +281,7 @@ pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> R
     }
     let plain = Zeroizing::new(doc.to_string());
     drop(doc);
-    let text = encrypt(ctx, &t, &plain)?;
+    let text = encrypt(ctx, &t, &plain, Plain::Built)?;
     // Whether the rules encrypt this value depends on the comments around
     // it, so ask the encryption itself. Empty values are never encrypted.
     let file = SopsFile::parse(t.format, &text).map_err(|_| Error::SopsOutput {
@@ -365,6 +366,9 @@ fn string_data(top: &mut Vec<Entry>) -> Option<&mut Vec<Entry>> {
 /// Opens a file for editing: its decrypted text, or nothing for a new file.
 pub fn open(ctx: &mut Ctx, path: &str) -> Result<Editing, Error> {
     let t = guard(ctx, path, Command::Edit)?;
+    // `sops` is found (or downloaded) now, so that can't fail after
+    // someone typed secrets into the editor.
+    ctx.sops.get()?;
     let plain = decrypt_existing(ctx, &t)?;
     Ok(Editing {
         is_new: t.existing.is_none(),
@@ -394,7 +398,7 @@ pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome,
             "it changed while you were editing: run `klavo edit` again",
         ));
     }
-    let encrypted = encrypt(ctx, &t, &plain)?;
+    let encrypted = encrypt(ctx, &t, &plain, Plain::Edited)?;
     ctx.ws.write(&t.path, &encrypted)?;
     Ok(SaveOutcome::Saved)
 }

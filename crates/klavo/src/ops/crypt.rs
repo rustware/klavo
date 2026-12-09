@@ -13,7 +13,7 @@ use klavo_sops::{Format, Metadata, Node, Rules};
 use zeroize::Zeroizing;
 
 use crate::Error;
-use crate::sops::{AgeKeys, Sops, SopsFailure};
+use crate::sops::{AgeKeys, Sops, SopsFailure, type_name};
 use crate::term::clean_line;
 
 /// Why a file wasn't decrypted.
@@ -75,26 +75,48 @@ pub(super) fn decrypt(
         .map_err(Refused::Sops)
 }
 
+/// Where the plaintext handed to [`encrypt`] comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Plain {
+    /// Klavo built it from a document it parsed.
+    Built,
+    /// Someone typed it in the editor.
+    Edited,
+}
+
 /// `plain` encrypted for `recipients` under `rules`, after checking that
 /// this is what `sops` produced. `path` only names the file in errors.
+///
+/// sops's messages about its input can quote that input, which is
+/// plaintext, so they never go into an error: a failure gets fixed text.
 pub(super) fn encrypt(
     sops: &Sops,
     path: &str,
     format: Format,
     plain: &[u8],
+    source: Plain,
     recipients: &[String],
     rules: &Rules,
 ) -> Result<String, Error> {
     let text = match sops.encrypt(plain, format, recipients, rules) {
         Ok(text) => text,
-        // sops's message quotes the line it couldn't read, which can hold a
-        // value: say what, never where.
-        Err(SopsFailure::Failed { detail }) if detail.contains("unmarshal") => {
+        // sops couldn't read what was typed: say so, so it can be fixed.
+        Err(SopsFailure::Failed { detail })
+            if source == Plain::Edited && detail.contains("unmarshal") =>
+        {
             return Err(Error::EditedFileInvalid {
                 reason: format!("sops can't read it as {}", format_name(format)),
             });
         }
-        Err(failure) => return Err(sops_error(path, "encrypt", failure)),
+        Err(_) => {
+            return Err(Error::CantUse {
+                path: clean_line(path).into_owned(),
+                reason: format!(
+                    "sops couldn't encrypt it as {}: run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues",
+                    type_name(format)
+                ),
+            });
+        }
     };
     check_output(format, &text, recipients, rules).map_err(|reason| Error::SopsOutput {
         path: clean_line(path).into_owned(),
@@ -129,9 +151,9 @@ fn check_output(
 /// What to tell someone none of whose keys is a recipient of the file.
 pub(super) const NOT_A_RECIPIENT: &str = "none of your keys is one of its recipients, so you aren't in its group: ask a member to add you with `klavo grant` and run `klavo sync`";
 
-/// The error for a failed `sops` call on `path`; `action` is `decrypt` or
-/// `encrypt`.
-pub(super) fn sops_error(path: &str, action: &str, failure: SopsFailure) -> Error {
+/// The error for a failed `sops decrypt` of `path`. Its input is
+/// ciphertext, so sops's own message may be shown.
+pub(super) fn decrypt_error(path: &str, failure: SopsFailure) -> Error {
     let shown = clean_line(path).into_owned();
     let reason = match failure {
         SopsFailure::NotARecipient => NOT_A_RECIPIENT.to_string(),
@@ -141,7 +163,7 @@ pub(super) fn sops_error(path: &str, action: &str, failure: SopsFailure) -> Erro
         SopsFailure::Failed { detail } => {
             let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
             format!(
-                "sops couldn't {action} it: {}; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues",
+                "sops couldn't decrypt it: {}; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues",
                 detail.trim_end_matches('.')
             )
         }
@@ -257,7 +279,7 @@ mod tests {
 
     #[test]
     fn failures_say_what_to_do() {
-        let text = |f| sops_error("s/a.yaml", "decrypt", f).to_string();
+        let text = |f| decrypt_error("s/a.yaml", f).to_string();
         assert!(text(SopsFailure::Tampered).contains("`git checkout -- s/a.yaml`"));
         assert!(text(SopsFailure::NotARecipient).contains("klavo grant"));
         let failed = text(SopsFailure::Failed {
