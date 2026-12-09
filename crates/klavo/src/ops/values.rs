@@ -165,11 +165,15 @@ fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<PlainDoc, Error> {
     }
 }
 
-/// Encrypts with a new data key for the group, and writes the file.
+/// Encrypts with a new data key for the group.
+fn encrypt(ctx: &Ctx, t: &Target, doc: &PlainDoc) -> Result<SopsFile, Error> {
+    SopsFile::encrypt(doc, &t.rules, &t.recipients, ctx.now)
+        .map_err(|e| cant_use(&t.path, sops_reason(&e)))
+}
+
+/// Encrypts and writes the file.
 fn write(ctx: &Ctx, t: &Target, doc: &PlainDoc) -> Result<(), Error> {
-    let file = SopsFile::encrypt(doc, &t.rules, &t.recipients, ctx.now)
-        .map_err(|e| cant_use(&t.path, sops_reason(&e)))?;
-    ctx.ws.write(&t.path, &file.to_string())
+    ctx.ws.write(&t.path, &encrypt(ctx, t, doc)?.to_string())
 }
 
 /// Sets one top-level value (in a Kubernetes Secret: under `stringData`).
@@ -190,17 +194,6 @@ pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> R
         ));
     };
     let k8s = t.format != Format::Dotenv && is_k8s_secret(top);
-    let key_path: Vec<String> = if k8s {
-        vec!["stringData".into(), name.into()]
-    } else {
-        vec![name.into()]
-    };
-    if !t.rules.value_encrypted(&key_path) {
-        return Err(cant_use(
-            path,
-            "the group's rules would leave that key unencrypted: use a name they encrypt",
-        ));
-    }
     let entries = if k8s {
         string_data(top).ok_or_else(|| cant_use(path, "its `stringData` isn't a set of keys"))?
     } else {
@@ -214,7 +207,39 @@ pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> R
         Some(Entry::Pair(_, existing)) => *existing = node,
         _ => entries.push(Entry::Pair(name.to_string(), node)),
     }
-    write(ctx, &t, &doc)
+    let file = encrypt(ctx, &t, &doc)?;
+    // Whether the rules encrypt this value depends on the comments around
+    // it, so ask the encryption itself. Empty values are never encrypted.
+    if !value.is_empty() && !stored_encrypted(&file.tree, k8s, name) {
+        return Err(cant_use(
+            path,
+            "the group's rules would leave that key unencrypted: use a name they encrypt",
+        ));
+    }
+    ctx.ws.write(&t.path, &file.to_string())
+}
+
+/// Whether the top-level `name` (under `stringData` for a Kubernetes
+/// Secret) holds an encrypted value.
+fn stored_encrypted(tree: &Node, k8s: bool, name: &str) -> bool {
+    fn find<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
+        let Node::Map(entries) = node else {
+            return None;
+        };
+        entries.iter().find_map(|e| match e {
+            Entry::Pair(k, v) if k == key => Some(v),
+            _ => None,
+        })
+    }
+    let holder = if k8s {
+        find(tree, "stringData")
+    } else {
+        Some(tree)
+    };
+    matches!(
+        holder.and_then(|h| find(h, name)),
+        Some(Node::Scalar(Scalar::Str(v))) if v.starts_with("ENC[")
+    )
 }
 
 fn valid_name(format: Format, name: &str) -> bool {

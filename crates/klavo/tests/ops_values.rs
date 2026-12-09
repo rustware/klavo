@@ -529,3 +529,70 @@ fn save_refuses_a_file_that_changed_since_open() {
     );
     assert_eq!(fx.read("secrets/staging/app.yaml"), during);
 }
+
+/// Adds a selector line to the group's rule in `.sops.yaml` and commits.
+fn add_selector(fx: &Fx, line: &str) {
+    fx.repo.write(
+        ".sops.yaml",
+        &fx.read(".sops.yaml").replace(
+            "    klavo_group: staging\n",
+            &format!("    klavo_group: staging\n    {line}\n"),
+        ),
+    );
+    fx.repo.git(&["add", "-A"]);
+    fx.repo.git(&["commit", "-m", "rules"]);
+}
+
+#[test]
+fn set_checks_comments_the_way_encryption_does() {
+    // A matching comment above the key keeps its value in plain text.
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_comment_regex: leaveplain");
+    let rules = Rules {
+        unencrypted_comment_regex: Some("leaveplain".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        "secrets/staging/c.yaml",
+        Format::Yaml,
+        "# leaveplain\nkey: old\nother: o\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    let before = fx.read("secrets/staging/c.yaml");
+    let err = fx
+        .set("secrets/staging/c.yaml", "key", "leaked-value")
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert_eq!(fx.read("secrets/staging/c.yaml"), before);
+    // A key without the comment is fine.
+    fx.set("secrets/staging/c.yaml", "other", "fine").unwrap();
+    assert!(!fx.read("secrets/staging/c.yaml").contains("fine"));
+
+    // With `encrypted_comment_regex`, only values under a matching comment are encrypted.
+    let fx = Fx::new();
+    add_selector(&fx, "encrypted_comment_regex: enc");
+    let rules = Rules {
+        encrypted_comment_regex: Some("enc".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        "secrets/staging/e.yaml",
+        Format::Yaml,
+        "# enc\nkey: old\nplain: p\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    fx.set("secrets/staging/e.yaml", "key", "new-value")
+        .unwrap();
+    let text = fx.read("secrets/staging/e.yaml");
+    assert!(!text.contains("new-value"));
+    assert!(
+        fx.plain("secrets/staging/e.yaml", Format::Yaml, &fx.ana_id)
+            .contains("key: new-value")
+    );
+    let before = fx.read("secrets/staging/e.yaml");
+    let err = fx.set("secrets/staging/e.yaml", "added", "v").unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert_eq!(fx.read("secrets/staging/e.yaml"), before);
+}
