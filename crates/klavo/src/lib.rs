@@ -9,6 +9,7 @@ mod error;
 pub mod files;
 pub mod git;
 pub mod key;
+pub mod ops;
 pub mod prompt;
 pub mod suggest;
 pub mod term;

@@ -33,9 +33,9 @@ signature = "2"
 ssh-key = { workspace = true, features = ["ed25519"] }
 thiserror.workspace = true
 tempfile.workspace = true
+time.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["hazmat"] }
 similar.workspace = true
-time.workspace = true

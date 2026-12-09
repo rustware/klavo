@@ -9,4 +9,5 @@ mod splice;
 
 pub use glob::{glob_to_regex, globs_overlap, path_matches};
 pub use model::{Group, Klavo, Machine, Overlap, Person};
+pub(crate) use model::{check_age, check_ssh, valid_name};
 pub use sops_yaml::{CreationRule, SopsYaml, generated_rules};

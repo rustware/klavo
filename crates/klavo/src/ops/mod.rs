@@ -1,0 +1,23 @@
+//! What Klavo does, as library functions. They take a [`Ctx`], return
+//! plain result structs and never print.
+
+mod config_change;
+mod join;
+
+pub use config_change::{ChangeMeta, Changed, change_config};
+pub use join::{
+    AgentKeys, KeyList, WhoAmI, add, init, key_check, key_list, key_show, onboard, parse_whoami,
+    whoami,
+};
+
+use crate::prompt::Prompt;
+use crate::unlock::Unlock;
+use crate::workspace::Workspace;
+
+/// Everything an operation needs from its surroundings.
+pub struct Ctx<'a> {
+    pub ws: &'a Workspace,
+    pub unlock: &'a mut Unlock,
+    pub prompt: &'a mut dyn Prompt,
+    pub now: time::OffsetDateTime,
+}

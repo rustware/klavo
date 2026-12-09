@@ -142,6 +142,22 @@ pub enum Error {
     /// Nothing can unlock the secrets.
     #[error("Klavo found no key: open your password manager and enable its SSH agent, or set KLAVO_AGE_KEY{}", unreachable_note(.unreachable))]
     NoKey { unreachable: Vec<String> },
+    /// `init` on a repository that already uses Klavo.
+    #[error("this repository already uses Klavo: run `klavo onboard` to add yourself")]
+    AlreadyInitialized,
+    /// The command would change nothing.
+    #[error("{what}")]
+    NothingToDo { what: String },
+    /// Your user name can't be used as a Klavo name.
+    #[error(
+        "Klavo can't turn your user name into a name: run the command again with --name <name> (lowercase letters, digits, `-` and `_`, starting with a letter)"
+    )]
+    NoName,
+    /// A line that isn't what `klavo whoami` prints.
+    #[error(
+        "that isn't a line `klavo whoami` prints ({reason}): ask them to run `klavo whoami` and send you the whole line"
+    )]
+    BadWhoami { reason: String },
     /// Reading or writing a file failed.
     #[error("can't access {path}: {source}")]
     Io {

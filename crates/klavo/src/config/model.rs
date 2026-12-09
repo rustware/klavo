@@ -54,7 +54,7 @@ impl Default for Klavo {
 
 /// `[a-z][a-z0-9_-]{0,31}`, and not a word YAML reads as something other
 /// than text: names are written unquoted, so they must read back as names.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
         && b.len() <= 32
@@ -64,7 +64,7 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
 
-fn check_age(name: &str, age: &str) -> Result<(), Error> {
+pub(crate) fn check_age(name: &str, age: &str) -> Result<(), Error> {
     age::x25519::Recipient::from_str(age)
         .map(|_| ())
         .map_err(|_| Error::BadKey {
@@ -73,7 +73,7 @@ fn check_age(name: &str, age: &str) -> Result<(), Error> {
         })
 }
 
-fn check_ssh(name: &str, ssh: &str) -> Result<(), Error> {
+pub(crate) fn check_ssh(name: &str, ssh: &str) -> Result<(), Error> {
     let bad = |reason: &str| Error::BadKey {
         name: name.into(),
         reason: reason.into(),
@@ -284,6 +284,22 @@ impl Klavo {
     pub fn add_person(&mut self, p: Person) -> Result<(), Error> {
         self.update(|k| {
             k.people.push(p);
+            Ok(())
+        })
+    }
+
+    /// Gives an existing person new keys; their groups stay.
+    pub fn set_person_keys(&mut self, name: &str, ssh: String, age: String) -> Result<(), Error> {
+        self.update(|k| {
+            let Some(i) = k.people.iter().position(|p| p.name == name) else {
+                return Err(Error::UnknownMember {
+                    name: name.into(),
+                    did_you_mean: suggest::closest(name, k.people.iter().map(|p| p.name.as_str()))
+                        .map(String::from),
+                });
+            };
+            k.people[i].ssh = ssh;
+            k.people[i].age = age;
             Ok(())
         })
     }
