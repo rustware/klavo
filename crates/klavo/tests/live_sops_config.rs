@@ -1,6 +1,11 @@
 //! sops follows the `.sops.yaml` Klavo writes. Runs only with
 //! `KLAVO_LIVE_SOPS=1` and `sops` on the PATH.
 
+mod common;
+
+use age::secrecy::ExposeSecret;
+use age::x25519::Identity;
+use common::repo::TempRepo;
 use klavo::config::{Group, Klavo, Machine, SopsYaml};
 use klavo_sops::{Format, SopsFile};
 use std::collections::BTreeSet;
@@ -81,5 +86,130 @@ fn sops_follows_generated_rules() {
             expected,
             "{file}\n--- .sops.yaml ---\n{config}"
         );
+    }
+}
+
+/// Runs `klavo` in machine mode with `key` as the only key it can use.
+fn klavo(repo: &TempRepo, home: &Path, key: &Identity, args: &[&str], stdin: &str) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_klavo"))
+        .args(args)
+        .current_dir(repo.path())
+        .env("HOME", home)
+        .env("KLAVO_AGE_KEY", key.to_string().expose_secret())
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("SOPS_AGE_KEY")
+        .env_remove("SOPS_AGE_KEY_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "klavo {args:?} failed:\n{all}");
+    all
+}
+
+/// `sops <args>` in `dir`, with `key` as the age key. Returns stdout and
+/// stderr together.
+fn sops(dir: &Path, key: &Identity, args: &[&str]) -> String {
+    let out = Command::new("sops")
+        .args(args)
+        .current_dir(dir)
+        .env("SOPS_AGE_KEY", key.to_string().expose_secret())
+        .env_remove("SOPS_AGE_KEY_FILE")
+        .output()
+        .expect("sops must be on the PATH");
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "sops {args:?} failed:\n{all}");
+    all
+}
+
+#[test]
+fn sops_decrypts_what_klavo_syncs() {
+    if std::env::var("KLAVO_LIVE_SOPS").as_deref() != Ok("1") {
+        eprintln!("skipped: set KLAVO_LIVE_SOPS=1 to run against the sops binary");
+        return;
+    }
+    let (ci, ops) = (Identity::generate(), Identity::generate());
+    let mut k = Klavo::new();
+    k.add_machine(Machine {
+        name: "ci".into(),
+        age: ci.to_public().to_string(),
+    })
+    .unwrap();
+    k.add_group(Group {
+        name: "staging".into(),
+        paths: vec!["secrets/**".into()],
+        members: vec!["ci".into()],
+    })
+    .unwrap();
+    let repo = TempRepo::new();
+    repo.write(".sops.yaml", &SopsYaml::new_file(&k).unwrap());
+    let home = tempfile::tempdir().unwrap();
+
+    let files = [
+        ("secrets/app.yaml", "TOKEN", "yaml-s3cret-1"),
+        ("secrets/app.json", "TOKEN", "json-s3cret-2"),
+        ("secrets/app.env", "TOKEN", "env-s3cret-3"),
+    ];
+    for (file, name, value) in files {
+        klavo(&repo, home.path(), &ci, &["set", file, name], value);
+    }
+    klavo(
+        &repo,
+        home.path(),
+        &ci,
+        &[
+            "machine",
+            "add",
+            "ops",
+            "--age",
+            &ops.to_public().to_string(),
+            "-g",
+            "staging",
+            "--no-commit",
+        ],
+        "",
+    );
+    klavo(
+        &repo,
+        home.path(),
+        &ci,
+        &["sync", "--yes", "--no-commit"],
+        "",
+    );
+
+    for key in [&ci, &ops] {
+        for (file, _, value) in files {
+            let plain = sops(repo.path(), key, &["decrypt", file]);
+            assert!(plain.contains(value), "{file} decrypted to:\n{plain}");
+        }
+    }
+    for (file, _, _) in files {
+        // `updatekeys` rewrites the file only if the rule's recipients
+        // differ from the file's: sops must see the same set Klavo wrote.
+        let before = std::fs::read(repo.path().join(file)).unwrap();
+        let said = sops(repo.path(), &ci, &["updatekeys", "--yes", file]);
+        assert!(said.contains("already up to date"), "{file}: {said}");
+        let after = std::fs::read(repo.path().join(file)).unwrap();
+        assert_eq!(before, after, "sops updatekeys changed {file}");
     }
 }
