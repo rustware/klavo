@@ -193,6 +193,13 @@ pub fn status(s: &Status, you: &str) -> String {
     let k = &s.klavo;
     let mut out = format!("You: {}\n\n", clean(you));
     let _ = writeln!(out, "People: {}", names(k.people.iter().map(|p| &p.name)));
+    if !s.unproven.is_empty() {
+        let _ = writeln!(
+            out,
+            "  needs attention: {}: no valid proof that the SSH key vouches for the age key",
+            names(s.unproven.iter())
+        );
+    }
     let _ = writeln!(
         out,
         "Machines: {}",
@@ -245,6 +252,13 @@ pub fn status(s: &Status, you: &str) -> String {
     }) {
         out.push_str("Run `klavo sync` to re-encrypt the files that need it.\n");
     }
+    if !s.unproven.is_empty() {
+        let _ = writeln!(
+            out,
+            "Ask {} to run `klavo onboard` on this branch, which signs the entry again; until then `klavo sync` refuses.",
+            names(s.unproven.iter())
+        );
+    }
     if s.files.iter().any(|f| f.state == FileState::OtherFormat) {
         out.push_str(
             "Klavo 0.1 can't re-encrypt files that sops stores as INI or as a whole (binary). For each, run `sops updatekeys <file>` and then `sops rotate -i <file>` whenever its group changes, or convert it to .yaml, .json or .env.\n",
@@ -269,8 +283,8 @@ fn who(a: &Access, klavo: &Klavo, loses: bool) -> String {
         _ if loses && !current && a.kind != MemberKind::Unknown => {
             format!("{name} (former member {key})")
         }
-        // Gaining access shows the age key too: the fingerprint alone
-        // doesn't vouch for the key the file is encrypted for.
+        // Gaining access shows the age key too: it is what the files are
+        // encrypted for, and the person can compare it with `klavo key show`.
         MemberKind::Person { fingerprint } if !loses => {
             format!(
                 "{name} (ssh-ed25519 {} \u{2192} {key})",

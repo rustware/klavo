@@ -159,9 +159,14 @@ fn every_error() -> Vec<Error> {
         },
         Error::NoName,
         Error::BadWhoami {
-            reason: s("it should have four parts"),
+            reason: s("it should have five parts"),
         },
-        Error::AgeKeyEdited { name: s("ben") },
+        Error::Unproven {
+            names: vec![s("ben")],
+        },
+        Error::Unproven {
+            names: vec![s("ben"), s("dan")],
+        },
         Error::SyncFailed {
             written: vec![],
             failed: s("secrets/a.yaml"),

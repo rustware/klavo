@@ -17,15 +17,19 @@ pub struct Status {
     /// sops's key variables when no agent holds a key of yours.
     pub machine: bool,
     pub klavo: Klavo,
+    /// The people whose entry has no valid proof that their SSH key vouches
+    /// for their age key: `sync` refuses until each runs `klavo onboard`.
+    pub unproven: Vec<String>,
     /// Creation rules in `.sops.yaml` that Klavo doesn't manage.
     pub unmanaged_rules: usize,
     pub files: Vec<SecretFile>,
 }
 
 impl Status {
-    /// Whether any file needs `klavo sync` or a person's attention.
+    /// Whether any file needs `klavo sync` or a person's attention, or a
+    /// person's entry has no valid proof.
     pub fn needs_attention(&self) -> bool {
-        self.files.iter().any(SecretFile::needs_attention)
+        !self.unproven.is_empty() || self.files.iter().any(SecretFile::needs_attention)
     }
 }
 
@@ -50,6 +54,7 @@ pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
     Ok(Status {
         me,
         machine,
+        unproven: klavo.unproven(),
         klavo,
         unmanaged_rules,
         files,

@@ -19,6 +19,14 @@ fn quoted(s: &str) -> String {
     out
 }
 
+/// Base64 as it is; anything else quoted, so it reads back unchanged.
+fn scalar(s: &str) -> String {
+    let base64 = s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='));
+    if base64 { s.to_string() } else { quoted(s) }
+}
+
 /// The header line and the `klavo:` block, one entry per line.
 pub fn klavo_lines(k: &Klavo) -> Vec<String> {
     let mut out = vec![
@@ -34,6 +42,9 @@ pub fn klavo_lines(k: &Klavo) -> Vec<String> {
             out.push(format!("    {}:", p.name));
             out.push(format!("      ssh: {}", p.ssh));
             out.push(format!("      age: {}", p.age));
+            if let Some(proof) = &p.proof {
+                out.push(format!("      proof: {}", scalar(proof)));
+            }
         }
     }
     if k.machines.is_empty() {

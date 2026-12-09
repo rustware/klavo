@@ -187,20 +187,19 @@ fn whoami_and_key_commands() {
     let ana = Person::new(repo.path(), 1);
     let who = ana.klavo_ok(&["whoami", "--name", "ana"], "");
     assert!(who.stdout.starts_with("ana ssh-ed25519 "), "{}", who.stdout);
-    assert!(
-        who.stdout
-            .trim_end()
-            .split(' ')
-            .next_back()
-            .unwrap()
-            .starts_with("age1")
-    );
+    // name, ssh-ed25519, key, age key, proof: one line to paste.
+    assert_eq!(who.stdout.lines().count(), 1, "{}", who.stdout);
+    let parts: Vec<&str> = who.stdout.split_whitespace().collect();
+    assert_eq!(parts.len(), 5, "{}", who.stdout);
+    assert!(parts[3].starts_with("age1"), "{}", who.stdout);
+    // The base64 of an OpenSSH signature (`SSHSIG…`).
+    assert!(parts[4].starts_with("U1NIU0lH"), "{}", who.stdout);
     let list = ana.klavo_ok(&["key", "list"], "");
     assert!(list.stdout.contains("SHA256:"), "{}", list.stdout);
     assert!(list.stdout.contains("key-1"), "{}", list.stdout);
     let show = ana.klavo_ok(&["key", "show"], "");
     assert!(show.stdout.trim().starts_with("age1"));
-    assert!(who.stdout.trim_end().ends_with(show.stdout.trim()));
+    assert_eq!(parts[3], show.stdout.trim());
     ana.klavo_ok(&["key", "check"], "");
 }
 
@@ -253,4 +252,34 @@ fn sops_key_variables_leave_the_agent_in_use() {
             out.stdout
         );
     }
+}
+
+/// `whoami` on one machine, `add` on another: the line carries the proof,
+/// and the person added can be synced for.
+#[test]
+fn whoami_line_adds_a_person_who_can_be_synced() {
+    let repo = TempRepo::new();
+    let ana = Person::new(repo.path(), 1);
+    ana.klavo_ok(&["init", "--name", "ana"], "");
+    let ben = Person::new(repo.path(), 2);
+    let line = ben.klavo_ok(&["whoami", "--name", "ben"], "").stdout;
+    ana.klavo_ok(&["add", line.trim(), "-g", "default"], "");
+    let status = ana.klavo_ok(&["status"], "");
+    assert!(
+        !status.stdout.contains("needs attention"),
+        "{}",
+        status.stdout
+    );
+
+    // Another age key under the same proof: refused.
+    let mut parts: Vec<String> = line.split_whitespace().map(String::from).collect();
+    parts[0] = "dan".into();
+    parts[3] = Person::new(repo.path(), 3)
+        .klavo_ok(&["key", "show"], "")
+        .stdout
+        .trim()
+        .to_string();
+    let out = ana.run(ana.command(&["add", &parts.join(" ")]), "");
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("proof"), "{}", out.stderr);
 }

@@ -5,8 +5,8 @@ use crate::agent::Agent;
 use crate::agent::discover::{Os, Unreachable, connect_all};
 use crate::config::Person;
 use crate::key::{
-    Choice, DerivedKey, FoundKey, choose, derive, derive_checked, env_identities, user_config_dir,
-    verify,
+    Choice, DerivedKey, FoundKey, choose, derive, derive_checked, env_identities, sign_proof,
+    user_config_dir, verify,
 };
 use crate::prompt::Prompt;
 use crate::term::clean_line;
@@ -176,6 +176,18 @@ impl Unlock {
             verify(person, derived)?;
         }
         Ok(derived)
+    }
+
+    /// The proof that your SSH key vouches for the age key `age`. The agent
+    /// signs once more (one approval).
+    pub fn proof(&mut self, me: &Me, age: &str) -> Result<String, Error> {
+        let agent = self
+            .agents
+            .get_mut(me.key.agent)
+            .ok_or_else(|| Error::KeyNotFound {
+                fingerprint: me.key.key.fingerprint(),
+            })?;
+        sign_proof(agent, &me.key.key, age)
     }
 
     /// The error for "nothing can unlock", naming the agents that couldn't be reached.

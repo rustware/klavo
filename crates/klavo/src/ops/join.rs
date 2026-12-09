@@ -11,7 +11,7 @@ use crate::agent::AgentKind;
 use crate::agent::discover::Unreachable;
 use crate::config::{Group, Klavo, Person, SopsYaml};
 use crate::config::{check_age, check_ssh, valid_name};
-use crate::key::FoundKey;
+use crate::key::{FoundKey, verify_proof};
 use crate::term::clean_line;
 use crate::unlock::Me;
 
@@ -77,7 +77,8 @@ pub(crate) fn resolve_me(ctx: &mut Ctx, people: &[Person]) -> Result<Me, Error> 
     found.ok_or_else(|| ctx.unlock.no_key())
 }
 
-/// What a person's key line says: their name, SSH key and age key.
+/// What a person's key line says: their name, SSH key, age key, and the
+/// proof that the SSH key vouches for the age key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhoAmI {
     pub name: String,
@@ -85,24 +86,26 @@ pub struct WhoAmI {
     pub ssh: String,
     /// `age1…`
     pub age: String,
+    /// One line of base64 (see [`crate::key::sign_proof`]).
+    pub proof: String,
 }
 
 impl fmt::Display for WhoAmI {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {}", self.name, self.ssh, self.age)
+        write!(f, "{} {} {} {}", self.name, self.ssh, self.age, self.proof)
     }
 }
 
-/// Reads what `klavo whoami` prints: the name, `ssh-ed25519`, the key, and
-/// the age key, separated by white space.
+/// Reads what `klavo whoami` prints: the name, `ssh-ed25519`, the key, the
+/// age key and the proof, separated by white space.
 pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
     let bad = |reason: &str| Error::BadWhoami {
         reason: reason.into(),
     };
     let parts: Vec<&str> = line.split_whitespace().collect();
-    let [name, algorithm, key, age] = parts.as_slice() else {
+    let [name, algorithm, key, age, proof] = parts.as_slice() else {
         return Err(bad(
-            "it should have four parts: name, ssh-ed25519, key, age key",
+            "it should have five parts: name, ssh-ed25519, key, age key, proof",
         ));
     };
     if *algorithm != "ssh-ed25519" {
@@ -116,22 +119,34 @@ pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
     let ssh = format!("{algorithm} {key}");
     check_ssh(name, &ssh)?;
     check_age(name, age)?;
+    if !verify_proof(&ssh, age, proof) {
+        return Err(bad(
+            "its proof isn't the SSH key's signature of the age key, so the line was changed or cut short",
+        ));
+    }
     Ok(WhoAmI {
         name: (*name).into(),
         ssh,
         age: (*age).into(),
+        proof: (*proof).into(),
     })
 }
 
-/// Who you are: your listed name (or one made from your user name) and
-/// keys. One approval.
+/// Who you are: your listed name (or one made from your user name), keys
+/// and proof. Two approvals.
 pub fn whoami(ctx: &mut Ctx, name: Option<&str>) -> Result<WhoAmI, Error> {
     let people = optional_people(ctx)?;
     let me = resolve_me(ctx, &people)?;
     let derived = ctx.unlock.derive(&me, &people, false)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
     let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
-    Ok(WhoAmI { name, ssh, age })
+    let proof = ctx.unlock.proof(&me, &age)?;
+    Ok(WhoAmI {
+        name,
+        ssh,
+        age,
+        proof,
+    })
 }
 
 /// The people in `.sops.yaml`, or none if there is no file or no section.
@@ -158,8 +173,8 @@ fn in_groups(groups: &[String]) -> String {
     }
 }
 
-/// Sets Klavo up in this repository, with you as its first person. Two
-/// approvals.
+/// Sets Klavo up in this repository, with you as its first person. Three
+/// approvals: two to derive your age key, one to sign your entry.
 pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Changed, Error> {
     let existing = ctx.ws.load()?;
     if existing.as_ref().is_some_and(|s| s.klavo().is_some()) {
@@ -176,12 +191,14 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
     let derived = ctx.unlock.derive(&me, &[], true)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
     let name = pick_name(name, None, user_name().as_deref())?;
+    let proof = ctx.unlock.proof(&me, &age)?;
 
     let mut klavo = Klavo::new();
     klavo.add_person(Person {
         name: name.clone(),
         ssh,
         age,
+        proof: Some(proof),
     })?;
     let mut files = Vec::new();
     let summary = match &existing {
@@ -211,7 +228,9 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
     write_and_publish(ctx, meta, files, summary)
 }
 
-/// Adds you (or updates your keys) and puts you in `groups`. Two approvals.
+/// Adds you (or updates your keys, or signs your entry again) and puts you
+/// in `groups`. Three approvals: two to derive your age key, one to sign
+/// your entry.
 pub fn onboard(
     ctx: &mut Ctx,
     groups: &[String],
@@ -226,6 +245,7 @@ pub fn onboard(
     let derived = ctx.unlock.derive(&me, &[], true)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
     let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
+    let proof = ctx.unlock.proof(&me, &age)?;
     let meta = ChangeMeta {
         action: "onboard".into(),
         name: name.clone(),
@@ -235,7 +255,7 @@ pub fn onboard(
     change_config(ctx, meta, |klavo| {
         let listed = klavo.people.iter().find(|p| p.name == name).cloned();
         let what = match listed {
-            Some(p) if p.ssh == ssh && p.age == age => {
+            Some(p) if p.ssh == ssh && p.age == age && p.proven() => {
                 if groups.is_empty() {
                     return Err(Error::NothingToDo {
                         what: format!(
@@ -245,8 +265,13 @@ pub fn onboard(
                 }
                 format!("{name} was already listed")
             }
+            // Same keys, but no valid proof: the entry is signed again.
+            Some(p) if p.ssh == ssh && p.age == age => {
+                klavo.set_person_keys(&name, ssh.clone(), age.clone(), Some(proof.clone()))?;
+                format!("signed {name}'s entry again")
+            }
             Some(_) => {
-                klavo.set_person_keys(&name, ssh.clone(), age.clone())?;
+                klavo.set_person_keys(&name, ssh.clone(), age.clone(), Some(proof.clone()))?;
                 format!("replaced {name}'s keys")
             }
             None => {
@@ -254,6 +279,7 @@ pub fn onboard(
                     name: name.clone(),
                     ssh: ssh.clone(),
                     age: age.clone(),
+                    proof: Some(proof.clone()),
                 })?;
                 format!("added {name}")
             }
@@ -282,6 +308,7 @@ pub fn add(
             name: who.name.clone(),
             ssh: who.ssh.clone(),
             age: who.age.clone(),
+            proof: Some(who.proof.clone()),
         })?;
         grant_all(klavo, &who.name, groups)?;
         Ok(format!("added {}{}", who.name, in_groups(groups)))

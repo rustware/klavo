@@ -23,6 +23,7 @@ fn person(name: &str, seed: u8) -> Person {
         name: name.into(),
         ssh: ssh(seed),
         age: age_key(),
+        proof: None,
     }
 }
 

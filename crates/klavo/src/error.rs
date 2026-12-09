@@ -217,12 +217,10 @@ pub enum Error {
         "that isn't a line `klavo whoami` prints ({reason}): ask them to run `klavo whoami` and send you the whole line"
     )]
     BadWhoami { reason: String },
-    /// A person's age key changed while their SSH key didn't. Klavo derives
-    /// the one from the other, so `.sops.yaml` was edited by hand.
-    #[error(
-        "{name}'s age key in .sops.yaml changed but their SSH key didn't, so .sops.yaml was edited by hand; Klavo won't encrypt files for that key: ask {name} to run `klavo onboard` to list the key their SSH key gives, then run `klavo sync` again"
-    )]
-    AgeKeyEdited { name: String },
+    /// People whose entry in `.sops.yaml` has no valid proof that their SSH
+    /// key vouches for their age key: missing, or the entry was edited.
+    #[error("{}", unproven_text(.names))]
+    Unproven { names: Vec<String> },
     /// `sync` stopped before re-encrypting every file. The files it wrote
     /// are valid SOPS files; nothing was committed.
     #[error(
@@ -359,6 +357,20 @@ fn unreachable_note(agents: &[String]) -> String {
             agents.join("; ")
         )
     }
+}
+
+fn unproven_text(names: &[String]) -> String {
+    let (whose, has, who) = match names {
+        [one] => (format!("{one}'s entry"), "has", one.clone()),
+        many => (
+            format!("the entries of {}", many.join(", ")),
+            "have",
+            "each of them".to_string(),
+        ),
+    };
+    format!(
+        "{whose} in .sops.yaml {has} no valid proof that the SSH key vouches for the age key (it is missing, or the entry was edited by hand), so sync won't encrypt anything: ask {who} to run `klavo onboard` on this branch, which signs the entry again, then run `klavo sync` again"
+    )
 }
 
 fn written_note(written: &[String]) -> String {

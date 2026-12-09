@@ -24,6 +24,7 @@ fn ana_default() -> Klavo {
         name: "ana".into(),
         ssh: ANA_SSH.into(),
         age: ANA.into(),
+        proof: None,
     })
     .unwrap();
     k.add_group(Group {

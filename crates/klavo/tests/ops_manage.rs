@@ -1,6 +1,6 @@
 mod common;
 
-use common::fake_agent::{Calls, FakeAgent, seeded_key};
+use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
 use common::repo::TempRepo;
 use common::secrets::{encrypt_with_kms, encrypt_yaml, sops_binary, sops_ini};
 use klavo::Error;
@@ -37,6 +37,7 @@ fn person(name: &str, seed: u8) -> Person {
     let derived = derive(&mut a, &agent_key(&key)).unwrap();
     Person {
         name: name.into(),
+        proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,
         age: derived.recipient,
     }

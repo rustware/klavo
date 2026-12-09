@@ -4,7 +4,7 @@ use age::x25519::Identity;
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, Scalar, SopsFile};
 
-use super::fake_agent::seeded_key;
+use super::fake_agent::{proof, seeded_key};
 
 pub struct Team {
     pub ana: Identity,
@@ -44,6 +44,7 @@ pub fn team() -> Team {
             name: "ana".into(),
             ssh,
             age: Team::pub_of(&ana),
+            proof: Some(proof(&seeded_key(1), &Team::pub_of(&ana))),
         })
         .unwrap();
     klavo

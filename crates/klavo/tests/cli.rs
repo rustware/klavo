@@ -1128,3 +1128,34 @@ fn sync_rerun_lists_what_an_earlier_sync_left() {
         ["secrets/staging/a.env", "secrets/staging/z/b.env"]
     );
 }
+
+/// A person listed without a proof that their SSH key vouches for their
+/// age key needs attention, and sync won't encrypt for them.
+#[test]
+fn missing_proof_makes_status_exit_3_and_sync_refuse() {
+    let fx = Fx::with_config(|text| {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with("proof:"))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    });
+    let out = fx.klavo(&["status"]);
+    assert_eq!(out.code, 3, "{}", out.all());
+    assert!(out.stdout.contains("needs attention"), "{}", out.stdout);
+    assert!(out.stdout.contains("ana"), "{}", out.stdout);
+    assert!(out.stdout.contains("klavo onboard"), "{}", out.stdout);
+
+    let g = fx.klavo(&["grant", "bob", "staging"]);
+    assert_eq!(g.code, 0, "{}", g.all());
+    let before = fx.read("secrets/staging/a.env");
+    let sync = fx.klavo(&["sync", "--yes"]);
+    assert_eq!(sync.code, 1, "{}", sync.all());
+    assert!(sync.stderr.contains("ana"), "{}", sync.stderr);
+    assert!(
+        sync.stderr
+            .contains("ask ana to run `klavo onboard` on this branch"),
+        "{}",
+        sync.stderr
+    );
+    assert_eq!(fx.read("secrets/staging/a.env"), before);
+}

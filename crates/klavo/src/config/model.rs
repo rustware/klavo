@@ -4,7 +4,8 @@ use super::glob::{glob_to_regex, globs_overlap};
 use crate::{Error, suggest};
 use std::str::FromStr;
 
-/// A person: their SSH public key and the age key derived from it.
+/// A person: their SSH public key, the age key derived from it, and the
+/// proof that the SSH key vouches for the age key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
     pub name: String,
@@ -12,6 +13,18 @@ pub struct Person {
     pub ssh: String,
     /// `age1…`
     pub age: String,
+    /// The SSH key's signature of the age key, as one line of base64 (see
+    /// [`crate::key::sign_proof`]). `None` when the entry has none.
+    pub proof: Option<String>,
+}
+
+impl Person {
+    /// Whether the entry's proof is the SSH key's signature of its age key.
+    pub fn proven(&self) -> bool {
+        self.proof
+            .as_deref()
+            .is_some_and(|proof| crate::key::verify_proof(&self.ssh, &self.age, proof))
+    }
 }
 
 /// A machine (CI, a cluster): a plain age key.
@@ -291,8 +304,14 @@ impl Klavo {
         })
     }
 
-    /// Gives an existing person new keys; their groups stay.
-    pub fn set_person_keys(&mut self, name: &str, ssh: String, age: String) -> Result<(), Error> {
+    /// Gives an existing person new keys and proof; their groups stay.
+    pub fn set_person_keys(
+        &mut self,
+        name: &str,
+        ssh: String,
+        age: String,
+        proof: Option<String>,
+    ) -> Result<(), Error> {
         self.update(|k| {
             let Some(i) = k.people.iter().position(|p| p.name == name) else {
                 return Err(Error::UnknownMember {
@@ -303,6 +322,7 @@ impl Klavo {
             };
             k.people[i].ssh = ssh;
             k.people[i].age = age;
+            k.people[i].proof = proof;
             Ok(())
         })
     }
@@ -399,6 +419,15 @@ impl Klavo {
             k.groups.remove(g);
             Ok(())
         })
+    }
+
+    /// The people whose entry has no valid proof, in order.
+    pub fn unproven(&self) -> Vec<String> {
+        self.people
+            .iter()
+            .filter(|p| !p.proven())
+            .map(|p| p.name.clone())
+            .collect()
     }
 
     /// The age keys of a group's members, in member order.

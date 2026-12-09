@@ -206,7 +206,7 @@ fn klavo_section(node: &Node) -> Result<Klavo, Error> {
     };
     for (name, p) in named(get(node, "people"), "people")? {
         let what = format!("klavo.people.{name}");
-        only_fields(p, &["ssh", "age"], &what)?;
+        only_fields(p, &["ssh", "age", "proof"], &what)?;
         let field = |f: &str| {
             opt_string(p, f, &format!("{what}.{f}"))?
                 .ok_or_else(|| err(format!("{what} has no `{f}`")))
@@ -215,6 +215,9 @@ fn klavo_section(node: &Node) -> Result<Klavo, Error> {
             name: name.into(),
             ssh: field("ssh")?,
             age: field("age")?,
+            // Checked where it matters (`sync`, `status`), so that a
+            // missing or broken one can be named and put right.
+            proof: opt_string(p, "proof", &format!("{what}.proof"))?.filter(|v| !v.is_empty()),
         });
     }
     for (name, m) in named(get(node, "machines"), "machines")? {

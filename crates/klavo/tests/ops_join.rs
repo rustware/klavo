@@ -1,6 +1,6 @@
 mod common;
 
-use common::fake_agent::{Calls, FakeAgent, seeded_key};
+use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
 use common::repo::TempRepo;
 use klavo::Error;
 use klavo::agent::wire;
@@ -49,6 +49,7 @@ fn person(name: &str, seed: u8) -> Person {
     let derived = derive(&mut a, &agent_key(&key)).unwrap();
     Person {
         name: name.into(),
+        proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,
         age: derived.recipient,
     }
@@ -56,7 +57,7 @@ fn person(name: &str, seed: u8) -> Person {
 
 fn line(name: &str, seed: u8) -> String {
     let p = person(name, seed);
-    format!("{} {} {}", p.name, p.ssh, p.age)
+    format!("{} {} {} {}", p.name, p.ssh, p.age, p.proof.unwrap())
 }
 
 /// A repository where ana (key 1) has `default` (secrets/**) and `staging`
@@ -147,7 +148,8 @@ fn init_new_repo() {
 
     let readme = std::fs::read_to_string(repo.path().join("secrets/README.md")).unwrap();
     assert_eq!(readme, README);
-    assert_eq!(calls.lock().unwrap().sign, 2);
+    // Two to derive (checked), one to sign the entry.
+    assert_eq!(calls.lock().unwrap().sign, 3);
     assert_eq!(done.published.branch.as_deref(), Some("klavo/init"));
     assert!(done.published.pushed);
     assert_eq!(current(&repo), "klavo/init");
@@ -203,7 +205,7 @@ fn onboard_adds_and_grants() {
     let staging = k.groups.iter().find(|g| g.name == "staging").unwrap();
     assert_eq!(staging.members, ["ana", "ben"]);
     assert_eq!(done.published.branch.as_deref(), Some("klavo/onboard-ben"));
-    assert_eq!(calls.lock().unwrap().sign, 2);
+    assert_eq!(calls.lock().unwrap().sign, 3);
 }
 
 #[test]
@@ -243,21 +245,27 @@ fn whoami_round_trips() {
     let (mut u, calls) = unlock_with(&[1]);
     let me = run(&repo, &mut u, |ctx| ops::whoami(ctx, None)).unwrap();
     assert_eq!(me.name, "ana");
+    assert_eq!(me.proof, person("ana", 1).proof.unwrap());
     assert_eq!(ops::parse_whoami(&me.to_string()).unwrap(), me);
-    assert_eq!(calls.lock().unwrap().sign, 1);
+    // One to derive, one to sign the line.
+    assert_eq!(calls.lock().unwrap().sign, 2);
 }
 
 #[test]
 fn parse_whoami_is_strict() {
     let good = line("ben", 2);
     assert!(ops::parse_whoami(&format!("  {}  \t", good.replace(' ', "   "))).is_ok());
+    let ben = person("ben", 2);
+    let without_proof = format!("ben {} {}", ben.ssh, ben.age);
     for bad in [
         "".to_string(),
         "ben".to_string(),
+        without_proof,
         format!("{good} extra"),
         good.replace("ssh-ed25519", "ssh-rsa"),
         good.replacen("ben", "Ben", 1),
         good.replace("age1", "age2"),
+        good.replace(&ben.proof.clone().unwrap(), "U1NIU0lH"),
     ] {
         assert!(ops::parse_whoami(&bad).is_err(), "{bad}");
     }
@@ -395,4 +403,83 @@ fn ctx_key_picks_among_unlisted_keys() {
     let age = run_key(&repo, &mut u, Some(&want), ops::key_show).unwrap();
     assert_eq!(age, person("ben", 2).age);
     assert_eq!(calls.lock().unwrap().sign, 1);
+}
+
+#[test]
+fn whoami_then_add_round_trips_with_the_proof() {
+    let (repo, _) = team();
+    let (mut bens, _) = unlock_with(&[2]);
+    let me = run(&repo, &mut bens, |ctx| ops::whoami(ctx, Some("ben"))).unwrap();
+    let line = me.to_string();
+    assert_eq!(line.lines().count(), 1, "{line}");
+    assert_eq!(line.split_whitespace().count(), 5, "{line}");
+
+    let (mut anas, _) = unlock_with(&[1]);
+    run(&repo, &mut anas, |ctx| {
+        ops::add(ctx, &line, &["staging".to_string()], false)
+    })
+    .unwrap();
+    let k = klavo_on_disk(&repo);
+    let ben = k.people.iter().find(|p| p.name == "ben").unwrap();
+    assert_eq!(ben, &person("ben", 2));
+    assert_eq!(ben.proof.as_deref(), Some(me.proof.as_str()));
+    assert!(k.unproven().is_empty(), "{:?}", k.unproven());
+}
+
+#[test]
+fn tampered_whoami_line_is_refused_by_add() {
+    let (repo, _) = team();
+    let ben = person("ben", 2);
+    let other_age = person("x", 3).age;
+    let proof = ben.proof.clone().unwrap();
+    // The last character of the base64 changes a signature byte.
+    let flipped = {
+        let mut p = proof.clone();
+        let last = p.pop().unwrap();
+        p.push(if last == 'A' { 'B' } else { 'A' });
+        p
+    };
+    for tampered in [
+        // Another age key, with ben's SSH key and proof.
+        format!("ben {} {other_age} {proof}", ben.ssh),
+        // Someone else's SSH key, with ben's age key and proof.
+        format!("ben {} {} {proof}", person("x", 3).ssh, ben.age),
+        format!("ben {} {} {flipped}", ben.ssh, ben.age),
+        format!("ben {} {} not-base64!", ben.ssh, ben.age),
+    ] {
+        let (mut u, _) = unlock_with(&[1]);
+        let err = run(&repo, &mut u, |ctx| ops::add(ctx, &tampered, &[], false)).unwrap_err();
+        match &err {
+            Error::BadWhoami { reason } => assert!(reason.contains("proof"), "{reason}"),
+            other => panic!("expected BadWhoami, got {other:?}"),
+        }
+        assert!(err.to_string().contains("klavo whoami"), "{err}");
+        assert!(branches(&repo).is_empty());
+        assert!(!klavo_on_disk(&repo).people.iter().any(|p| p.name == "ben"));
+    }
+}
+
+/// The same keys without a valid proof aren't "already listed": onboarding
+/// signs the entry again.
+#[test]
+fn onboard_signs_an_entry_without_a_proof() {
+    let (repo, mut k) = team();
+    k.people[0].proof = None;
+    let sops =
+        SopsYaml::parse(&std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap()).unwrap();
+    repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
+    repo.git(&["commit", "-am", "ana without a proof"]);
+    assert_eq!(klavo_on_disk(&repo).unproven(), ["ana"]);
+
+    let (mut u, _) = unlock_with(&[1]);
+    let done = run(&repo, &mut u, |ctx| ops::onboard(ctx, &[], None, false)).unwrap();
+    assert!(done.summary.contains("signed"), "{}", done.summary);
+    let k = klavo_on_disk(&repo);
+    assert_eq!(k.people, vec![person("ana", 1)]);
+    assert!(k.unproven().is_empty());
+
+    // With a valid proof, there is nothing to do again.
+    let (mut u, _) = unlock_with(&[1]);
+    let err = run(&repo, &mut u, |ctx| ops::onboard(ctx, &[], None, false)).unwrap_err();
+    assert!(matches!(err, Error::NothingToDo { .. }), "{err}");
 }

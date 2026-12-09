@@ -1,7 +1,7 @@
 mod common;
 
 use age::x25519::Identity;
-use common::fake_agent::{Calls, FakeAgent, seeded_key};
+use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
 use common::repo::TempRepo;
 use common::secrets::{encrypt_for_keys, sops_yaml};
 use klavo::Error;
@@ -38,6 +38,7 @@ fn person(name: &str, seed: u8) -> (Person, Identity) {
     (
         Person {
             name: name.into(),
+            proof: Some(proof(&key, &derived.recipient)),
             ssh: derived.ssh,
             age: derived.recipient,
         },

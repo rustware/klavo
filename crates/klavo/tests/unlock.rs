@@ -33,6 +33,7 @@ fn listed(name: &str, k: &ssh_key::PrivateKey, age: &str) -> Person {
         name: name.into(),
         ssh: agent_key(k).public_line(),
         age: age.into(),
+        proof: None,
     }
 }
 

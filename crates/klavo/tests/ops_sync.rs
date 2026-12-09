@@ -1,7 +1,7 @@
 mod common;
 
 use age::x25519::Identity;
-use common::fake_agent::{Calls, FakeAgent, seeded_key};
+use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
 use common::repo::TempRepo;
 use common::secrets::{encrypt_for_keys, encrypt_with_kms, sops_binary, sops_yaml};
 use klavo::Error;
@@ -42,6 +42,7 @@ fn person(name: &str, seed: u8) -> (Person, Identity) {
     let derived = derive(&mut a, &agent_key(&key)).unwrap();
     let person = Person {
         name: name.into(),
+        proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,
         age: derived.recipient,
     };
@@ -818,8 +819,13 @@ fn replaced_key_is_a_loss() {
     let (new_ben, _) = person("ben", 3);
     let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
     let mut k = sops.klavo().unwrap().clone();
-    k.set_person_keys("ben", new_ben.ssh.clone(), new_ben.age.clone())
-        .unwrap();
+    k.set_person_keys(
+        "ben",
+        new_ben.ssh.clone(),
+        new_ben.age.clone(),
+        new_ben.proof.clone(),
+    )
+    .unwrap();
     fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
     fx.commit("ben's new key");
 
@@ -987,15 +993,25 @@ fn plaintext_file_is_blocked_with_the_way_out() {
     );
 }
 
-/// Writes `.sops.yaml` with ben listed under another age key but his own
-/// SSH key, as only a hand edit can produce, and commits it.
-fn hand_edit_bens_age(fx: &Fx, age: &str) {
+/// Writes `.sops.yaml` with ben's entry changed by `edit`, as only a hand
+/// edit can produce, and commits it.
+fn hand_edit_ben(fx: &Fx, edit: impl FnOnce(&mut Person)) {
     let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
     let mut k = sops.klavo().unwrap().clone();
-    k.set_person_keys("ben", fx.ben.ssh.clone(), age.to_string())
-        .unwrap();
+    let ben = k.people.iter_mut().find(|p| p.name == "ben").unwrap();
+    edit(ben);
     fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
-    fx.commit("ben's age key, by hand");
+    fx.commit("ben's entry, by hand");
+}
+
+fn expect_unproven(err: &Error, who: &[&str]) {
+    match err {
+        Error::Unproven { names } => assert_eq!(names, who),
+        other => panic!("expected Unproven, got {other:?}"),
+    }
+    let text = err.to_string();
+    assert!(text.contains("klavo onboard"), "{text}");
+    assert!(text.contains("on this branch"), "{text}");
 }
 
 #[test]
@@ -1003,16 +1019,14 @@ fn hand_edited_age_key_is_refused() {
     let fx = Fx::new(&["ana", "ben"]);
     fx.secret("secrets/staging/a.yaml", &["ana", "ben"]);
     fx.commit("files");
-    hand_edit_bens_age(&fx, &pub_of(&fx.stranger));
-    let (mut unlock, _) = unlock_as(1);
+    // ben's SSH key and proof stay; the age key is someone else's.
+    let stranger = pub_of(&fx.stranger);
+    hand_edit_ben(&fx, |ben| ben.age = stranger);
+    let (mut unlock, calls) = unlock_as(1);
     let err = run(&fx.repo, &mut unlock, |ctx| ops::plan(ctx, false)).unwrap_err();
-    match &err {
-        Error::AgeKeyEdited { name } => assert_eq!(name, "ben"),
-        other => panic!("expected AgeKeyEdited, got {other:?}"),
-    }
-    let text = err.to_string();
-    assert!(text.contains("klavo onboard"), "{text}");
-    assert!(text.contains("by hand"), "{text}");
+    expect_unproven(&err, &["ben"]);
+    // Refused before anything is decrypted.
+    assert_eq!(calls.lock().unwrap().sign, 0);
 
     // The way out works: ben lists the key his SSH key gives again.
     let (mut bens, _) = unlock_as(2);
@@ -1024,18 +1038,89 @@ fn hand_edited_age_key_is_refused() {
     assert!(p.files.is_empty(), "{p:?}");
 }
 
-/// Once the hand edit is undone, the key first listed for that SSH key
-/// is accepted again: the check doesn't lock the repository for good.
 #[test]
-fn undone_hand_edit_is_accepted() {
-    let fx = Fx::new(&["ana", "ben"]);
-    fx.secret("secrets/staging/a.yaml", &["ana", "ben"]);
+fn someone_elses_ssh_key_with_another_age_key_is_refused() {
+    let fx = Fx::new(&["ana"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
     fx.commit("files");
-    hand_edit_bens_age(&fx, &pub_of(&fx.stranger));
-    hand_edit_bens_age(&fx, &fx.ben.age.clone());
+    // dave's real public SSH key, listed by someone else (key 6) with
+    // their own age key. Klavo derives nothing here: only a proof can tell.
+    let dave_ssh = agent_key(&seeded_key(5)).public_line();
+    let theirs = pub_of(&fx.stranger);
+    for proof in [
+        None,
+        Some(proof(&seeded_key(6), &theirs)),
+        fx.ana.proof.clone(),
+    ] {
+        let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+        let mut k = sops.klavo().unwrap().clone();
+        k.people.retain(|p| p.name != "dave");
+        k.add_person(Person {
+            name: "dave".into(),
+            ssh: dave_ssh.clone(),
+            age: theirs.clone(),
+            proof,
+        })
+        .unwrap();
+        k.groups[0].members = vec!["ana".into(), "dave".into()];
+        fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
+        fx.commit("dave");
+        let (mut unlock, _) = unlock_as(1);
+        let err = run(&fx.repo, &mut unlock, |ctx| ops::plan(ctx, false)).unwrap_err();
+        expect_unproven(&err, &["dave"]);
+    }
+}
+
+/// A person first listed with the wrong age key used to block every sync
+/// for good once listed correctly. Their proof is what counts now.
+#[test]
+fn wrong_first_listing_is_fixed_by_onboarding() {
+    let fx = Fx::new(&["ana", "ben"]);
+    let stranger = pub_of(&fx.stranger);
+    // Rewrite the history: ben's oldest listing has the wrong age key.
+    fx.repo.git(&["reset", "--hard", "HEAD~1"]);
+    let sops = SopsYaml::parse(&sops_yaml(&fx.klavo(&["ana", "ben"]), &[])).unwrap();
+    let mut k = sops.klavo().unwrap().clone();
+    let ben = k.people.iter_mut().find(|p| p.name == "ben").unwrap();
+    ben.age = stranger;
+    ben.proof = None;
+    fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
+    fx.commit("ben, listed by hand");
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    fx.commit("files");
+
+    let (mut unlock, _) = unlock_as(1);
+    let err = run(&fx.repo, &mut unlock, |ctx| ops::plan(ctx, false)).unwrap_err();
+    expect_unproven(&err, &["ben"]);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    assert_eq!(status.unproven, ["ben"]);
+    assert!(status.needs_attention());
+
+    // ben onboards on this branch; then the sync goes through.
+    let (mut bens, _) = unlock_as(2);
+    run(&fx.repo, &mut bens, |ctx| {
+        ops::onboard(ctx, &[], None, false)
+    })
+    .unwrap();
     let (mut unlock, _) = unlock_as(1);
     let p = plan(&fx, &mut unlock);
-    assert!(p.files.is_empty(), "{p:?}");
+    assert_eq!(p.files.len(), 1, "{p:?}");
+    assert_eq!(p.files[0].gains, [ben_access(2, &fx.ben.age)]);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    assert!(status.unproven.is_empty());
+}
+
+#[test]
+fn missing_proof_needs_attention() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/ok.yaml", &["ana", "ci"]);
+    fx.commit("files");
+    hand_edit_ben(&fx, |ben| ben.proof = None);
+    let (mut unlock, calls) = unlock_as(1);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    assert_eq!(status.unproven, ["ben"]);
+    assert!(status.needs_attention());
+    assert_eq!(calls.lock().unwrap().sign, 0);
 }
 
 /// After a failure midway, the files already written count as up to date;

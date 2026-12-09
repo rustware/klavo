@@ -363,21 +363,19 @@ struct Prepared {
     rules: Rules,
 }
 
-/// Refuses a person whose age key differs from the one their SSH key was
-/// first listed with. Klavo derives the age key from the SSH key, so only a
-/// hand edit of `.sops.yaml` changes one without the other; going by the
-/// oldest listing lets a repository recover once the edit is undone.
-fn check_age_keys(klavo: &Klavo, first_age: &[(String, String)]) -> Result<(), Error> {
-    for p in &klavo.people {
-        if let Some((_, age)) = first_age.iter().find(|(ssh, _)| *ssh == p.ssh) {
-            if *age != p.age {
-                return Err(Error::AgeKeyEdited {
-                    name: clean_line(&p.name).into_owned(),
-                });
-            }
-        }
+/// Refuses to encrypt for anyone while a person's entry has no valid proof
+/// that their SSH key vouches for their age key: a hand edit of
+/// `.sops.yaml` can change an age key, or list someone's SSH key with
+/// another's age key, but can't make the proof.
+fn check_proofs(klavo: &Klavo) -> Result<(), Error> {
+    let names = klavo.unproven();
+    if names.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Unproven {
+            names: cleaned(&names),
+        })
     }
-    Ok(())
 }
 
 /// What `survey` found.
@@ -425,8 +423,8 @@ fn leftovers(
 /// The plan and what re-encrypting each planned file needs.
 fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
     let (cfg, klavo) = load(ctx)?;
-    let history = Git::new(ctx.ws).history()?;
-    check_age_keys(&klavo, &history.first_age)?;
+    check_proofs(&klavo)?;
+    let former = Git::new(ctx.ws).former_members()?;
     let scanned = files::scan(ctx.ws, &cfg)?;
     let up_to_date: Vec<String> = scanned
         .iter()
@@ -434,11 +432,8 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         .map(|f| f.path.clone())
         .collect();
     // Before anything is decrypted, so a refusal asks for nothing.
-    let leftovers = leftovers(ctx, &cfg, &history.former, &up_to_date, no_commit)?;
-    let roster = Roster {
-        klavo,
-        former: history.former,
-    };
+    let leftovers = leftovers(ctx, &cfg, &former, &up_to_date, no_commit)?;
+    let roster = Roster { klavo, former };
     let mut out = SyncPlan {
         leftovers,
         ..SyncPlan::default()
