@@ -2,6 +2,7 @@
 
 mod common;
 
+#[cfg(unix)]
 use age::secrecy::ExposeSecret;
 use age::x25519::Identity;
 use klavo::sops::{AgeKeys, LazySops, Sops, SopsFailure};
@@ -263,6 +264,7 @@ fn a_changed_type_tag_is_reported_as_tampered() {
     assert!(!format!("{err} {err:?}").contains("SENTINEL"));
 }
 
+#[cfg(unix)]
 const SENTINEL: &str = "SENTINEL-VALUE-42";
 
 /// A `sops` that prints `stderr` and exits with `code`.

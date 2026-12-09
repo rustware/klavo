@@ -10,7 +10,9 @@ use klavo::config::{Group, Klavo, Machine, Person};
 use klavo::key::derive;
 use klavo::ops::{self, Ctx, SaveOutcome};
 use klavo::prompt::NoPrompt;
-use klavo::sops::{LazySops, Sops, SopsFailure};
+#[cfg(unix)]
+use klavo::sops::Sops;
+use klavo::sops::{LazySops, SopsFailure};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
 use klavo_sops::{Format, Metadata, Rules};
@@ -924,6 +926,7 @@ fn sops_messages() -> [String; 2] {
     ]
 }
 
+#[cfg(unix)]
 const ENCRYPT_FAILED: &str = "run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues";
 
 #[cfg(unix)]
