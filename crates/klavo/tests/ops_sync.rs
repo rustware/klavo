@@ -1769,3 +1769,32 @@ fn an_unknown_key_type_is_the_same_to_every_command() {
     let err = run(&fx.repo, &mut unlock, |ctx| ops::open(ctx, path)).unwrap_err();
     assert!(matches!(err, Error::NotKlavos { .. }), "{err}");
 }
+
+/// A recipient in a file's metadata that isn't an age key would make sops
+/// fail halfway through `apply`: the plan blocks the file instead.
+#[test]
+fn a_recipient_that_isnt_an_age_key_blocks_the_file() {
+    let fx = Fx::new(&["ana", "ci"]);
+    let path = "secrets/staging/a.yaml";
+    fx.secret(path, &["ana", "ci"]);
+    let text = fx.read(path).replacen(
+        "\n    age:\n",
+        "\n    age:\n        - recipient: age1notavalidkey\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWdl\n            -----END AGE ENCRYPTED FILE-----\n",
+        1,
+    );
+    assert!(text.contains("age1notavalidkey"));
+    fx.repo.write(path, &text);
+    fx.commit("files");
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert!(p.files.is_empty(), "{p:?}");
+    assert_eq!(p.blocked.len(), 1, "{p:?}");
+    let (blocked, reason) = &p.blocked[0];
+    assert_eq!(blocked, path);
+    assert!(
+        reason
+            .contains("lists a recipient that isn't a valid age key: fix or remove it with `sops`"),
+        "{reason}"
+    );
+}

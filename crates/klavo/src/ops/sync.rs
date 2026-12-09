@@ -194,6 +194,8 @@ const NON_AGE: &str = "it is also encrypted for KMS or PGP keys, which Klavo doe
 
 const RULES_UNCHECKABLE: &str = "its encryption rules differ from its group's, and Klavo can't check what new rules would expose in an INI or binary file: re-encrypt it with `sops` by hand, or move it out of the group's paths";
 
+const NOT_AN_AGE_KEY: &str = "it lists a recipient that isn't a valid age key: fix or remove it with `sops`, then run `klavo sync` again";
+
 const NOT_MINE: &str =
     "none of your keys is one of its recipients: ask someone who can read it to run `klavo sync`";
 
@@ -502,6 +504,15 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         // sops keeps no rules in a file it stores whole.
         let rules_change = format != Format::Binary && meta.rules != t.rules;
         if gains.is_empty() && loses.is_empty() && !rules_change && t.unknown.is_empty() {
+            continue;
+        }
+        // sops would refuse such a key while re-encrypting, after other
+        // files were written.
+        if t.unknown
+            .iter()
+            .any(|k| k.parse::<age::x25519::Recipient>().is_err())
+        {
+            out.blocked.push((path, NOT_AN_AGE_KEY.to_string()));
             continue;
         }
         // Only a parsed document shows what new rules would expose.
