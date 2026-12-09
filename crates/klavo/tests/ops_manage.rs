@@ -2,7 +2,7 @@ mod common;
 
 use common::fake_agent::{Calls, FakeAgent, seeded_key};
 use common::repo::TempRepo;
-use common::secrets::{encrypt_with_kms, encrypt_yaml};
+use common::secrets::{encrypt_with_kms, encrypt_yaml, sops_binary, sops_ini};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Person, SopsYaml};
@@ -423,4 +423,53 @@ fn plaintext_file_blocks_group_removal() {
         Error::GroupHasFiles { files, .. } => assert_eq!(files, vec!["secrets/staging/plain.yaml"]),
         e => panic!("{e}"),
     }
+}
+
+#[test]
+fn remove_lists_files_in_other_formats() {
+    let repo = init_like();
+    let (ana, ben) = (person("ana", 1), person("ben", 2));
+    repo.write(
+        "secrets/tls.key",
+        &sops_binary("key\n", &[ana.age.clone(), ben.age.clone()]),
+    );
+    repo.write("secrets/app.ini", &sops_ini(std::slice::from_ref(&ana.age)));
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "files"]);
+    let mut u = unlock_with(&[1]);
+    let done = run(&repo, &mut u, |ctx| ops::remove(ctx, "ben", false)).unwrap();
+    assert_eq!(done.could_read, vec!["secrets/tls.key"]);
+}
+
+#[test]
+fn group_refuses_file_in_other_format() {
+    let repo = team();
+    let ana = person("ana", 1);
+    repo.write(
+        "deploy/tls.key",
+        &sops_binary("key\n", std::slice::from_ref(&ana.age)),
+    );
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "tls"]);
+    let mut u = unlock_with(&[1]);
+    let globs = vec!["deploy/**".to_string()];
+    let err = run(&repo, &mut u, |ctx| {
+        ops::group_add(ctx, "deploy", &globs, &[], false)
+    })
+    .unwrap_err();
+    match &err {
+        Error::OtherFormatInGroup { group, file } => {
+            assert_eq!(group, "deploy");
+            assert_eq!(file, "deploy/tls.key");
+        }
+        e => panic!("{e}"),
+    }
+    let text = err.to_string();
+    assert!(text.contains(".yaml"), "{text}");
+    let globs = vec!["staging/**".to_string(), "deploy/**".to_string()];
+    let err = run(&repo, &mut u, |ctx| {
+        ops::group_edit(ctx, "staging", &globs, false)
+    })
+    .unwrap_err();
+    assert!(matches!(err, Error::OtherFormatInGroup { .. }), "{err}");
 }

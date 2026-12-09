@@ -3,7 +3,7 @@ mod common;
 use age::x25519::Identity;
 use common::fake_agent::{Calls, FakeAgent, seeded_key};
 use common::repo::TempRepo;
-use common::secrets::{encrypt_for_keys, encrypt_with_kms, sops_yaml};
+use common::secrets::{encrypt_for_keys, encrypt_with_kms, sops_binary, sops_yaml};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
@@ -927,4 +927,28 @@ fn status_survives_agent_errors() {
     let missing = fingerprint(9);
     let err = run_key(&fx.repo, &mut unlock, Some(&missing), ops::status).unwrap_err();
     assert!(matches!(err, Error::KeyNotFound { .. }), "{err:?}");
+}
+
+#[test]
+fn file_in_other_format_is_blocked_with_how_to_rotate_it() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.repo.write(
+        "secrets/staging/tls.key",
+        &sops_binary("key\n", &[fx.key_of("ana"), fx.key_of("ben")]),
+    );
+    fx.commit("files");
+    fx.set_members(&["ana"], &[]);
+    let (mut unlock, _) = unlock_as(1);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    assert!(status.needs_attention());
+    let p = plan(&fx, &mut unlock);
+    assert!(p.files.is_empty(), "{p:?}");
+    assert_eq!(p.blocked.len(), 1, "{p:?}");
+    let (path, reason) = &p.blocked[0];
+    assert_eq!(path, "secrets/staging/tls.key");
+    assert!(
+        reason.contains("sops updatekeys secrets/staging/tls.key"),
+        "{reason}"
+    );
+    assert!(reason.contains(".yaml"), "{reason}");
 }

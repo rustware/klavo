@@ -107,6 +107,10 @@ fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
             FileState::NonAge | FileState::NotManaged | FileState::NoGroup => {
                 return Err(not_klavos());
             }
+            // Only files without a format Klavo reads; refused above.
+            FileState::OtherFormat => {
+                return Err(Error::UnsupportedFormat { path: shown() });
+            }
         }
         found.group.ok_or_else(not_klavos)?
     } else {

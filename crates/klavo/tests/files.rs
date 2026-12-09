@@ -2,7 +2,8 @@ mod common;
 
 use common::repo::TempRepo;
 use common::secrets::{
-    Team, encrypt, encrypt_for_keys, encrypt_with_kms, encrypt_yaml, sops_yaml, team,
+    Team, encrypt, encrypt_for_keys, encrypt_with_kms, encrypt_yaml, sops_binary, sops_ini,
+    sops_yaml, team,
 };
 use klavo::config::{CreationRule, SopsYaml};
 use klavo::files::{FileState, SecretFile, effective_rules, scan};
@@ -80,7 +81,7 @@ fn states_by_recipients() {
         .find(|f| f.path == "secrets/staging/ok.yaml")
         .unwrap();
     assert_eq!(ok.group.as_deref(), Some("staging"));
-    assert_eq!(ok.format, Format::Yaml);
+    assert_eq!(ok.format, Some(Format::Yaml));
     assert_eq!(ok.recipients.len(), 2);
 }
 
@@ -253,5 +254,54 @@ fn unreadable_reason_holds_no_file_content() {
         };
         assert!(!reason.contains("SECRET_NAME"), "{reason}");
         assert!(reason.starts_with("line "), "{reason}");
+    }
+}
+
+#[test]
+fn sops_files_in_other_formats_are_flagged() {
+    let (repo, t) = repo_with_config();
+    let both = [Team::pub_of(&t.ana), Team::pub_of(&t.ci)];
+    repo.write(
+        "secrets/staging/tls.key",
+        &sops_binary("-----BEGIN PRIVATE KEY-----\n", &both),
+    );
+    repo.write(
+        "secrets/staging/.env.production",
+        &sops_binary("A=1\n", &[Team::pub_of(&t.ana)]),
+    );
+    repo.write("secrets/staging/app.ini", &sops_ini(&both));
+    // Not sops files: plain text, JSON without metadata, INI without [sops].
+    repo.write("secrets/staging/notes.txt", "hello\n");
+    repo.write("secrets/staging/data.txt", "{\"a\": 1}\n");
+    repo.write("secrets/staging/plain.ini", "[db]\npassword = x\n");
+    // Outside every group, Klavo leaves them alone.
+    repo.write("other/tls.key", &sops_binary("x", &[Team::pub_of(&t.ana)]));
+
+    let files = scan_repo(&repo);
+    let file = |p: &str| files.iter().find(|f| f.path == p).unwrap();
+    for path in [
+        "secrets/staging/tls.key",
+        "secrets/staging/.env.production",
+        "secrets/staging/app.ini",
+    ] {
+        assert_eq!(state_of(&files, path), &FileState::OtherFormat, "{path}");
+        assert!(file(path).needs_attention(), "{path}");
+        assert_eq!(file(path).format, None, "{path}");
+        assert_eq!(file(path).group.as_deref(), Some("staging"), "{path}");
+    }
+    assert_eq!(file("secrets/staging/tls.key").recipients, both);
+    assert_eq!(file("secrets/staging/app.ini").recipients, both);
+    assert_eq!(
+        file("secrets/staging/.env.production").recipients,
+        [Team::pub_of(&t.ana)]
+    );
+    let listed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    for hidden in [
+        "secrets/staging/notes.txt",
+        "secrets/staging/data.txt",
+        "secrets/staging/plain.ini",
+        "other/tls.key",
+    ] {
+        assert!(!listed.contains(&hidden), "{hidden} is listed: {listed:?}");
     }
 }

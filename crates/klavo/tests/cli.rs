@@ -947,3 +947,22 @@ fn edit_again_in_a_terminal_reopens_the_editor() {
     assert_eq!(fx.decrypted("secrets/staging/a.env", "X"), "fixed");
     assert!(!pty.temp_dir_exists());
 }
+
+#[test]
+fn status_flags_sops_files_in_other_formats() {
+    let fx = Fx::new();
+    let keys = [Team::pub_of(&fx.team.ana), Team::pub_of(&fx.team.ci)];
+    fx.repo.write(
+        "secrets/staging/tls.key",
+        &common::secrets::sops_binary("key\n", &keys),
+    );
+    let out = fx.klavo(&["status"]);
+    assert_eq!(out.code, 3, "{}", out.all());
+    assert!(
+        out.stdout
+            .contains("uses a format Klavo 0.1 can't re-encrypt\n    secrets/staging/tls.key"),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.contains("sops updatekeys"), "{}", out.stdout);
+}

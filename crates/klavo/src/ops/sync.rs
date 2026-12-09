@@ -338,6 +338,14 @@ fn exposed_reason(spot: &Spot) -> String {
     }
 }
 
+/// How to bring a file Klavo can't re-encrypt in line with its group by hand.
+/// `path` is already cleaned.
+pub(crate) fn other_format_reason(path: &str) -> String {
+    format!(
+        "Klavo 0.1 can't re-encrypt this format: .sops.yaml already lists its group's members, so run `sops updatekeys {path}` to give it their keys, then `sops rotate -i {path}` for a new data key; or convert it to .yaml, .json or .env"
+    )
+}
+
 fn again(reason: &str) -> String {
     format!("{reason}, then run `klavo sync` again")
 }
@@ -386,6 +394,11 @@ fn survey(ctx: &mut Ctx) -> Result<(SyncPlan, Vec<Prepared>), Error> {
                     path,
                     "it is also encrypted for KMS or PGP keys, which Klavo doesn't manage: update its recipients with sops, or move it out of its group's paths".to_string(),
                 ));
+                continue;
+            }
+            FileState::OtherFormat => {
+                let shown = clean_line(&path).into_owned();
+                out.blocked.push((path, other_format_reason(&shown)));
                 continue;
             }
             FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. } => {}

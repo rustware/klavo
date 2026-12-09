@@ -56,18 +56,23 @@ fn scan_with(ws: &Workspace, klavo: &Klavo) -> Result<Vec<SecretFile>, Error> {
     files::scan(ws, &cfg)
 }
 
-/// Refuses a group that would take over a file encrypted for non-age keys.
-fn check_non_age(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<(), Error> {
-    let hit = scan_with(ws, klavo)?
-        .into_iter()
-        .find(|f| f.state == FileState::NonAge && f.group.as_deref() == Some(group));
-    match hit {
-        Some(f) => Err(Error::NonAgeInGroup {
-            group: group.into(),
-            file: clean_line(&f.path).into_owned(),
-        }),
-        None => Ok(()),
+/// Refuses a group that would take over a file Klavo can't keep in line
+/// with it: one encrypted for non-age keys, or in a format Klavo can't
+/// re-encrypt.
+fn check_foreign(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<(), Error> {
+    for f in scan_with(ws, klavo)? {
+        if f.group.as_deref() != Some(group) {
+            continue;
+        }
+        let file = clean_line(&f.path).into_owned();
+        let group = group.to_string();
+        match f.state {
+            FileState::NonAge => return Err(Error::NonAgeInGroup { group, file }),
+            FileState::OtherFormat => return Err(Error::OtherFormatInGroup { group, file }),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// Applies `change` to `klavo`. If the model refuses because two groups'
@@ -198,7 +203,7 @@ pub fn group_add(
             |k| k.add_group(group.clone()),
             |k| k.groups.push(group.clone()),
         )?;
-        check_non_age(ws, klavo, name)?;
+        check_foreign(ws, klavo, name)?;
         Ok(format!(
             "added the group {name} with {}",
             members.join(", ")
@@ -237,7 +242,7 @@ pub fn group_edit(
                 }
             },
         )?;
-        check_non_age(ws, klavo, name)?;
+        check_foreign(ws, klavo, name)?;
         Ok(format!("{name} now covers {}", globs.join(", ")))
     })
 }

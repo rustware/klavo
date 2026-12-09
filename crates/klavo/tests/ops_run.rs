@@ -427,3 +427,23 @@ fn spawn_maps_a_signal_to_128_plus_its_number() {
     let cmd = ["sh".into(), "-c".into(), "kill -TERM $$".into()];
     assert_eq!(run::spawn(&cmd, env).unwrap(), 143);
 }
+
+#[test]
+fn file_in_other_format_is_skipped_with_a_note() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", "X: used\n");
+    let keys = vec![fx.ana.clone(), fx.ben.clone(), fx.ci.clone()];
+    fx.repo.write(
+        "secrets/staging/tls.key",
+        &common::secrets::sops_binary("key\n", &keys),
+    );
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "X"), Some("used"));
+    assert!(
+        env.notes
+            .iter()
+            .any(|n| n.contains("secrets/staging/tls.key") && n.contains("skipped")),
+        "{:?}",
+        env.notes
+    );
+}

@@ -124,7 +124,7 @@ klavo group remove <name> [--no-commit]
 
 `add` creates a group covering the given patterns. Its first member is you, or the people and machines named with `-m` (`--member`, repeatable) instead. If Klavo can't tell who you are and you gave no `-m`, it stops and asks for one. `edit` replaces a group's patterns. `remove` deletes a group.
 
-Patterns are globs relative to the repository root, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file encrypted with something other than age (KMS, PGP, …).
+Patterns are globs relative to the repository root, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one encrypted with something other than age (KMS, PGP, …), or one sops stores as INI or whole (see [Files Klavo can't manage](existing-sops.md#files-klavo-cant-manage)).
 
 Approvals: 0.
 
@@ -160,7 +160,7 @@ A file someone loses access to gets a new data key. The confirmation says why a 
 
 Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doesn't know?`. They stay in the files unless you answer yes or pass `--drop-unknown`. With `--yes`, or when you aren't in a terminal, Klavo asks nothing: it keeps them unless you pass `--drop-unknown`, and says so.
 
-Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1.
+Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS or PGP keys, or is stored in a format Klavo 0.1 can't re-encrypt.
 
 `sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
 
@@ -172,9 +172,9 @@ Approvals: 1.
 klavo status
 ```
 
-Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses KMS/PGP*, *up to date*, *not managed by Klavo*, or *no group*.
+Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses a format Klavo 0.1 can't re-encrypt*, *uses KMS/PGP*, *up to date*, *not managed by Klavo*, or *no group*.
 
-Exits with 3 when something needs attention: a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or uses KMS or PGP inside one of your groups. It exits with 0 otherwise, so you can use it as a CI check.
+Exits with 3 when something needs attention: a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS or PGP or a format Klavo 0.1 can't re-encrypt. It exits with 0 otherwise, so you can use it as a CI check.
 
 Approvals: 0.
 

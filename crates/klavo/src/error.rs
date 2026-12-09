@@ -107,6 +107,11 @@ pub enum Error {
         "`{file}` is also encrypted for keys that aren't age keys (KMS, PGP), so Klavo can't manage it in the group {group}: move it out of {group}'s paths or narrow the paths, then run the command again"
     )]
     NonAgeInGroup { group: String, file: String },
+    /// A sops file in a format Klavo can't re-encrypt would fall into a group.
+    #[error(
+        "`{file}` is a sops file in a format Klavo 0.1 can't re-encrypt, so Klavo can't manage it in the group {group}: convert it to .yaml, .json or .env, or narrow {group}'s paths so they leave it out, then run the command again"
+    )]
+    OtherFormatInGroup { group: String, file: String },
     /// Removing a group would leave its files with their old recipients.
     #[error(
         "the group {group} still has files ({}): move or delete these files first, or give another group their paths, then run the command again",

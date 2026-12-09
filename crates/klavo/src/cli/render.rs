@@ -139,15 +139,19 @@ fn state_word(f: &SecretFile) -> &'static str {
         FileState::NonAge => "uses KMS/PGP (not managed in 0.1)",
         FileState::NotManaged => "not managed by Klavo",
         FileState::NoGroup => "no group",
+        FileState::OtherFormat => OTHER_FORMAT,
     }
 }
 
+const OTHER_FORMAT: &str = "uses a format Klavo 0.1 can't re-encrypt";
+
 /// The order of the states in `status`: what needs attention first.
-const STATE_ORDER: [&str; 8] = [
+const STATE_ORDER: [&str; 9] = [
     "needs sync",
     "has recipients Klavo doesn't know",
     "not encrypted",
     "can't be read",
+    OTHER_FORMAT,
     "uses KMS/PGP (not managed in 0.1)",
     "up to date",
     "not managed by Klavo",
@@ -240,6 +244,11 @@ pub fn status(s: &Status, you: &str) -> String {
         )
     }) {
         out.push_str("Run `klavo sync` to re-encrypt the files that need it.\n");
+    }
+    if s.files.iter().any(|f| f.state == FileState::OtherFormat) {
+        out.push_str(
+            "Klavo 0.1 can't re-encrypt files that sops stores as INI or as a whole (binary). For each, run `sops updatekeys <file>` and then `sops rotate -i <file>` whenever its group changes, or convert it to .yaml, .json or .env.\n",
+        );
     }
     out
 }

@@ -118,3 +118,41 @@ pub fn encrypt_with_kms(src: &str, recipients: &[&Identity]) -> String {
     ));
     file.to_string()
 }
+
+/// What sops writes for a file whose extension it doesn't know (`.key`,
+/// `.pem`, `.txt`, `.env.production`, …): its "binary" store, a JSON
+/// document with the whole content encrypted under `data`.
+pub fn sops_binary(content: &str, keys: &[String]) -> String {
+    let doc = PlainDoc {
+        format: Format::Json,
+        tree: Node::Map(vec![Entry::Pair(
+            "data".into(),
+            Node::Scalar(Scalar::Str(content.into())),
+        )]),
+    };
+    SopsFile::encrypt(
+        &doc,
+        &Rules::sops_default(),
+        keys,
+        time::OffsetDateTime::UNIX_EPOCH,
+    )
+    .unwrap()
+    .to_string()
+}
+
+/// What sops writes for an `.ini` file: values encrypted in place, and the
+/// metadata flattened into a `[sops]` section, keys padded as sops pads them.
+pub fn sops_ini(keys: &[String]) -> String {
+    let enc = "ENC[AES256_GCM,data:eg==,iv:nAAc6cXDrz/PEIKc2qnW5zS22eRc4hlzpAqJdXY8Bko=,tag:5YtFr2TgwqIZU9B8+4nCaA==,type:str]";
+    let mut text = format!("[db]\npassword = {enc}\n\n[sops]\n");
+    for (i, key) in keys.iter().enumerate() {
+        text.push_str(&format!(
+            "age__list_{i}__map_enc       = -----BEGIN AGE ENCRYPTED FILE-----\\nYWdl\\n-----END AGE ENCRYPTED FILE-----\\n\n"
+        ));
+        text.push_str(&format!("age__list_{i}__map_recipient = {key}\n"));
+    }
+    text.push_str(&format!(
+        "lastmodified               = 2026-12-09T09:32:20Z\nmac                        = {enc}\nunencrypted_suffix         = _unencrypted\nversion                    = 3.13.3\n"
+    ));
+    text
+}

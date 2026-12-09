@@ -213,3 +213,49 @@ fn sops_decrypts_what_klavo_syncs() {
         assert_eq!(before, after, "sops updatekeys changed {file}");
     }
 }
+
+/// sops stores a file it has no format for (`.key`) whole, in its binary
+/// format; Klavo can't re-encrypt that, and `status` says so.
+#[test]
+fn status_flags_files_sops_stores_whole() {
+    if std::env::var("KLAVO_LIVE_SOPS").as_deref() != Ok("1") {
+        eprintln!("skipped: set KLAVO_LIVE_SOPS=1 to run against the sops binary");
+        return;
+    }
+    let ci = Identity::generate();
+    let mut k = Klavo::new();
+    k.add_machine(Machine {
+        name: "ci".into(),
+        age: ci.to_public().to_string(),
+    })
+    .unwrap();
+    k.add_group(Group {
+        name: "staging".into(),
+        paths: vec!["secrets/**".into()],
+        members: vec!["ci".into()],
+    })
+    .unwrap();
+    let repo = TempRepo::new();
+    repo.write(".sops.yaml", &SopsYaml::new_file(&k).unwrap());
+    repo.write("secrets/tls.key", "-----BEGIN PRIVATE KEY-----\nabc\n");
+    sops(repo.path(), &ci, &["encrypt", "-i", "secrets/tls.key"]);
+    let home = tempfile::tempdir().unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_klavo"))
+        .arg("status")
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("KLAVO_AGE_KEY", ci.to_string().expose_secret())
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("SOPS_AGE_KEY")
+        .env_remove("SOPS_AGE_KEY_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "{stdout}");
+    assert!(
+        stdout.contains("uses a format Klavo 0.1 can't re-encrypt\n    secrets/tls.key"),
+        "{stdout}"
+    );
+}
