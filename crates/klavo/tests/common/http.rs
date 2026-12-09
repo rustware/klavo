@@ -16,7 +16,7 @@ pub enum Reply {
     /// Close the connection without answering.
     Drop,
     /// Send headers promising a body and a few bytes of it, then go quiet
-    /// for a few seconds.
+    /// until the server is dropped (at most 30 seconds).
     Stall,
 }
 
@@ -41,7 +41,7 @@ impl Server {
                         break;
                     }
                     if let Ok(stream) = stream {
-                        let _ = handle(stream, &reply, &seen);
+                        let _ = handle(stream, &reply, &seen, &stop);
                     }
                 }
             })
@@ -79,7 +79,12 @@ impl Drop for Server {
     }
 }
 
-fn handle(mut stream: TcpStream, reply: &Reply, seen: &Mutex<Vec<String>>) -> std::io::Result<()> {
+fn handle(
+    mut stream: TcpStream,
+    reply: &Reply,
+    seen: &Mutex<Vec<String>>,
+    stop: &AtomicBool,
+) -> std::io::Result<()> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -118,7 +123,12 @@ fn handle(mut stream: TcpStream, reply: &Reply, seen: &Mutex<Vec<String>>) -> st
                 "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nabc"
             )?;
             stream.flush()?;
-            std::thread::sleep(std::time::Duration::from_secs(4));
+            let started = std::time::Instant::now();
+            while !stop.load(Ordering::SeqCst)
+                && started.elapsed() < std::time::Duration::from_secs(30)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
     }
     Ok(())

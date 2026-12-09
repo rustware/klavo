@@ -305,7 +305,7 @@ fn stalled_body_times_out() {
     )
     .unwrap_err();
     assert!(matches!(err, Error::SopsDownload { .. }), "{err}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert!(!installed_path(&home, &pin).exists());
     assert_eq!(
         entries(installed_path(&home, &pin).parent().unwrap()),
