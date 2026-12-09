@@ -148,16 +148,25 @@ impl<'a> Git<'a> {
     /// The files under `paths` with changes: modified, staged, or untracked.
     /// Sorted, relative to the config dir.
     pub fn dirty(&self, paths: &[String]) -> Result<Vec<String>, Error> {
+        self.changed(paths, true)
+    }
+
+    /// The files under `paths` that git tracks and that have changes,
+    /// staged or not. Sorted, relative to the config dir.
+    pub fn modified(&self, paths: &[String]) -> Result<Vec<String>, Error> {
+        self.changed(paths, false)
+    }
+
+    fn changed(&self, paths: &[String], untracked: bool) -> Result<Vec<String>, Error> {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let mut args = vec![
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--",
-        ];
+        let untracked = if untracked {
+            "--untracked-files=all"
+        } else {
+            "--untracked-files=no"
+        };
+        let mut args = vec!["status", "--porcelain=v1", "-z", untracked, "--"];
         args.extend(paths.iter().map(String::as_str));
         let out = self.run_ok("check for changes", &args)?;
         let text = String::from_utf8_lossy(&out.stdout);

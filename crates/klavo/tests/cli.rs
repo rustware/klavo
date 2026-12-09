@@ -1028,3 +1028,31 @@ fn machine_mode_names_the_variable_in_the_way() {
         list.stdout
     );
 }
+
+/// A failed commit after `machine add` still shows the key, once, and
+/// then the failure; Klavo exits 1.
+#[cfg(unix)]
+#[test]
+fn machine_add_shows_the_key_when_the_commit_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new();
+    let hook = fx.repo.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = fx.klavo(&["machine", "add", "deploy", "-g", "staging"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    let keys = out.all().matches("AGE-SECRET-KEY-1").count();
+    assert_eq!(keys, 1, "{}", out.all());
+    assert!(
+        out.stdout.contains("shown only this once"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stderr
+            .contains("git branch -D klavo/machine-add-deploy"),
+        "{}",
+        out.stderr
+    );
+}

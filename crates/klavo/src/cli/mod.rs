@@ -365,7 +365,15 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
                 })?,
                 None => println!("{}", render::sentence(&added.changed.summary)),
             }
-            finish(render::published(&added.changed.published))
+            // The key is shown first: `.sops.yaml` lists it even when
+            // committing failed.
+            match &added.publish_error {
+                Some(e) => {
+                    eprintln!("{}", render::error(e));
+                    1
+                }
+                None => finish(render::published(&added.changed.published)),
+            }
         }
         Cmd::Sync {
             yes,

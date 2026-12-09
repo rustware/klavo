@@ -890,16 +890,24 @@ fn commit_failure_lists_written_files() {
     })
     .unwrap_err();
     match &err {
-        Error::SyncNotCommitted { written, .. } => {
-            assert_eq!(written, &["secrets/staging/a.yaml".to_string()])
+        Error::NotCommitted { files, branch, .. } => {
+            assert_eq!(files, &["secrets/staging/a.yaml".to_string()]);
+            assert_eq!(branch.as_deref(), Some("klavo/sync-1970-01-01"));
         }
-        other => panic!("expected SyncNotCommitted, got {other:?}"),
+        other => panic!("expected NotCommitted, got {other:?}"),
     }
     let text = err.to_string();
-    assert!(
-        text.contains("secrets/staging/a.yaml") && text.contains("committed"),
-        "{text}"
-    );
+    for part in [
+        "secrets/staging/a.yaml",
+        "`klavo/sync-1970-01-01`",
+        "git commit -- secrets/staging/a.yaml",
+        "git push -u origin klavo/sync-1970-01-01",
+        "git checkout main",
+        "git branch -D klavo/sync-1970-01-01",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("klavo sync"), "{text}");
     assert_eq!(fx.head(), head);
     assert_eq!(
         fx.sops("secrets/staging/a.yaml")
@@ -1019,4 +1027,49 @@ fn undone_hand_edit_is_accepted() {
     let (mut unlock, _) = unlock_as(1);
     let p = plan(&fx, &mut unlock);
     assert!(p.files.is_empty(), "{p:?}");
+}
+
+/// After a failure midway, the files already written count as up to date;
+/// the next run commits them along with the rest.
+#[test]
+fn rerun_after_a_failure_commits_every_rotated_file() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/a/one.yaml", &["ana", "ci"]);
+    fx.secret("secrets/staging/b/two.yaml", &["ana", "ci"]);
+    fx.commit("files");
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    let second = fx.repo.path().join("secrets/staging/b/two.yaml");
+    let read_only = ReadOnly::new(&second);
+    let failed = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    });
+    drop(read_only);
+    assert!(
+        matches!(failed, Err(Error::SyncFailed { .. })),
+        "{failed:?}"
+    );
+
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 1, "{p:?}");
+    run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap();
+    let committed = fx.repo.git(&["show", "--name-only", "--format=", "HEAD"]);
+    let mut committed: Vec<&str> = committed.lines().collect();
+    committed.sort();
+    assert_eq!(
+        committed,
+        ["secrets/staging/a/one.yaml", "secrets/staging/b/two.yaml"]
+    );
+    for path in ["secrets/staging/a/one.yaml", "secrets/staging/b/two.yaml"] {
+        assert_eq!(
+            fx.sops(path).decrypt(&fx.ben_id).unwrap(),
+            plain(),
+            "{path}"
+        );
+    }
+    assert!(fx.repo.git(&["status", "--porcelain"]).trim().is_empty());
 }

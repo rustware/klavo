@@ -11,7 +11,7 @@ use age::x25519::Identity;
 use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, SopsFile};
 
 use super::Ctx;
-use super::config_change::{SOPS_YAML, ensure_clean};
+use super::config_change::{SOPS_YAML, ensure_clean, publish};
 use crate::Error;
 use crate::agent::AgentKey;
 use crate::config::{Klavo, SopsYaml};
@@ -375,8 +375,18 @@ fn check_age_keys(klavo: &Klavo, first_age: &[(String, String)]) -> Result<(), E
     Ok(())
 }
 
-/// The plan, and per planned file (same order) what re-encrypting it needs.
-fn survey(ctx: &mut Ctx) -> Result<(SyncPlan, Vec<Prepared>), Error> {
+/// What `survey` found.
+struct Survey {
+    plan: SyncPlan,
+    /// Per planned file (same order), what re-encrypting it needs.
+    prepared: Vec<Prepared>,
+    /// The files of Klavo's groups that are already up to date.
+    up_to_date: Vec<String>,
+}
+
+/// The plan, what re-encrypting each planned file needs, and the files
+/// that are up to date.
+fn survey(ctx: &mut Ctx) -> Result<Survey, Error> {
     let (cfg, klavo) = load(ctx)?;
     let history = Git::new(ctx.ws).history()?;
     check_age_keys(&klavo, &history.first_age)?;
@@ -387,9 +397,14 @@ fn survey(ctx: &mut Ctx) -> Result<(SyncPlan, Vec<Prepared>), Error> {
     let mut out = SyncPlan::default();
     let mut prepared: Vec<(FilePlan, Prepared)> = Vec::new();
     let mut ids: Option<Vec<Identity>> = None;
+    let mut up_to_date = Vec::new();
     for f in files::scan(ctx.ws, &cfg)? {
         let path = f.path;
         match f.state {
+            FileState::UpToDate if f.group.is_some() => {
+                up_to_date.push(path);
+                continue;
+            }
             FileState::Plaintext => {
                 let reason = Error::PlaintextInGroup {
                     path: clean_line(&path).into_owned(),
@@ -509,7 +524,11 @@ fn survey(ctx: &mut Ctx) -> Result<(SyncPlan, Vec<Prepared>), Error> {
     out.blocked.sort();
     let (files, prepared) = prepared.into_iter().unzip();
     out.files = files;
-    Ok((out, prepared))
+    Ok(Survey {
+        plan: out,
+        prepared,
+        up_to_date,
+    })
 }
 
 /// Works out what `sync` would change. Decrypts the files that change (one
@@ -519,7 +538,7 @@ fn survey(ctx: &mut Ctx) -> Result<(SyncPlan, Vec<Prepared>), Error> {
 /// A key that an earlier committed `.sops.yaml` listed for a person or
 /// machine who is no longer a member is a loss, not an unknown key.
 pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
-    survey(ctx).map(|(plan, _)| plan)
+    survey(ctx).map(|s| s.plan)
 }
 
 impl FilePlan {
@@ -593,7 +612,11 @@ pub fn apply(
         }
     };
 
-    let (now, prepared) = survey(ctx)?;
+    let Survey {
+        plan: now,
+        prepared,
+        up_to_date,
+    } = survey(ctx)?;
     if now != *plan {
         return Err(Error::PlanChanged);
     }
@@ -624,6 +647,7 @@ pub fn apply(
         texts.push((&f.path, new.to_string()));
     }
 
+    let previous = Git::new(ctx.ws).current_branch()?;
     let mut written: Vec<String> = Vec::new();
     for (path, text) in &texts {
         if let Err(e) = ctx.ws.write(path, text) {
@@ -638,19 +662,26 @@ pub fn apply(
         });
     }
 
-    let published = Git::new(ctx.ws)
-        .publish(&Change {
+    // Files an earlier run re-encrypted but couldn't commit count as up
+    // to date now; they go into this commit too.
+    let mut paths = written.clone();
+    for p in Git::new(ctx.ws).modified(&up_to_date)? {
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    }
+    let published = publish(
+        ctx,
+        &Change {
             action: "sync".into(),
             name: date(ctx.now),
             message: COMMIT_MESSAGE.into(),
-            paths: written.clone(),
+            paths,
             on_current_branch,
             no_commit,
-        })
-        .map_err(|e| Error::SyncNotCommitted {
-            written: cleaned(&written),
-            reason: e.to_string(),
-        })?;
+        },
+        previous,
+    )?;
     Ok(Synced {
         written,
         published: Some(published),

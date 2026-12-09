@@ -11,6 +11,7 @@ use super::join::resolve_me;
 use crate::Error;
 use crate::config::{Group, Klavo, Machine, SopsYaml};
 use crate::files::{self, FileState, SecretFile};
+use crate::git::Published;
 use crate::term::clean_line;
 use crate::workspace::Workspace;
 
@@ -28,6 +29,10 @@ pub struct MachineAdded {
     pub changed: Changed,
     /// The `AGE-SECRET-KEY-1…` line, only when Klavo generated the key.
     pub generated: Option<Zeroizing<String>>,
+    /// Set when `.sops.yaml` lists the generated key but committing it
+    /// failed ([`Error::NotCommitted`]): the key must still be shown, once,
+    /// before this. `changed.published` then says nothing was committed.
+    pub publish_error: Option<Error>,
 }
 
 impl fmt::Debug for MachineAdded {
@@ -35,6 +40,7 @@ impl fmt::Debug for MachineAdded {
         f.debug_struct("MachineAdded")
             .field("changed", &self.changed)
             .field("generated", &self.generated.as_ref().map(|_| "<secret>"))
+            .field("publish_error", &self.publish_error)
             .finish()
     }
 }
@@ -302,6 +308,11 @@ pub fn machine_add(
         format!("Add the machine {name}"),
         no_commit,
     );
+    let summary = if groups.is_empty() {
+        format!("added the machine {name}")
+    } else {
+        format!("added the machine {name} to {}", groups.join(", "))
+    };
     let changed = change_config(ctx, m, |klavo| {
         klavo.add_machine(Machine {
             name: name.into(),
@@ -310,11 +321,29 @@ pub fn machine_add(
         for g in groups {
             klavo.grant(name, g)?;
         }
-        Ok(if groups.is_empty() {
-            format!("added the machine {name}")
-        } else {
-            format!("added the machine {name} to {}", groups.join(", "))
-        })
-    })?;
-    Ok(MachineAdded { changed, generated })
+        Ok(summary.clone())
+    });
+    match changed {
+        Ok(changed) => Ok(MachineAdded {
+            changed,
+            generated,
+            publish_error: None,
+        }),
+        // `.sops.yaml` lists the key now: losing it would leave a machine
+        // nobody can be.
+        Err(e @ Error::NotCommitted { .. }) if generated.is_some() => Ok(MachineAdded {
+            changed: Changed {
+                summary,
+                published: Published {
+                    branch: None,
+                    pushed: false,
+                    link: None,
+                    push_error: None,
+                },
+            },
+            generated,
+            publish_error: Some(e),
+        }),
+        Err(e) => Err(e),
+    }
 }

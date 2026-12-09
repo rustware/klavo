@@ -205,14 +205,15 @@ pub enum Error {
         "the secret files or .sops.yaml changed since you confirmed what sync would do; nothing was written: run `klavo sync` again to see the new plan"
     )]
     PlanChanged,
-    /// `sync` re-encrypted files but couldn't commit them.
-    #[error(
-        "Klavo re-encrypted {} but couldn't commit: {reason}. The files are valid SOPS files, but nothing was committed: commit them with git, or fix the problem and run `klavo sync` again",
-        written.join(", ")
-    )]
-    SyncNotCommitted {
-        written: Vec<String>,
+    /// Klavo changed files but couldn't commit them. `reason` is git's
+    /// failure, already cleaned; `branch` is the branch Klavo is on now,
+    /// `previous` the one it started on.
+    #[error("{}", not_committed(.reason, .branch, .previous, .files))]
+    NotCommitted {
         reason: String,
+        branch: Option<String>,
+        previous: Option<String>,
+        files: Vec<String>,
     },
     /// `set` and `edit` only touch files that match their group exactly.
     #[error(
@@ -329,4 +330,27 @@ fn written_note(written: &[String]) -> String {
             written.join(", ")
         )
     }
+}
+
+fn not_committed(
+    reason: &str,
+    branch: &Option<String>,
+    previous: &Option<String>,
+    files: &[String],
+) -> String {
+    let list = files.join(", ");
+    let paths = files.join(" ");
+    let mut out = format!("{reason}. These files are changed but not committed: {list}. ");
+    match (branch, previous) {
+        (Some(b), Some(p)) if b != p => out.push_str(&format!(
+            "Klavo is on the new branch `{b}`. To keep the change, run `git commit -- {paths}` and `git push -u origin {b}`; to undo it, run `git checkout {p}` and `git branch -D {b}` (the changed files stay in your working tree)"
+        )),
+        (Some(b), _) => out.push_str(&format!(
+            "Klavo is on `{b}`. To keep the change, run `git commit -- {paths}` and `git push`"
+        )),
+        (None, _) => out.push_str(&format!(
+            "To keep the change, check out a branch and run `git commit -- {paths}`"
+        )),
+    }
+    out
 }

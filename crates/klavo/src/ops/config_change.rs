@@ -53,18 +53,50 @@ pub(crate) fn write_and_publish(
 ) -> Result<Changed, Error> {
     let paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
     ensure_clean(ctx, &paths, meta.no_commit)?;
+    let previous = Git::new(ctx.ws).current_branch()?;
     for (path, text) in &files {
         ctx.ws.write(path, text)?;
     }
-    let published = Git::new(ctx.ws).publish(&Change {
-        action: meta.action,
-        name: meta.name,
-        message: meta.message,
-        paths,
-        on_current_branch: false,
-        no_commit: meta.no_commit,
-    })?;
+    let published = publish(
+        ctx,
+        &Change {
+            action: meta.action,
+            name: meta.name,
+            message: meta.message,
+            paths,
+            on_current_branch: false,
+            no_commit: meta.no_commit,
+        },
+        previous,
+    )?;
     Ok(Changed { summary, published })
+}
+
+/// Commits files Klavo already wrote. If that fails, the error says which
+/// branch Klavo is on, what is left uncommitted, and how to keep or undo
+/// it. `previous` is the branch checked out before Klavo changed anything.
+pub(crate) fn publish(
+    ctx: &Ctx,
+    change: &Change,
+    previous: Option<String>,
+) -> Result<Published, Error> {
+    let git = Git::new(ctx.ws);
+    git.publish(change).map_err(|e| {
+        let reason = match e {
+            Error::Git { action, reason } => format!("git couldn't {action}: {reason}"),
+            other => other.to_string(),
+        };
+        Error::NotCommitted {
+            reason,
+            branch: git.current_branch().ok().flatten(),
+            previous,
+            files: change
+                .paths
+                .iter()
+                .map(|p| crate::term::clean_line(p).into_owned())
+                .collect(),
+        }
+    })
 }
 
 /// The `klavo:` section of the current `.sops.yaml`.

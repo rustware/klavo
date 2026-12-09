@@ -473,3 +473,73 @@ fn group_refuses_file_in_other_format() {
     .unwrap_err();
     assert!(matches!(err, Error::OtherFormatInGroup { .. }), "{err}");
 }
+
+/// Makes every commit in `repo` fail, as a failing pre-commit hook does.
+#[cfg(unix)]
+fn failing_hook(repo: &TempRepo) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = repo.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_commit_names_the_branch_and_the_way_back() {
+    let repo = team();
+    failing_hook(&repo);
+    let mut u = unlock_with(&[1]);
+    let err = run(&repo, &mut u, |ctx| ops::grant(ctx, "ben", "prod", false)).unwrap_err();
+    match &err {
+        Error::NotCommitted {
+            branch,
+            previous,
+            files,
+            ..
+        } => {
+            assert_eq!(branch.as_deref(), Some("klavo/grant-ben-prod"));
+            assert_eq!(previous.as_deref(), Some("main"));
+            assert_eq!(files, &[".sops.yaml".to_string()]);
+        }
+        other => panic!("expected NotCommitted, got {other:?}"),
+    }
+    let text = err.to_string();
+    for part in [
+        "hook says no",
+        "`klavo/grant-ben-prod`",
+        "git commit -- .sops.yaml",
+        "git push -u origin klavo/grant-ben-prod",
+        "git checkout main",
+        "git branch -D klavo/grant-ben-prod",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(current(&repo), "klavo/grant-ben-prod");
+}
+
+/// The generated key is in `.sops.yaml` even when committing fails, so
+/// it is returned for the one showing, with the failure.
+#[cfg(unix)]
+#[test]
+fn machine_key_survives_a_failed_commit() {
+    let repo = team();
+    failing_hook(&repo);
+    let mut u = unlock_with(&[1]);
+    let groups = vec!["prod".to_string()];
+    let done = run(&repo, &mut u, |ctx| {
+        ops::machine_add(ctx, "ci", &groups, None, false)
+    })
+    .unwrap();
+    let secret = done.generated.as_ref().expect("generated");
+    let id: age::x25519::Identity = secret.parse().unwrap();
+    assert_eq!(
+        klavo_on_disk(&repo).machines[0].age,
+        id.to_public().to_string()
+    );
+    assert!(
+        matches!(done.publish_error, Some(Error::NotCommitted { .. })),
+        "{done:?}"
+    );
+    assert!(!format!("{done:?}").contains(secret.as_str()));
+}
