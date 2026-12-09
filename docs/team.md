@@ -25,17 +25,19 @@ git fetch && git switch klavo/onboard-ben
 klavo sync
 ```
 
-Before changing anything, `sync` shows exactly who gains and who loses access, per group and file, by name and key fingerprint:
+Before changing anything, `sync` shows exactly who gains and who loses access, per group and file, by name and key. Someone who gains access is shown with their SSH key's fingerprint and the age key the files will be encrypted for:
 
 ```text
-ben (ssh-ed25519 SHA256:x4Tq…9fA) gains access
+ben (ssh-ed25519 SHA256:x4Tq…9fA → age1qz8…7lw) gains access
   staging  secrets/staging/app.env
            secrets/staging/db.yaml
 
 Re-encrypt 2 files? [y/N]
 ```
 
-**This confirmation is the security review.** Check that the name and fingerprint are the ones Ben gave you (they can see it with `klavo key list`), and that the files are the ones Ben should read. Only an explicit `y` continues.
+**This confirmation is the security review.** Check that the name and keys are the ones Ben gave you (Ben sees his fingerprint with `klavo key list` and his age key with `klavo key show`), and that the files are the ones Ben should read. Only an explicit `y` continues.
+
+Klavo derives each person's age key from their SSH key, so one can't change without the other. If `.sops.yaml` lists someone with the SSH key they had before but another age key, it was edited by hand: `sync` refuses and asks that person to run `klavo onboard` to list the right key.
 
 Because Ana is on a branch other than the default one, `sync` commits the re-encrypted files on **that** branch and pushes it. The pull request now holds both the membership change and the re-encrypted files.
 

@@ -114,6 +114,16 @@ pub struct FormerMember {
     pub ssh: Option<String>,
 }
 
+/// What the committed versions of `.sops.yaml` listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    /// Every age key once, from the newest version that lists it.
+    pub former: Vec<FormerMember>,
+    /// Per SSH key (`ssh-ed25519 AAAA…`), the age key the oldest version
+    /// listing that SSH key gave it.
+    pub first_age: Vec<(String, String)>,
+}
+
 pub struct Git<'a> {
     ws: &'a Workspace,
 }
@@ -180,8 +190,15 @@ impl<'a> Git<'a> {
     /// once per key. Versions that don't parse or have no `klavo:` section
     /// are skipped. Empty before the first commit.
     pub fn former_members(&self) -> Result<Vec<FormerMember>, Error> {
+        Ok(self.history()?.former)
+    }
+
+    /// What the committed versions of `.sops.yaml` reachable from HEAD
+    /// listed: see [`History`].
+    pub fn history(&self) -> Result<History, Error> {
+        let mut history = History::default();
         if !self.succeeds(&["rev-parse", "--verify", "--quiet", "HEAD"])? {
-            return Ok(Vec::new());
+            return Ok(history);
         }
         let log = self.run_ok(
             "read the history of .sops.yaml",
@@ -191,7 +208,6 @@ impl<'a> Git<'a> {
             p if p.is_empty() => SOPS_YAML.to_string(),
             p => format!("{p}/{SOPS_YAML}"),
         };
-        let mut out: Vec<FormerMember> = Vec::new();
         for sha in String::from_utf8_lossy(&log.stdout).split_whitespace() {
             let show = self.run(&["show", &format!("{sha}:{in_repo}")])?;
             if !show.ok {
@@ -209,16 +225,23 @@ impl<'a> Git<'a> {
                 .map(|p| (&p.name, &p.age, Some(&p.ssh)))
                 .chain(klavo.machines.iter().map(|m| (&m.name, &m.age, None)));
             for (name, age, ssh) in listed {
-                if !out.iter().any(|f| &f.age == age) {
-                    out.push(FormerMember {
+                if !history.former.iter().any(|f| &f.age == age) {
+                    history.former.push(FormerMember {
                         name: name.clone(),
                         age: age.clone(),
                         ssh: ssh.cloned(),
                     });
                 }
+                // Versions come newest first: the last one seen is the oldest.
+                if let Some(ssh) = ssh {
+                    match history.first_age.iter_mut().find(|(s, _)| s == ssh) {
+                        Some(entry) => entry.1 = age.clone(),
+                        None => history.first_age.push((ssh.clone(), age.clone())),
+                    }
+                }
             }
         }
-        Ok(out)
+        Ok(history)
     }
 
     /// The checked-out branch, or `None` when HEAD is detached.

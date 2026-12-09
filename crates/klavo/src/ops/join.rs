@@ -218,7 +218,9 @@ pub fn onboard(
     let people = current_klavo(ctx)?.people;
     ensure_clean(ctx, &[SOPS_YAML.to_string()], no_commit)?;
     let me = resolve_me(ctx, &people)?;
-    let derived = ctx.unlock.derive(&me, &people, true)?;
+    // Not checked against your listed keys: onboarding is how a wrong
+    // listing is put right.
+    let derived = ctx.unlock.derive(&me, &[], true)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
     let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
     let meta = ChangeMeta {

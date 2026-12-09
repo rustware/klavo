@@ -269,6 +269,14 @@ fn who(a: &Access, klavo: &Klavo, loses: bool) -> String {
         _ if loses && !current && a.kind != MemberKind::Unknown => {
             format!("{name} (former member {key})")
         }
+        // Gaining access shows the age key too: the fingerprint alone
+        // doesn't vouch for the key the file is encrypted for.
+        MemberKind::Person { fingerprint } if !loses => {
+            format!(
+                "{name} (ssh-ed25519 {} \u{2192} {key})",
+                clean_line(fingerprint)
+            )
+        }
         MemberKind::Person { fingerprint } => {
             format!("{name} (ssh-ed25519 {})", clean_line(fingerprint))
         }

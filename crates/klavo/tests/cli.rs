@@ -489,7 +489,7 @@ fn sync_plan_layout() {
     };
     let text = render::sync_plan(&plan, &t.klavo);
     let expected = format!(
-        "ben (ssh-ed25519 SHA256:full) gains access\n  staging  secrets/staging/app.env\n           secrets/staging/db.yaml\n\nci (machine {ci}) loses access\n  staging  secrets/staging/app.env\n"
+        "ben (ssh-ed25519 SHA256:full \u{2192} age1ben) gains access\n  staging  secrets/staging/app.env\n           secrets/staging/db.yaml\n\nci (machine {ci}) loses access\n  staging  secrets/staging/app.env\n"
     );
     assert_eq!(text, expected);
 }

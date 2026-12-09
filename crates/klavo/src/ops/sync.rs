@@ -358,12 +358,31 @@ struct Prepared {
     rules: Rules,
 }
 
+/// Refuses a person whose age key differs from the one their SSH key was
+/// first listed with. Klavo derives the age key from the SSH key, so only a
+/// hand edit of `.sops.yaml` changes one without the other; going by the
+/// oldest listing lets a repository recover once the edit is undone.
+fn check_age_keys(klavo: &Klavo, first_age: &[(String, String)]) -> Result<(), Error> {
+    for p in &klavo.people {
+        if let Some((_, age)) = first_age.iter().find(|(ssh, _)| *ssh == p.ssh) {
+            if *age != p.age {
+                return Err(Error::AgeKeyEdited {
+                    name: clean_line(&p.name).into_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The plan, and per planned file (same order) what re-encrypting it needs.
 fn survey(ctx: &mut Ctx) -> Result<(SyncPlan, Vec<Prepared>), Error> {
     let (cfg, klavo) = load(ctx)?;
+    let history = Git::new(ctx.ws).history()?;
+    check_age_keys(&klavo, &history.first_age)?;
     let roster = Roster {
         klavo,
-        former: Git::new(ctx.ws).former_members()?,
+        former: history.former,
     };
     let mut out = SyncPlan::default();
     let mut prepared: Vec<(FilePlan, Prepared)> = Vec::new();

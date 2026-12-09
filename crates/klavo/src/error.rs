@@ -177,6 +177,12 @@ pub enum Error {
         "that isn't a line `klavo whoami` prints ({reason}): ask them to run `klavo whoami` and send you the whole line"
     )]
     BadWhoami { reason: String },
+    /// A person's age key changed while their SSH key didn't. Klavo derives
+    /// the one from the other, so `.sops.yaml` was edited by hand.
+    #[error(
+        "{name}'s age key in .sops.yaml changed but their SSH key didn't, so .sops.yaml was edited by hand; Klavo won't encrypt files for that key: ask {name} to run `klavo onboard` to list the key their SSH key gives, then run `klavo sync` again"
+    )]
+    AgeKeyEdited { name: String },
     /// `sync` stopped before re-encrypting every file. The files it wrote
     /// are valid SOPS files; nothing was committed.
     #[error(

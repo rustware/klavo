@@ -969,3 +969,54 @@ fn plaintext_file_is_blocked_with_the_way_out() {
         )]
     );
 }
+
+/// Writes `.sops.yaml` with ben listed under another age key but his own
+/// SSH key, as only a hand edit can produce, and commits it.
+fn hand_edit_bens_age(fx: &Fx, age: &str) {
+    let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let mut k = sops.klavo().unwrap().clone();
+    k.set_person_keys("ben", fx.ben.ssh.clone(), age.to_string())
+        .unwrap();
+    fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
+    fx.commit("ben's age key, by hand");
+}
+
+#[test]
+fn hand_edited_age_key_is_refused() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ben"]);
+    fx.commit("files");
+    hand_edit_bens_age(&fx, &pub_of(&fx.stranger));
+    let (mut unlock, _) = unlock_as(1);
+    let err = run(&fx.repo, &mut unlock, ops::plan).unwrap_err();
+    match &err {
+        Error::AgeKeyEdited { name } => assert_eq!(name, "ben"),
+        other => panic!("expected AgeKeyEdited, got {other:?}"),
+    }
+    let text = err.to_string();
+    assert!(text.contains("klavo onboard"), "{text}");
+    assert!(text.contains("by hand"), "{text}");
+
+    // The way out works: ben lists the key his SSH key gives again.
+    let (mut bens, _) = unlock_as(2);
+    run(&fx.repo, &mut bens, |ctx| {
+        ops::onboard(ctx, &[], None, false)
+    })
+    .unwrap();
+    let p = plan(&fx, &mut unlock);
+    assert!(p.files.is_empty(), "{p:?}");
+}
+
+/// Once the hand edit is undone, the key first listed for that SSH key
+/// is accepted again: the check doesn't lock the repository for good.
+#[test]
+fn undone_hand_edit_is_accepted() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ben"]);
+    fx.commit("files");
+    hand_edit_bens_age(&fx, &pub_of(&fx.stranger));
+    hand_edit_bens_age(&fx, &fx.ben.age.clone());
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert!(p.files.is_empty(), "{p:?}");
+}
