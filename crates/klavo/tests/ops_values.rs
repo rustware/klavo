@@ -596,3 +596,25 @@ fn set_checks_comments_the_way_encryption_does() {
     assert!(matches!(err, Error::CantUse { .. }), "{err}");
     assert_eq!(fx.read("secrets/staging/e.yaml"), before);
 }
+
+/// A plain file in a group: set and edit name the leak and the way out,
+/// instead of sending the person to `klavo sync`.
+#[test]
+fn plaintext_file_in_a_group_is_refused_with_the_way_out() {
+    let fx = Fx::new();
+    let path = "secrets/staging/plain.yaml";
+    fx.repo.write(path, "token: leaked\n");
+    let expected = Error::PlaintextInGroup { path: path.into() }.to_string();
+    let err = fx.set(path, "token", "new").unwrap_err();
+    assert!(matches!(err, Error::PlaintextInGroup { .. }), "{err}");
+    let err = fx.with(|ctx| ops::open(ctx, path)).unwrap_err();
+    assert!(matches!(err, Error::PlaintextInGroup { .. }), "{err}");
+    assert_eq!(err.to_string(), expected);
+    assert!(
+        expected.contains("klavo set secrets/staging/plain.yaml <KEY>"),
+        "{expected}"
+    );
+    assert!(expected.contains("git history"), "{expected}");
+    assert!(!expected.contains("klavo sync"), "{expected}");
+    assert!(!expected.contains("leaked"), "{expected}");
+}

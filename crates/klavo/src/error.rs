@@ -208,6 +208,11 @@ pub enum Error {
         "`{path}` isn't encrypted for exactly the members of {group} yet: someone in {group} needs to run `klavo sync` first"
     )]
     NotInSync { path: String, group: String },
+    /// A file in a group's paths that isn't encrypted.
+    #[error(
+        "`{path}` is in a group's paths but isn't encrypted, so if it was ever committed its values are in git history and should be changed (rotated): remove the file, then recreate the values with `klavo set {path} <KEY>`, which encrypts the new file for its group"
+    )]
+    PlaintextInGroup { path: String },
     /// The file isn't in a group Klavo manages.
     #[error(
         "`{path}` isn't in one of Klavo's groups, so Klavo won't change it: Klavo only changes files in its groups (`klavo status` lists them); use sops for other files"

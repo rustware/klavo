@@ -90,9 +90,10 @@ fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
         };
         match found.state {
             FileState::UpToDate => {}
-            FileState::NeedsSync { .. }
-            | FileState::UnknownRecipients { .. }
-            | FileState::Plaintext => {
+            FileState::Plaintext => {
+                return Err(Error::PlaintextInGroup { path: shown() });
+            }
+            FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. } => {
                 return Err(Error::NotInSync {
                     path: shown(),
                     group: clean_line(found.group.as_deref().unwrap_or("")).into_owned(),

@@ -952,3 +952,20 @@ fn file_in_other_format_is_blocked_with_how_to_rotate_it() {
     );
     assert!(reason.contains(".yaml"), "{reason}");
 }
+
+#[test]
+fn plaintext_file_is_blocked_with_the_way_out() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.repo.write("secrets/staging/plain.yaml", "a: 1\n");
+    fx.commit("files");
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    let path = "secrets/staging/plain.yaml";
+    assert_eq!(
+        p.blocked,
+        [(
+            path.to_string(),
+            Error::PlaintextInGroup { path: path.into() }.to_string()
+        )]
+    );
+}

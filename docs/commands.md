@@ -194,7 +194,7 @@ There's no flag for the value, so it never shows up in your process list or shel
 
 `<name>` is a top-level key. In a Kubernetes Secret (`kind: Secret`) it goes into `stringData`. An existing key keeps its place and its comments; a new one is added at the end. The value is always stored as a string. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it.
 
-The file gets a new data key. `set` refuses a file that isn't encrypted for exactly its group's members; run `klavo sync` first. It also refuses a key whose value the group's encryption rules would leave unencrypted, for example a name ending in `_unencrypted`, and tells you to use another name. Comments are never turned into plain text.
+The file gets a new data key. `set` refuses a file that isn't encrypted for exactly its group's members; run `klavo sync` first. A file in a group's paths that isn't encrypted at all is refused by `set`, `edit`, `run` and `sync` alike: its values may already be in git history, so change them, remove the file, and recreate the values with `klavo set`. It also refuses a key whose value the group's encryption rules would leave unencrypted, for example a name ending in `_unencrypted`, and tells you to use another name. Comments are never turned into plain text.
 
 `<file>` is relative to the directory you run the command in.
 

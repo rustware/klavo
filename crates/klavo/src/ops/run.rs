@@ -346,10 +346,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             }
             FileState::NotManaged | FileState::NoGroup => continue,
             FileState::Plaintext => {
-                return Err(stop(
-                    &file.path,
-                    "it isn't encrypted: encrypt it (`klavo edit` on a copy in an encrypted file) and remove the plain text, or move it out of the group's paths",
-                ));
+                return Err(Error::PlaintextInGroup { path: shown });
             }
             FileState::Unreadable { .. } => {
                 return Err(stop(

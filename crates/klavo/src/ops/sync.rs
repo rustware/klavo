@@ -372,12 +372,11 @@ fn survey(ctx: &mut Ctx) -> Result<(SyncPlan, Vec<Prepared>), Error> {
         let path = f.path;
         match f.state {
             FileState::Plaintext => {
-                out.blocked.push((
-                    path,
-                    again(
-                        "it isn't encrypted: encrypt it with sops, or move it out of its group's paths",
-                    ),
-                ));
+                let reason = Error::PlaintextInGroup {
+                    path: clean_line(&path).into_owned(),
+                }
+                .to_string();
+                out.blocked.push((path, reason));
                 continue;
             }
             FileState::Unreadable { reason } => {

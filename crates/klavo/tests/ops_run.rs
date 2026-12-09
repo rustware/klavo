@@ -447,3 +447,14 @@ fn file_in_other_format_is_skipped_with_a_note() {
         env.notes
     );
 }
+
+#[test]
+fn plaintext_file_in_a_group_stops_run_with_the_way_out() {
+    let fx = Fx::new();
+    fx.repo.write("secrets/staging/plain.yaml", "S: leakme\n");
+    let err = fx.env(&[]).unwrap_err();
+    assert!(
+        matches!(&err, Error::PlaintextInGroup { path } if path == "secrets/staging/plain.yaml"),
+        "{err}"
+    );
+}
