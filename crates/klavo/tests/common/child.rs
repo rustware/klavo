@@ -35,9 +35,10 @@ pub fn child_helper() {
         }
     };
     let mut report = format!(
-        "KLAVO_AGE_KEY={}\nSOPS_AGE_KEY={}\n",
+        "KLAVO_AGE_KEY={}\nSOPS_AGE_KEY={}\nSOPS_AGE_KEY_FILE={}\n",
         seen("KLAVO_AGE_KEY"),
-        seen("SOPS_AGE_KEY")
+        seen("SOPS_AGE_KEY"),
+        seen("SOPS_AGE_KEY_FILE")
     );
     if let Some(var) = std::env::var_os("KLAVO_TEST_CHILD_VAR") {
         let hash = std::env::var_os(&var).map(|v| {

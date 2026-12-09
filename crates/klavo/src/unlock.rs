@@ -29,7 +29,8 @@ pub struct Unlock {
     derived: Option<((usize, Vec<u8>), DerivedKey)>,
 }
 
-const ENV_VARS: [&str; 3] = ["KLAVO_AGE_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"];
+/// The variables that hold age keys; `run` removes them from a child.
+pub(crate) const ENV_VARS: [&str; 3] = ["KLAVO_AGE_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"];
 
 impl Unlock {
     pub fn new(

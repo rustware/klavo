@@ -407,10 +407,10 @@ pub fn spawn(cmd: &[OsString], env: Env) -> Result<i32, Error> {
         });
     };
     let mut child = Command::new(program);
-    child
-        .args(args)
-        .env_remove("KLAVO_AGE_KEY")
-        .env_remove("SOPS_AGE_KEY");
+    child.args(args);
+    for name in crate::unlock::ENV_VARS {
+        child.env_remove(name);
+    }
     for (name, value) in &env.vars {
         child.env(name, value.as_str());
     }

@@ -84,6 +84,7 @@ impl Fx {
         for (name, path, members) in [
             ("staging", "secrets/staging/**", vec!["ana", "ben", "ci"]),
             ("prod", "secrets/prod/**", vec!["ci"]),
+            ("ops", "secrets/ops/**", vec!["ana", "ci"]),
         ] {
             k.add_group(Group {
                 name: name.into(),
@@ -262,11 +263,20 @@ fn groups_narrow() {
     fx.put("secrets/prod/a.yaml", Format::Yaml, "P: prod\n", &["ci"]);
 
     // ana is not in prod, so prod's file is never read.
+    fx.put(
+        "secrets/ops/a.yaml",
+        Format::Yaml,
+        "O: ops\n",
+        &["ana", "ci"],
+    );
     let env = fx.env(&[]).unwrap();
     assert_eq!(var(&env, "S"), Some("staging"));
+    assert_eq!(var(&env, "O"), Some("ops"));
     assert_eq!(var(&env, "P"), None);
 
     let env = fx.env(&["staging"]).unwrap();
+    assert_eq!(var(&env, "S"), Some("staging"));
+    assert_eq!(var(&env, "O"), None);
     assert_eq!(env.vars.len(), 1);
 
     let err = fx.env(&["prod"]).unwrap_err();
@@ -358,10 +368,20 @@ fn non_age_skipped_with_note_and_unknown_recipients_used() {
 fn spawn_scrubs_and_exits() {
     let out = std::env::temp_dir().join(format!("kt-child-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    // SAFETY: only these two names are set, and no test in this binary reads them.
-    unsafe {
-        std::env::set_var("KLAVO_AGE_KEY", "not-a-real-key");
-        std::env::set_var("SOPS_AGE_KEY", "not-a-real-key");
+    // Removes the variables again, even if an assertion fails.
+    struct Scrub;
+    impl Drop for Scrub {
+        fn drop(&mut self) {
+            for name in ["KLAVO_AGE_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"] {
+                // SAFETY: no other test in this binary reads these names.
+                unsafe { std::env::remove_var(name) };
+            }
+        }
+    }
+    let _scrub = Scrub;
+    for name in ["KLAVO_AGE_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"] {
+        // SAFETY: no other test in this binary reads these names.
+        unsafe { std::env::set_var(name, "not-a-real-key") };
     }
     let secret = "s3cret value";
     let z = |s: &str| Zeroizing::new(s.to_string());
@@ -379,6 +399,7 @@ fn spawn_scrubs_and_exits() {
     let report = std::fs::read_to_string(&out).unwrap();
     assert!(report.contains("KLAVO_AGE_KEY=unset"), "{report}");
     assert!(report.contains("SOPS_AGE_KEY=unset"), "{report}");
+    assert!(report.contains("SOPS_AGE_KEY_FILE=unset"), "{report}");
     assert!(
         report.contains(&format!("VAR_SHA256={}", sha256_hex(secret))),
         "{report}"
@@ -394,4 +415,15 @@ fn spawn_missing_command() {
     };
     let err = run::spawn(&["klavo-no-such-command-xyz".into()], env).unwrap_err();
     assert!(matches!(&err, Error::CommandNotFound { cmd } if cmd == "klavo-no-such-command-xyz"));
+}
+
+#[cfg(unix)]
+#[test]
+fn spawn_maps_a_signal_to_128_plus_its_number() {
+    let env = Env {
+        vars: vec![],
+        notes: vec![],
+    };
+    let cmd = ["sh".into(), "-c".into(), "kill -TERM $$".into()];
+    assert_eq!(run::spawn(&cmd, env).unwrap(), 143);
 }
