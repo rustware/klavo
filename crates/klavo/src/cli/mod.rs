@@ -163,7 +163,7 @@ enum GroupCmd {
     /// Create a group covering the given patterns
     Add {
         name: String,
-        /// Patterns relative to the repository root, such as `secrets/staging/**`
+        /// Patterns relative to the directory that holds .sops.yaml, such as `secrets/staging/**`
         #[arg(required = true, value_name = "GLOB")]
         globs: Vec<String>,
         /// A first member (repeatable); the default is you
@@ -175,6 +175,7 @@ enum GroupCmd {
     /// Replace a group's patterns
     Edit {
         name: String,
+        /// The new patterns, relative to the directory that holds .sops.yaml
         #[arg(required = true, value_name = "GLOB")]
         globs: Vec<String>,
         #[command(flatten)]

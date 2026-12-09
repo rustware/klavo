@@ -1056,3 +1056,25 @@ fn machine_add_shows_the_key_when_the_commit_fails() {
         out.stderr
     );
 }
+
+/// Group patterns match paths relative to `.sops.yaml`'s directory, which
+/// in a monorepo isn't the repository root.
+#[test]
+fn group_help_says_what_patterns_are_relative_to() {
+    let fx = Fx::new();
+    for cmd in ["add", "edit"] {
+        let out = fx.klavo(&["group", cmd, "--help"]);
+        assert_eq!(out.code, 0, "{}", out.all());
+        assert!(
+            out.stdout
+                .contains("relative to the directory that holds .sops.yaml"),
+            "{cmd}: {}",
+            out.stdout
+        );
+        assert!(
+            !out.stdout.contains("repository root"),
+            "{cmd}: {}",
+            out.stdout
+        );
+    }
+}

@@ -128,7 +128,7 @@ klavo group remove <name> [--no-commit]
 
 `add` creates a group covering the given patterns. Its first member is you, or the people and machines named with `-m` (`--member`, repeatable) instead. If Klavo can't tell who you are and you gave no `-m`, it stops and asks for one. `edit` replaces a group's patterns. `remove` deletes a group.
 
-Patterns are globs relative to the repository root, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one encrypted with something other than age (KMS, PGP, …), or one sops stores as INI or whole (see [Files Klavo can't manage](existing-sops.md#files-klavo-cant-manage)).
+Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one encrypted with something other than age (KMS, PGP, …), or one sops stores as INI or whole (see [Files Klavo can't manage](existing-sops.md#files-klavo-cant-manage)).
 
 Approvals: 0.
 
