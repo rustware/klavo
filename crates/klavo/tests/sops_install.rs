@@ -432,3 +432,20 @@ fn pin_matches_the_release_table() {
     assert_eq!(pin.asset, asset);
     assert_eq!(pin.sha256, sha256);
 }
+
+/// CI runs the tests against the oldest `sops` that `KLAVO_SOPS` accepts.
+#[test]
+fn ci_tests_the_oldest_accepted_sops() {
+    let ci = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/ci.yml"
+    ))
+    .unwrap();
+    assert!(
+        ci.contains(&format!("SOPS_VERSION: {}\n", pin::MINIMUM)),
+        "ci.yml doesn't test sops {}",
+        pin::MINIMUM
+    );
+    assert!(ci.contains("KLAVO_TEST_SOPS="), "{ci}");
+    assert!(ci.contains("sha256sum -c"), "{ci}");
+}

@@ -25,3 +25,25 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
+
+  sops-minimum:
+    # The oldest sops Klavo accepts through KLAVO_SOPS.
+    name: Test (ubuntu-latest, sops 3.13.0)
+    runs-on: ubuntu-latest
+    env:
+      SOPS_VERSION: 3.13.0
+      # The official release's SHA-256 for sops-v3.13.0.linux.amd64.
+      SOPS_SHA256: f2e5ed5e57376789b0e12793adc848e54c2338906e51392246dd03461b320157
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install sops ${{ env.SOPS_VERSION }}
+        run: |
+          dir="$RUNNER_TEMP/sops-$SOPS_VERSION"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/sops" "https://github.com/getsops/sops/releases/download/v$SOPS_VERSION/sops-v$SOPS_VERSION.linux.amd64"
+          echo "$SOPS_SHA256  $dir/sops" | sha256sum -c -
+          chmod 755 "$dir/sops"
+          "$dir/sops" --version --disable-version-check
+          echo "KLAVO_TEST_SOPS=$dir/sops" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --no-fail-fast
