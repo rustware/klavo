@@ -218,7 +218,10 @@ pub(super) fn sops_reason(e: &klavo_sops::Error) -> &'static str {
 /// The file as it is now, or why it can't be read.
 fn read_sops(ws: &Workspace, path: &str) -> Result<SopsFile, String> {
     let not_sops = || sops_reason(&klavo_sops::Error::NoMetadata).to_string();
-    let format = Format::from_path(Path::new(path)).ok_or_else(not_sops)?;
+    let format = Format::from_path(Path::new(path));
+    if matches!(format, Format::Ini | Format::Binary) {
+        return Err(not_sops());
+    }
     let text = ws
         .read(path)
         .map_err(|e| e.to_string())?
@@ -476,7 +479,10 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
                 ));
                 continue;
             }
-            FileState::OtherFormat => {
+            // Klavo can't re-encrypt INI and whole-file (binary) files yet.
+            FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. }
+                if matches!(f.format, Format::Ini | Format::Binary) =>
+            {
                 let shown = clean_line(&path).into_owned();
                 out.blocked.push((path, other_format_reason(&shown)));
                 continue;

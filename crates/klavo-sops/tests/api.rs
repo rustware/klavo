@@ -11,7 +11,7 @@ fn now() -> time::OffsetDateTime {
 }
 
 fn format_of(name: &str) -> Format {
-    Format::from_path(Path::new(name)).unwrap()
+    Format::from_path(Path::new(name))
 }
 
 fn enc_strings(src: &str) -> Vec<String> {

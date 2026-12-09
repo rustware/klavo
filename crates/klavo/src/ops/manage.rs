@@ -3,6 +3,7 @@
 use std::fmt;
 
 use age::secrecy::ExposeSecret;
+use klavo_sops::Format;
 use zeroize::Zeroizing;
 
 use super::Ctx;
@@ -74,7 +75,11 @@ fn check_foreign(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<(), Error
         let group = group.to_string();
         match f.state {
             FileState::NonAge => return Err(Error::NonAgeInGroup { group, file }),
-            FileState::OtherFormat => return Err(Error::OtherFormatInGroup { group, file }),
+            // Encrypted INI and whole-file (binary) files: Klavo can't re-encrypt these yet.
+            FileState::Plaintext | FileState::Unreadable { .. } => {}
+            _ if matches!(f.format, Format::Ini | Format::Binary) => {
+                return Err(Error::OtherFormatInGroup { group, file });
+            }
             _ => {}
         }
     }

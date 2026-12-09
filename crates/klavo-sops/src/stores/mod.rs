@@ -17,17 +17,18 @@ pub enum Format {
 }
 
 impl Format {
-    /// The format sops picks for a path: `.yaml`/`.yml`, `.json`, `.env` (also `x.env`
-    /// as a whole name).
-    pub fn from_path(path: &Path) -> Option<Format> {
-        let name = path.file_name()?.to_str()?;
+    /// The format sops picks for a path, going by its extension (compared
+    /// case-sensitively): `.yaml`/`.yml`, `.json`, `.env` (also a file named
+    /// `.env`) and `.ini`. Every other file is stored whole, as binary.
+    pub fn from_path(path: &Path) -> Format {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         match ext {
-            "yaml" | "yml" => Some(Format::Yaml),
-            "json" => Some(Format::Json),
-            "env" => Some(Format::Dotenv),
-            _ if name == ".env" => Some(Format::Dotenv),
-            _ => None,
+            "yaml" | "yml" => Format::Yaml,
+            "json" => Format::Json,
+            "env" => Format::Dotenv,
+            "ini" => Format::Ini,
+            _ if path.file_name().and_then(|n| n.to_str()) == Some(".env") => Format::Dotenv,
+            _ => Format::Binary,
         }
     }
 }
@@ -38,17 +39,11 @@ mod tests {
 
     #[test]
     fn formats_from_paths() {
-        assert_eq!(Format::from_path(Path::new("a/b.yaml")), Some(Format::Yaml));
-        assert_eq!(Format::from_path(Path::new("b.yml")), Some(Format::Yaml));
-        assert_eq!(
-            Format::from_path(Path::new("b.sops.json")),
-            Some(Format::Json)
-        );
-        assert_eq!(
-            Format::from_path(Path::new("prod.env")),
-            Some(Format::Dotenv)
-        );
-        assert_eq!(Format::from_path(Path::new(".env")), Some(Format::Dotenv));
-        assert_eq!(Format::from_path(Path::new("notes.txt")), None);
+        assert_eq!(Format::from_path(Path::new("a/b.yaml")), Format::Yaml);
+        assert_eq!(Format::from_path(Path::new("b.yml")), Format::Yaml);
+        assert_eq!(Format::from_path(Path::new("b.sops.json")), Format::Json);
+        assert_eq!(Format::from_path(Path::new("prod.env")), Format::Dotenv);
+        assert_eq!(Format::from_path(Path::new(".env")), Format::Dotenv);
+        assert_eq!(Format::from_path(Path::new("notes.txt")), Format::Binary);
     }
 }

@@ -1,0 +1,91 @@
+//! Reading who can open a file, and with which rules, from real `sops` output.
+//! The fixtures in `tests/metadata/` are described in its README.
+
+use klavo_sops::{Error, Format, Metadata, Rules};
+use std::path::{Path, PathBuf};
+
+const KEY_ONE: &str = "age19knczmy3u95jdm3x3g2ghhr70ec4g75y5dd3artc2e0cnw40sazsdpxtem";
+const KEY_TWO: &str = "age1rzg9nf5epv8csjq29fdg4ym77jm2kq5ffsa660q4naq2k0lddfws0hl4pl";
+
+fn fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/metadata")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn metadata_reads_all_five_formats() {
+    let selected = Rules {
+        encrypted_regex: Some("^(A|B)$".into()),
+        ..Rules::default()
+    };
+    for (name, format, rules) in [
+        ("sample.yaml", Format::Yaml, &selected),
+        ("sample.json", Format::Json, &selected),
+        ("sample.env", Format::Dotenv, &selected),
+        ("sample.ini", Format::Ini, &selected),
+        // sops stores no rules for a whole-file (binary) store.
+        ("sample.key", Format::Binary, &Rules::default()),
+    ] {
+        assert_eq!(Format::from_path(Path::new(name)), format, "{name}");
+        let meta = Metadata::read(format, &fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let recipients: Vec<&str> = meta.age.iter().map(|a| a.recipient.as_str()).collect();
+        assert_eq!(recipients, [KEY_ONE, KEY_TWO], "{name}");
+        assert_eq!(&meta.rules, rules, "{name}");
+        assert!(meta.age_only(), "{name}");
+        assert_eq!(meta.version, "3.13.3", "{name}");
+        assert!(meta.mac.starts_with("ENC[AES256_GCM,"), "{name}");
+        assert!(
+            meta.age.iter().all(|a| a.enc.starts_with("-----BEGIN AGE")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn ini_without_sops_section_has_no_metadata() {
+    for text in ["[db]\npassword = x\n", "", "password = x\n"] {
+        assert!(
+            matches!(Metadata::read(Format::Ini, text), Err(Error::NoMetadata)),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn binary_that_is_not_sops_json_has_no_metadata() {
+    for text in ["hello\n", "{\"a\": 1}\n", "{\"sops\": 1}\n", "[1]\n"] {
+        assert!(
+            matches!(Metadata::read(Format::Binary, text), Err(Error::NoMetadata)),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn ini_other_key_sections_are_reported() {
+    let text = fixture("sample.ini").replace(
+        "encrypted_regex ",
+        "kms__list_0__map_arn       = arn:aws:kms:x\nencrypted_regex ",
+    );
+    let meta = Metadata::read(Format::Ini, &text).unwrap();
+    assert!(!meta.age_only());
+    assert_eq!(meta.non_age, ["kms"]);
+}
+
+#[test]
+fn from_path_follows_sops() {
+    for (name, format) in [
+        ("a.yaml", Format::Yaml),
+        ("a.YML", Format::Binary),
+        (".env", Format::Dotenv),
+        ("x.env.production", Format::Binary),
+        ("a.ini", Format::Ini),
+        ("a.key", Format::Binary),
+        ("dir/a.json", Format::Json),
+        ("noextension", Format::Binary),
+    ] {
+        assert_eq!(Format::from_path(Path::new(name)), format, "{name}");
+    }
+}

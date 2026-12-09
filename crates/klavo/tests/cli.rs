@@ -952,22 +952,33 @@ fn edit_again_in_a_terminal_reopens_the_editor() {
 }
 
 #[test]
-fn status_flags_sops_files_in_other_formats() {
+fn status_reads_sops_files_in_other_formats_like_any_other() {
     let fx = Fx::new();
     let keys = [Team::pub_of(&fx.team.ana), Team::pub_of(&fx.team.ci)];
     fx.repo.write(
         "secrets/staging/tls.key",
         &common::secrets::sops_binary("key\n", &keys),
     );
+    fx.repo.write(
+        "secrets/staging/short.key",
+        &common::secrets::sops_binary("key\n", &keys[..1]),
+    );
     let out = fx.klavo(&["status"]);
     assert_eq!(out.code, 3, "{}", out.all());
     assert!(
         out.stdout
-            .contains("uses a format Klavo 0.1 can't re-encrypt\n    secrets/staging/tls.key"),
+            .contains("needs sync\n    secrets/staging/short.key  (staging)"),
         "{}",
         out.stdout
     );
-    assert!(out.stdout.contains("sops updatekeys"), "{}", out.stdout);
+    let (_, up_to_date) = out.stdout.split_once("up to date\n").unwrap();
+    assert!(
+        up_to_date.contains("    secrets/staging/tls.key  (staging)"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("can't re-encrypt"), "{}", out.stdout);
+    assert!(!out.stdout.contains("sops updatekeys"), "{}", out.stdout);
 }
 
 /// With only `SOPS_AGE_KEY` and no agent, its key unlocks, as a machine key.

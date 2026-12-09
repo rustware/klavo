@@ -338,12 +338,6 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
                 ));
                 continue;
             }
-            FileState::OtherFormat => {
-                notes.push(format!(
-                    "`{shown}` is a sops file in a format Klavo 0.1 can't read (only .yaml, .json and .env), so it was skipped"
-                ));
-                continue;
-            }
             FileState::NotManaged | FileState::NoGroup => continue,
             FileState::Plaintext => {
                 return Err(Error::PlaintextInGroup { path: shown });
@@ -358,6 +352,12 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             | FileState::UnknownRecipients { .. }
             | FileState::NeedsSync { .. } => {}
         }
+        if matches!(file.format, Format::Ini | Format::Binary) {
+            notes.push(format!(
+                "`{shown}` is a sops file in a format Klavo 0.1 can't read (only .yaml, .json and .env), so it was skipped"
+            ));
+            continue;
+        }
         let needs_sync = matches!(file.state, FileState::NeedsSync { .. });
         let text = ctx.ws.read(&file.path)?.ok_or_else(|| {
             stop(
@@ -365,12 +365,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
                 "it disappeared while Klavo was reading it: run the command again",
             )
         })?;
-        let format = file.format.ok_or_else(|| {
-            stop(
-                &file.path,
-                "it isn't a format Klavo can read: convert it to .yaml, .json or .env",
-            )
-        })?;
+        let format = file.format;
         let sops = SopsFile::parse(format, &text).map_err(|e| stop(&file.path, sops_reason(&e)))?;
         let doc = match decrypt(&sops, &ids) {
             Ok((doc, _)) => doc,

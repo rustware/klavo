@@ -1,5 +1,6 @@
 //! The `sops` block of a file.
 
+use crate::stores::{Format, dotenv, json, yaml};
 use crate::tree::{Entry, Node, Scalar};
 use crate::{Error, Rules};
 
@@ -36,6 +37,21 @@ const KEY_SECTIONS: [&str; 6] = [
 ];
 
 impl Metadata {
+    /// Reads the metadata of a sops file in any of the five formats, without
+    /// decrypting anything. [`Error::NoMetadata`] if the text isn't a sops file
+    /// of that format. A binary or INI file that doesn't hold sops metadata is
+    /// just another file, so it is never a parse error.
+    pub fn read(format: Format, text: &str) -> Result<Metadata, Error> {
+        let node = match format {
+            Format::Yaml => yaml::parse(text)?.1,
+            Format::Json => json::parse(text)?.1,
+            Format::Dotenv => dotenv::parse(text)?.1,
+            Format::Binary => json::parse(text).ok().and_then(|(_, meta)| meta),
+            Format::Ini => return ini(text),
+        };
+        Metadata::from_node(&node.ok_or(Error::NoMetadata)?)
+    }
+
     /// Reads a `sops` block.
     pub fn from_node(node: &Node) -> Result<Metadata, Error> {
         let Node::Map(entries) = node else {
@@ -131,6 +147,104 @@ impl Metadata {
     pub fn age_only(&self) -> bool {
         self.non_age.is_empty()
     }
+}
+
+/// The `[sops]` section of an INI file, where sops flattens the metadata into
+/// keys such as `age__list_0__map_recipient` and `encrypted_regex`.
+fn ini(text: &str) -> Result<Metadata, Error> {
+    let mut found = false;
+    let mut in_sops = false;
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_sops = line[1..line.len() - 1].trim() == "sops";
+            found |= in_sops;
+            continue;
+        }
+        if !in_sops || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            fields.push((key.trim(), value.trim()));
+        }
+    }
+    if !found {
+        return Err(Error::NoMetadata);
+    }
+    let get = |name: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_string())
+    };
+
+    // `age__list_<n>__map_recipient` and `..._enc`, in list order.
+    let mut stanzas: Vec<(usize, Option<&str>, Option<&str>)> = Vec::new();
+    for (key, value) in &fields {
+        let Some(rest) = key.strip_prefix("age__list_") else {
+            continue;
+        };
+        let Some((n, field)) = rest.split_once("__map_") else {
+            continue;
+        };
+        let Ok(n) = n.parse::<usize>() else {
+            continue;
+        };
+        let at = match stanzas.iter().position(|s| s.0 == n) {
+            Some(at) => at,
+            None => {
+                stanzas.push((n, None, None));
+                stanzas.len() - 1
+            }
+        };
+        match field {
+            "recipient" => stanzas[at].1 = Some(value),
+            "enc" => stanzas[at].2 = Some(value),
+            _ => {}
+        }
+    }
+    stanzas.sort_by_key(|s| s.0);
+    let age = stanzas
+        .into_iter()
+        .filter_map(|(_, recipient, enc)| {
+            Some(AgeStanza {
+                recipient: recipient?.to_string(),
+                // The key's lines are joined with a literal `\n`.
+                enc: enc?.replace("\\n", "\n"),
+            })
+        })
+        .collect();
+
+    let non_age = KEY_SECTIONS
+        .iter()
+        .filter(|section| {
+            let prefix = format!("{section}__");
+            fields
+                .iter()
+                .any(|(k, v)| k.starts_with(&prefix) && !v.is_empty())
+        })
+        .map(|s| s.to_string())
+        .collect();
+
+    let rules = Rules {
+        unencrypted_suffix: get("unencrypted_suffix"),
+        encrypted_suffix: get("encrypted_suffix"),
+        unencrypted_regex: get("unencrypted_regex"),
+        encrypted_regex: get("encrypted_regex"),
+        unencrypted_comment_regex: get("unencrypted_comment_regex"),
+        encrypted_comment_regex: get("encrypted_comment_regex"),
+        mac_only_encrypted: get("mac_only_encrypted").as_deref() == Some("true"),
+    };
+    Ok(Metadata {
+        age,
+        lastmodified: get("lastmodified").ok_or(Error::NoMetadata)?,
+        mac: get("mac").ok_or(Error::NoMetadata)?,
+        rules,
+        version: get("version").unwrap_or_default(),
+        non_age,
+        extra: Vec::new(),
+    })
 }
 
 fn scalar_text(n: &Node) -> Option<String> {

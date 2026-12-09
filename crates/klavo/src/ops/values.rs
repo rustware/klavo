@@ -71,8 +71,10 @@ fn plain_path(path: &str) -> bool {
 /// Checks that Klavo may write `path`, and finds what to write it with.
 fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
     let shown = || clean_line(path).into_owned();
-    let format = Format::from_path(std::path::Path::new(path))
-        .ok_or_else(|| Error::UnsupportedFormat { path: shown() })?;
+    let format = Format::from_path(std::path::Path::new(path));
+    if matches!(format, Format::Ini | Format::Binary) {
+        return Err(Error::UnsupportedFormat { path: shown() });
+    }
     if !plain_path(path) {
         return Err(Error::NotKlavos { path: shown() });
     }
@@ -107,10 +109,6 @@ fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
             }
             FileState::NonAge | FileState::NotManaged | FileState::NoGroup => {
                 return Err(not_klavos());
-            }
-            // Only files without a format Klavo reads; refused above.
-            FileState::OtherFormat => {
-                return Err(Error::UnsupportedFormat { path: shown() });
             }
         }
         found.group.ok_or_else(not_klavos)?

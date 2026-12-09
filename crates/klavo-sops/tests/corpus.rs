@@ -202,7 +202,7 @@ fn refuses_what_sops_refuses() {
             continue;
         };
         refused += 1;
-        let format = klavo_sops::Format::from_path(std::path::Path::new(name)).unwrap();
+        let format = klavo_sops::Format::from_path(std::path::Path::new(name));
         let result = klavo_sops::PlainDoc::parse(format, &read("plain", name)).and_then(|doc| {
             klavo_sops::SopsFile::encrypt(
                 &doc,

@@ -133,7 +133,8 @@ pub fn sops_binary(content: &str, keys: &[String]) -> String {
     };
     SopsFile::encrypt(
         &doc,
-        &Rules::sops_default(),
+        // sops stores no encryption rules for a file it keeps whole.
+        &Rules::default(),
         keys,
         time::OffsetDateTime::UNIX_EPOCH,
     )
