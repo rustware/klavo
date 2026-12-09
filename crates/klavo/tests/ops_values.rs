@@ -946,7 +946,7 @@ fn a_failing_sops_says_run_again_and_where_to_report() {
         let shown = err.to_string();
         assert!(
             shown.contains(&format!(
-                "sops couldn't encrypt it as dotenv: {ENCRYPT_FAILED}"
+                "sops couldn't encrypt it as dotenv (exit status 1): {ENCRYPT_FAILED}"
             )),
             "{shown}"
         );
@@ -984,7 +984,7 @@ fn a_failing_sops_never_shows_its_message_when_saving() {
     let shown = err.to_string();
     assert!(
         shown.contains(&format!(
-            "sops couldn't encrypt it as ini: {ENCRYPT_FAILED}"
+            "sops couldn't encrypt it as ini (exit status 1): {ENCRYPT_FAILED}"
         )),
         "{shown}"
     );
@@ -1041,4 +1041,30 @@ fn someone_outside_the_file_is_told_to_ask_for_access() {
         ),
         "a stranger's key"
     );
+}
+
+/// sops quotes the plaintext when a value's type tag was changed: neither
+/// `set` nor `edit` may show it, and both say the file was changed.
+#[test]
+fn a_changed_type_tag_never_shows_the_value() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.yaml";
+    fx.yaml(path, &format!("token: {SENTINEL}\nother: x\n"));
+    let retyped = common::secrets::retyped(&fx.read(path), "token");
+    fx.repo.write(path, &retyped);
+    let set = fx.set(path, "other", "y").unwrap_err();
+    let open = fx.with(|ctx| ops::open(ctx, path)).unwrap_err();
+    for err in [set, open] {
+        let shown = err.to_string();
+        assert!(!shown.contains(SENTINEL), "{shown}");
+        assert!(
+            shown.contains("it was changed without its key, so sops refuses it"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("`git checkout -- secrets/staging/app.yaml`"),
+            "{shown}"
+        );
+    }
+    assert_eq!(fx.read(path), retyped);
 }

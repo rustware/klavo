@@ -1663,10 +1663,78 @@ fn a_failing_updatekeys_says_sops_could_not_re_key_it() {
             assert_eq!(failed, "secrets/staging/a.yaml");
             assert_eq!(
                 reason,
-                "sops couldn't re-key it: no key could be used; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"
+                "sops couldn't re-key it (exit status 1): run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"
             );
         }
         other => panic!("expected SyncFailed, got {other:?}"),
     }
     assert_eq!(fx.read("secrets/staging/a.yaml"), before);
+}
+
+/// sops quotes the plaintext when a value's type tag was changed: neither
+/// the plan, which decrypts a file whose rules change, nor `apply` may
+/// show it.
+#[test]
+fn a_changed_type_tag_never_shows_the_value_in_sync() {
+    const VALUE: &str = "SENTINEL-VALUE-42";
+    let fx = Fx::new(&["ana", "ci"]);
+    // Other rules than the group's: the plan decrypts it.
+    let regex = Rules {
+        encrypted_regex: Some("^token$".into()),
+        ..Rules::default()
+    };
+    fx.secret_with(
+        "secrets/staging/rules.yaml",
+        &format!("token: {VALUE}\n"),
+        &regex,
+        &["ana", "ci"],
+    );
+    let rules_text = fx.read("secrets/staging/rules.yaml");
+    fx.repo.write(
+        "secrets/staging/rules.yaml",
+        &common::secrets::retyped(&rules_text, "token"),
+    );
+    fx.commit("files");
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert!(p.files.is_empty(), "{p:?}");
+    assert_eq!(p.blocked.len(), 1, "{p:?}");
+    let (path, reason) = &p.blocked[0];
+    assert_eq!(path, "secrets/staging/rules.yaml");
+    assert!(!reason.contains(VALUE), "{reason}");
+    assert!(
+        reason.contains("it was changed without its key, so sops refuses it"),
+        "{reason}"
+    );
+
+    // The group's rules, and a new member: `apply` decrypts it first.
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret_with(
+        "secrets/staging/a.yaml",
+        &format!("token: {VALUE}\n"),
+        &Rules::sops_default(),
+        &["ana", "ci"],
+    );
+    let text = fx.read("secrets/staging/a.yaml");
+    fx.repo.write(
+        "secrets/staging/a.yaml",
+        &common::secrets::retyped(&text, "token"),
+    );
+    fx.commit("files");
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 1, "{p:?}");
+    let err = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, true)
+    })
+    .unwrap_err();
+    let shown = err.to_string();
+    assert!(matches!(err, Error::SyncFailed { .. }), "{err:?}");
+    assert!(!shown.contains(VALUE), "{shown}");
+    assert!(
+        shown.contains("it was changed without its key, so sops refuses it"),
+        "{shown}"
+    );
 }

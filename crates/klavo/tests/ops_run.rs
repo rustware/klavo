@@ -569,3 +569,24 @@ fn a_tampered_file_stops_run_with_the_way_out() {
         "{shown}"
     );
 }
+
+/// sops quotes the plaintext when a value's type tag was changed.
+#[test]
+fn a_changed_type_tag_stops_run_without_the_value() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.yaml";
+    fx.yaml(path, "A: SENTINEL-VALUE-42\n");
+    let full = fx.repo.path().join(path);
+    let text = std::fs::read_to_string(&full).unwrap();
+    fx.repo.write(path, &common::secrets::retyped(&text, "A"));
+    let shown = fx.env(&[]).unwrap_err().to_string();
+    assert!(!shown.contains("SENTINEL"), "{shown}");
+    assert!(
+        shown.contains("it was changed without its key, so sops refuses it"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("restore it with `git checkout -- secrets/staging/app.yaml`"),
+        "{shown}"
+    );
+}

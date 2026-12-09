@@ -249,3 +249,79 @@ fn lazy_resolves_once() {
     }
     assert_eq!(calls.get(), 1);
 }
+
+/// A value whose type tag was changed: sops's message about it quotes the
+/// plaintext, so the failure is told as a changed file and nothing more.
+#[test]
+fn a_changed_type_tag_is_reported_as_tampered() {
+    let sops = common::sops();
+    let id = Identity::generate();
+    let text = encrypt(&sops, b"a: SENTINEL-VALUE-42\n", Format::Yaml, &[&id]);
+    let retyped = common::secrets::retyped(&text, "a");
+    let err = decrypt(&sops, &retyped, Format::Yaml, &id).unwrap_err();
+    assert_eq!(err, SopsFailure::Tampered);
+    assert!(!format!("{err} {err:?}").contains("SENTINEL"));
+}
+
+const SENTINEL: &str = "SENTINEL-VALUE-42";
+
+/// A `sops` that prints `stderr` and exits with `code`.
+#[cfg(unix)]
+fn failing_sops(dir: &std::path::Path, stderr: &str, code: i32) -> Sops {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(format!("sops-{code}-{}", stderr.len()));
+    let script = if stderr.is_empty() {
+        format!("#!/bin/sh\nexit {code}\n")
+    } else {
+        format!("#!/bin/sh\necho '{stderr}' >&2\nexit {code}\n")
+    };
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Sops::at(path)
+}
+
+#[cfg(unix)]
+#[test]
+fn sops_messages_never_reach_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write_file(&dir, "enc.yaml", "a: 1\n");
+    let keys = AgeKeys::from_identities(&[Identity::generate()]);
+    let recipients = [recipient(&Identity::generate())];
+    for message in [
+        format!("could not do it: {SENTINEL}"),
+        format!("Error walking tree: strconv.Atoi: parsing \"{SENTINEL}\": invalid syntax"),
+    ] {
+        let sops = failing_sops(dir.path(), &message, 3);
+        let decrypted = sops.decrypt(&file, Format::Yaml, &keys).unwrap_err();
+        let rekeyed = sops
+            .updatekeys(
+                &file,
+                Format::Yaml,
+                &recipients,
+                &Rules::sops_default(),
+                &keys,
+            )
+            .unwrap_err();
+        let encrypted = sops
+            .encrypt(b"a: 1\n", Format::Yaml, &recipients, &Rules::sops_default())
+            .unwrap_err();
+        for err in [decrypted, rekeyed, encrypted] {
+            let shown = format!("{err} {err:?}");
+            assert!(!shown.contains(SENTINEL), "{shown}");
+            assert_eq!(err, SopsFailure::Exited { code: Some(3) });
+            assert_eq!(err.to_string(), "sops exited with status 3");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_silent_failure_still_says_what_happened() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write_file(&dir, "enc.yaml", "a: 1\n");
+    let keys = AgeKeys::from_identities(&[Identity::generate()]);
+    let err = failing_sops(dir.path(), "", 1)
+        .decrypt(&file, Format::Yaml, &keys)
+        .unwrap_err();
+    assert_eq!(err.to_string(), "sops exited with status 1");
+}

@@ -125,9 +125,6 @@ pub(super) enum Plain {
 
 /// `plain` encrypted for `recipients` under `rules`, after checking that
 /// this is what `sops` produced. `path` only names the file in errors.
-///
-/// sops's messages about its input can quote that input, which is
-/// plaintext, so they never go into an error: a failure gets fixed text.
 pub(super) fn encrypt(
     sops: &Sops,
     path: &str,
@@ -139,20 +136,27 @@ pub(super) fn encrypt(
 ) -> Result<String, Error> {
     let text = match sops.encrypt(plain, format, recipients, rules) {
         Ok(text) => text,
-        // sops couldn't read what was typed: say so, so it can be fixed.
-        Err(SopsFailure::Failed { detail })
-            if source == Plain::Edited && detail.contains("unmarshal") =>
-        {
+        // sops couldn't take what was typed: say so, so it can be fixed.
+        Err(SopsFailure::Unreadable { .. }) if source == Plain::Edited => {
             return Err(Error::EditedFileInvalid {
                 reason: format!("sops can't read it as {}", format_name(format)),
             });
         }
-        Err(_) => {
+        Err(SopsFailure::HasSopsSection { .. }) if source == Plain::Edited => {
+            return Err(Error::EditedFileInvalid {
+                reason: match format {
+                    Format::Ini => "it has a `[sops]` section, which sops keeps for itself: remove the `[sops]` section".to_string(),
+                    _ => "it has a `sops` entry, which sops keeps for itself: remove the `sops` entry".to_string(),
+                },
+            });
+        }
+        Err(failure) => {
             return Err(Error::CantUse {
                 path: clean_line(path).into_owned(),
-                reason: format!(
-                    "sops couldn't encrypt it as {}: run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues",
-                    type_name(format)
+                reason: failure_reason(
+                    path,
+                    &format!("encrypt it as {}", type_name(format)),
+                    failure,
                 ),
             });
         }
@@ -195,18 +199,20 @@ fn check_output(
 /// What to tell someone none of whose keys is a recipient of the file.
 pub(super) const NOT_A_RECIPIENT: &str = "none of your keys is one of its recipients, so you aren't in its group: ask a member to add you with `klavo grant` and run `klavo sync`";
 
-/// The error for a failed `sops decrypt` of `path`. Its input is
-/// ciphertext, so sops's own message may be shown.
+/// The error for a failed `sops decrypt` of `path`.
 pub(super) fn decrypt_error(path: &str, failure: SopsFailure) -> Error {
     Error::CantUse {
         path: clean_line(path).into_owned(),
-        reason: failure_reason(path, "decrypt", failure),
+        reason: failure_reason(path, "decrypt it", failure),
     }
 }
 
-/// Why `sops` couldn't `action` the file at `path`, for a command whose
-/// input is ciphertext (decrypt, updatekeys), so sops's own message may be
-/// shown.
+/// What to run after a failure Klavo can't explain.
+const AGAIN: &str = "run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues";
+
+/// Why `sops` couldn't do `action` (`decrypt it`, `re-key it`, …) to the
+/// file at `path`. Only Klavo's own text: sops's messages can quote the
+/// plaintext, so they are never part of it.
 pub(super) fn failure_reason(path: &str, action: &str, failure: SopsFailure) -> String {
     match failure {
         SopsFailure::NotARecipient => NOT_A_RECIPIENT.to_string(),
@@ -215,12 +221,12 @@ pub(super) fn failure_reason(path: &str, action: &str, failure: SopsFailure) -> 
             clean_line(path)
         ),
         SopsFailure::Failed { detail } => {
-            let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
-            format!(
-                "sops couldn't {action} it: {}; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues",
-                detail.trim_end_matches('.')
-            )
+            format!("sops couldn't {action}: {detail}; {AGAIN}")
         }
+        other => format!(
+            "sops couldn't {action} ({}): {AGAIN}",
+            other.status().unwrap_or_default()
+        ),
     }
 }
 
@@ -345,12 +351,19 @@ mod tests {
         let text = |f| decrypt_error("s/a.yaml", f).to_string();
         assert!(text(SopsFailure::Tampered).contains("`git checkout -- s/a.yaml`"));
         assert!(text(SopsFailure::NotARecipient).contains("klavo grant"));
-        let failed = text(SopsFailure::Failed {
-            detail: "first line\nsecond line.".into(),
-        });
-        assert!(
-            failed.contains("sops couldn't decrypt it: first line second line; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"),
-            "{failed}"
+        assert_eq!(
+            text(SopsFailure::Exited { code: Some(25) }),
+            "can't use `s/a.yaml`: sops couldn't decrypt it (exit status 25): run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"
+        );
+        assert_eq!(
+            text(SopsFailure::Exited { code: None }),
+            "can't use `s/a.yaml`: sops couldn't decrypt it (stopped by a signal): run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"
+        );
+        assert_eq!(
+            text(SopsFailure::Failed {
+                detail: "can't run sops at /x/sops: Permission denied".into(),
+            }),
+            "can't use `s/a.yaml`: sops couldn't decrypt it: can't run sops at /x/sops: Permission denied; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"
         );
     }
 }

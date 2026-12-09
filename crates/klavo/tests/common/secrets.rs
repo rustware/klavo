@@ -141,3 +141,24 @@ pub fn try_decrypt(path: &Path, id: &Identity) -> Result<String, SopsFailure> {
     let plain = super::sops().decrypt(path, Format::from_path(path), &keys)?;
     Ok(String::from_utf8(plain.to_vec()).expect("the plaintext is text"))
 }
+
+/// `text`, a YAML sops file, with the value of the top-level `key` marked
+/// as an integer instead of a string: the MAC still matches, but sops then
+/// fails while decrypting it, quoting the plaintext in its message.
+pub fn retyped(text: &str, key: &str) -> String {
+    let start = format!("{key}: ENC[");
+    let mut done = false;
+    let out: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if !done && line.trim_start().starts_with(&start) {
+                done = true;
+                line.replace(",type:str]", ",type:int]")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    assert!(done, "no encrypted `{key}` in the file");
+    out.join("\n") + "\n"
+}

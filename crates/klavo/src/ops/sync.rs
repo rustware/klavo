@@ -208,9 +208,8 @@ fn read_meta(ws: &Workspace, path: &str, format: Format) -> Result<(String, Meta
     Ok((text, meta))
 }
 
-/// Why a file wasn't handed to `sops`, or why `sops` failed on it, for a
-/// command whose input is ciphertext (decrypt, updatekeys), so sops's own
-/// message may be part of it. `action` is what `sops` was asked to do.
+/// Why a file wasn't handed to `sops`, or why `sops` failed on it.
+/// `action` is what `sops` was asked to do (`decrypt it`, `re-key it`).
 fn refused_reason(path: &str, action: &str, refused: Refused) -> String {
     match refused {
         Refused::NonAge => NON_AGE.to_string(),
@@ -544,7 +543,7 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
                     continue;
                 }
                 Err(refused) => {
-                    let reason = refused_reason(&path, "decrypt", refused);
+                    let reason = refused_reason(&path, "decrypt it", refused);
                     out.blocked.push((path, reason));
                     continue;
                 }
@@ -719,7 +718,7 @@ pub fn apply(
         // Decrypting also proves the file intact: `updatekeys` alone would
         // pass a file changed without its key on to its new recipients.
         let plain = crypt::decrypt(sops, job.format, &job.text, keys)
-            .map_err(|r| fail(refused_reason(&f.path, "decrypt", r)))?;
+            .map_err(|r| fail(refused_reason(&f.path, "decrypt it", r)))?;
         let new = if rotate {
             crypt::encrypt(
                 sops,
@@ -747,7 +746,7 @@ pub fn apply(
                 keys,
             )
             .map_err(|e| match e {
-                Rekey::Refused(r) => fail(refused_reason(&f.path, "re-key", r)),
+                Rekey::Refused(r) => fail(refused_reason(&f.path, "re-key it", r)),
                 Rekey::Output(e) => e,
             })?
         };

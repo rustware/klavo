@@ -25,7 +25,7 @@ A person's age key never exists outside memory. It's derived from a signature by
 - **Data keys rotate automatically** whenever someone loses access to a file or its rules change, and every time you `set` or `edit` it. A `sync` that only adds people keeps every value line unchanged.
 - **Secrets are never rotated for you.** After someone leaves, Klavo lists what they could read so your team can decide.
 - **A file's own settings aren't trusted.** Before writing a file, Klavo checks that the encryption settings stored in it match its group's rule. A file claiming `unencrypted_suffix: _TOKEN` would otherwise store a new `API_TOKEN` in plain text.
-- **Text from the repository is cleaned** of control characters before it reaches your terminal: file names, people's names, key comments and `sops`'s messages.
+- **Text from the repository is cleaned** of control characters before it reaches your terminal: file names, people's names and key comments.
 - **Confirmations show everything they confirm,** and only a typed `y` accepts. Pasted input never answers a prompt.
 - **`klavo run` refuses dangerous names,** like `PATH` or `LD_PRELOAD`, and never passes your key to the command. See [Running your app](run.md#denied-names).
 
@@ -36,6 +36,7 @@ Klavo does no encryption of its own: it runs the official `sops` release. That r
 - **`sops` runs in a cleared environment with an empty home folder.** Your `SOPS_*` settings, `~/.config/sops` and the keys in `~/.ssh` are ignored.
 - **The key goes only in `SOPS_AGE_KEY`, and only for that one call.** Another program running as you could read it there while `sops` runs. That is the same exposure as your SSH agent socket.
 - **`sops` never sees your repository's `.sops.yaml`.** For each call Klavo gives it a config holding exactly the group's recipients and rules.
+- **`sops`'s own messages are never shown.** Some of them quote the value they failed on. Klavo says what failed in its own words: which file, what `sops` was asked to do, and its exit status.
 - **Klavo checks what `sops` returns** (the recipients and the rules) before it writes anything, and writes the files atomically itself.
 - **Files that also list KMS, PGP, Vault, Azure, GCP, HuaweiCloud or an unknown key type are never handed to `sops`.** Klavo refuses them.
 - **`KLAVO_SOPS` and `KLAVO_SOPS_MIRROR`.** `KLAVO_SOPS=<path>` makes Klavo use your own `sops` (3.13.0 or newer) instead. `KLAVO_SOPS_MIRROR` downloads from a mirror, and the download is still checked against the pinned hash. See [Environment variables](commands.md#environment-variables).

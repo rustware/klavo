@@ -14,10 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
 
-/// The most of `sops`'s stderr that goes into an error.
-const DETAIL_LIMIT: usize = 2000;
-
-/// The most of `sops`'s stderr that is read; the rest is drained unread.
+/// The most of `sops`'s stderr that is read to tell failures apart; the
+/// rest is drained unread. Its stderr is never shown: messages about a
+/// value can quote the plaintext.
 const STDERR_READ_LIMIT: u64 = 64 * 1024;
 
 /// `sops` as a name for its `--input-type` and `--output-type`.
@@ -41,15 +40,38 @@ fn extension(format: Format) -> &'static str {
     }
 }
 
-/// Why `sops` didn't do what was asked.
+/// Why `sops` didn't do what was asked. None of these carries anything
+/// `sops` printed: its messages about a value can quote the plaintext.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SopsFailure {
     /// None of the given keys is a recipient of the file.
     NotARecipient,
     /// The file's values or metadata were changed after it was encrypted.
     Tampered,
-    /// Anything else; `detail` is `sops`'s own message, cleaned and cut.
+    /// `sops` couldn't read its input in the format it was given.
+    Unreadable { code: Option<i32> },
+    /// The input already holds a `sops` section, so `sops` won't encrypt it.
+    HasSopsSection { code: Option<i32> },
+    /// `sops` failed for another reason; only its exit status is kept.
+    Exited { code: Option<i32> },
+    /// Klavo couldn't run `sops` or use what it returned. `detail` is
+    /// Klavo's own text.
     Failed { detail: String },
+}
+
+impl SopsFailure {
+    /// How `sops` ended, for a failure that came from `sops` itself.
+    pub fn status(&self) -> Option<String> {
+        match self {
+            SopsFailure::Unreadable { code }
+            | SopsFailure::HasSopsSection { code }
+            | SopsFailure::Exited { code } => Some(match code {
+                Some(code) => format!("exit status {code}"),
+                None => "stopped by a signal".to_string(),
+            }),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for SopsFailure {
@@ -57,7 +79,15 @@ impl std::fmt::Display for SopsFailure {
         match self {
             SopsFailure::NotARecipient => f.write_str("none of your keys can open this file"),
             SopsFailure::Tampered => f.write_str("the file was changed after it was encrypted"),
-            SopsFailure::Failed { detail } => write!(f, "sops failed: {detail}"),
+            SopsFailure::Unreadable { .. } => f.write_str("sops couldn't read its input"),
+            SopsFailure::HasSopsSection { .. } => {
+                f.write_str("sops won't encrypt input that has a sops section")
+            }
+            SopsFailure::Exited { code: Some(code) } => {
+                write!(f, "sops exited with status {code}")
+            }
+            SopsFailure::Exited { code: None } => f.write_str("sops was stopped by a signal"),
+            SopsFailure::Failed { detail } => f.write_str(detail),
         }
     }
 }
@@ -308,10 +338,8 @@ impl Sops {
         let (status, stdout, stderr, sent) = std::thread::scope(|scope| {
             let out = scope.spawn(move || read_zeroizing(&mut out_pipe, size_hint));
             let err = scope.spawn(move || {
-                let mut buf = Vec::new();
-                let _ = (&mut err_pipe)
-                    .take(STDERR_READ_LIMIT)
-                    .read_to_end(&mut buf);
+                let buf = read_zeroizing(&mut (&mut err_pipe).take(STDERR_READ_LIMIT), 0)
+                    .unwrap_or_default();
                 let _ = std::io::copy(&mut err_pipe, &mut std::io::sink());
                 buf
             });
@@ -334,24 +362,18 @@ impl Sops {
         let status = status.map_err(|e| SopsFailure::Failed {
             detail: format!("can't wait for sops: {e}"),
         })?;
-        outcome(
-            status.success(),
-            status.code(),
-            &String::from_utf8_lossy(&stderr),
-            stdout,
-            sent,
-        )
+        outcome(status.success(), status.code(), &stderr, stdout, sent)
     }
 }
 
-/// What a finished call comes to. A failed `sops` is explained by its own
-/// stderr; if it exited cleanly, a pipe that broke on Klavo's side still
-/// fails the call, so a short read or write is never taken for a result.
-/// Only the error kind is reported, never any data.
+/// What a finished call comes to. A failed `sops` is told apart by its
+/// stderr, which is then dropped; if it exited cleanly, a pipe that broke
+/// on Klavo's side still fails the call, so a short read or write is never
+/// taken for a result. Only the error kind is reported, never any data.
 fn outcome(
     success: bool,
     code: Option<i32>,
-    stderr: &str,
+    stderr: &[u8],
     stdout: std::io::Result<Zeroizing<Vec<u8>>>,
     sent: std::io::Result<()>,
 ) -> Result<Zeroizing<Vec<u8>>, SopsFailure> {
@@ -396,21 +418,30 @@ fn read_zeroizing(reader: &mut impl Read, hint: usize) -> std::io::Result<Zeroiz
     Ok(out)
 }
 
-fn classify(code: Option<i32>, stderr: &str) -> SopsFailure {
-    if code == Some(128) && stderr.contains("did not match any of the recipients") {
+/// `sops`'s exit `code` for `classify`: 203 is its "already encrypted".
+const ALREADY_ENCRYPTED: i32 = 203;
+
+/// What kind of failure `sops` reported. Its stderr is only searched, never
+/// copied: it can quote the plaintext.
+fn classify(code: Option<i32>, stderr: &[u8]) -> SopsFailure {
+    let says = |text: &str| stderr.windows(text.len()).any(|w| w == text.as_bytes());
+    if code == Some(128) && says("did not match any of the recipients") {
         return SopsFailure::NotARecipient;
     }
-    if stderr.contains("message authentication failed") || stderr.contains("MAC mismatch") {
+    if says("message authentication failed")
+        || says("MAC mismatch")
+        || says("Error decrypting tree")
+        || says("Could not decrypt value")
+    {
         return SopsFailure::Tampered;
     }
-    let cleaned = term::clean(stderr);
-    let mut end = cleaned.len().min(DETAIL_LIMIT);
-    while !cleaned.is_char_boundary(end) {
-        end -= 1;
+    if code == Some(ALREADY_ENCRYPTED) {
+        return SopsFailure::HasSopsSection { code };
     }
-    SopsFailure::Failed {
-        detail: cleaned[..end].trim().to_string(),
+    if says("Error unmarshalling") {
+        return SopsFailure::Unreadable { code };
     }
+    SopsFailure::Exited { code }
 }
 
 /// Resolves a `Sops` the first time it is needed, then keeps it.
@@ -467,7 +498,7 @@ mod tests {
     #[test]
     fn a_read_error_after_a_clean_exit_fails_the_call() {
         let broken = Err(Error::new(ErrorKind::UnexpectedEof, "secret-ish text"));
-        let err = outcome(true, Some(0), "", broken, Ok(())).unwrap_err();
+        let err = outcome(true, Some(0), b"", broken, Ok(())).unwrap_err();
         let SopsFailure::Failed { detail } = err else {
             panic!("expected Failed")
         };
@@ -478,7 +509,7 @@ mod tests {
     fn a_write_error_after_a_clean_exit_fails_the_call() {
         let sent = Err(Error::from(ErrorKind::BrokenPipe));
         assert!(matches!(
-            outcome(true, Some(0), "", bytes("x"), sent),
+            outcome(true, Some(0), b"", bytes("x"), sent),
             Err(SopsFailure::Failed { .. })
         ));
     }
@@ -487,19 +518,46 @@ mod tests {
     fn sops_own_failure_wins_over_pipe_errors() {
         let sent = Err(Error::from(ErrorKind::BrokenPipe));
         let read = Err(Error::from(ErrorKind::UnexpectedEof));
-        let err = outcome(false, Some(1), "bad thing happened", read, sent).unwrap_err();
-        assert_eq!(
-            err,
-            SopsFailure::Failed {
-                detail: "bad thing happened".into()
-            }
-        );
+        let err = outcome(false, Some(1), b"bad thing happened", read, sent).unwrap_err();
+        assert_eq!(err, SopsFailure::Exited { code: Some(1) });
+    }
+
+    #[test]
+    fn failures_are_told_apart_without_their_text() {
+        let cases: [(Option<i32>, &str, SopsFailure); 7] = [
+            (
+                Some(128),
+                "0 successful groups required, got 0: did not match any of the recipients",
+                SopsFailure::NotARecipient,
+            ),
+            (Some(51), "MAC mismatch", SopsFailure::Tampered),
+            (
+                Some(25),
+                "Error decrypting tree: Error walking tree: Could not decrypt value: x",
+                SopsFailure::Tampered,
+            ),
+            (
+                Some(203),
+                "The file you have provided contains a top-level entry called 'sops'",
+                SopsFailure::HasSopsSection { code: Some(203) },
+            ),
+            (
+                Some(2),
+                "Error unmarshalling file: secret",
+                SopsFailure::Unreadable { code: Some(2) },
+            ),
+            (Some(7), "secret", SopsFailure::Exited { code: Some(7) }),
+            (None, "", SopsFailure::Exited { code: None }),
+        ];
+        for (code, stderr, want) in cases {
+            assert_eq!(classify(code, stderr.as_bytes()), want, "{stderr}");
+        }
     }
 
     #[test]
     fn a_clean_run_returns_the_output() {
         assert_eq!(
-            &**outcome(true, Some(0), "", bytes("ok"), Ok(())).unwrap(),
+            &**outcome(true, Some(0), b"", bytes("ok"), Ok(())).unwrap(),
             b"ok"
         );
     }
