@@ -194,6 +194,25 @@ impl<'a> Git<'a> {
         Ok(dirty)
     }
 
+    /// The text of a file (relative to the config dir) as HEAD has it;
+    /// `None` before the first commit, when HEAD has no such file, or when
+    /// it isn't text.
+    pub fn at_head(&self, path: &str) -> Result<Option<String>, Error> {
+        let out = self.run(&["cat-file", "blob", &format!("HEAD:{}", self.in_repo(path))])?;
+        if !out.ok {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(out.stdout).ok())
+    }
+
+    /// A path relative to the config dir, relative to the repository root.
+    fn in_repo(&self, path: &str) -> String {
+        match self.ws.config_prefix() {
+            p if p.is_empty() => path.to_string(),
+            p => format!("{p}/{path}"),
+        }
+    }
+
     /// Every age key listed for a person or machine in any committed
     /// version of `.sops.yaml` reachable from HEAD, newest version first,
     /// once per key. Versions that don't parse or have no `klavo:` section
@@ -213,10 +232,7 @@ impl<'a> Git<'a> {
             "read the history of .sops.yaml",
             &["log", "--format=%H", "HEAD", "--", SOPS_YAML],
         )?;
-        let in_repo = match self.ws.config_prefix() {
-            p if p.is_empty() => SOPS_YAML.to_string(),
-            p => format!("{p}/{SOPS_YAML}"),
-        };
+        let in_repo = self.in_repo(SOPS_YAML);
         for sha in String::from_utf8_lossy(&log.stdout).split_whitespace() {
             let show = self.run(&["show", &format!("{sha}:{in_repo}")])?;
             if !show.ok {

@@ -15,6 +15,7 @@ use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
 use klavo_sops::{Format, PlainDoc, Rules, SopsFile};
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroizing;
 
 type Spy = Arc<Mutex<Calls>>;
 
@@ -56,7 +57,8 @@ fn pub_of(id: &Identity) -> String {
 }
 
 /// ana (key 1) and ben (key 2), the machine ci, and a stranger nobody
-/// lists. `secrets/staging/**` belongs to `staging`.
+/// lists. `secrets/staging/**` belongs to `staging`, `secrets/prod/**` to
+/// `prod` (ana only).
 struct Fx {
     repo: TempRepo,
     ana: Person,
@@ -97,6 +99,12 @@ impl Fx {
             name: "staging".into(),
             paths: vec!["secrets/staging/**".into()],
             members: members.iter().map(|m| m.to_string()).collect(),
+        })
+        .unwrap();
+        k.add_group(Group {
+            name: "prod".into(),
+            paths: vec!["secrets/prod/**".into()],
+            members: vec!["ana".into()],
         })
         .unwrap();
         k
@@ -193,8 +201,9 @@ fn run_key<T>(
     f(&mut ctx)
 }
 
+/// The plan for a sync that commits.
 fn plan(fx: &Fx, unlock: &mut Unlock) -> SyncPlan {
-    run(&fx.repo, unlock, ops::plan).unwrap()
+    run(&fx.repo, unlock, |ctx| ops::plan(ctx, false)).unwrap()
 }
 
 /// Every `ENC[…]` string in a file's text, in order.
@@ -996,7 +1005,7 @@ fn hand_edited_age_key_is_refused() {
     fx.commit("files");
     hand_edit_bens_age(&fx, &pub_of(&fx.stranger));
     let (mut unlock, _) = unlock_as(1);
-    let err = run(&fx.repo, &mut unlock, ops::plan).unwrap_err();
+    let err = run(&fx.repo, &mut unlock, |ctx| ops::plan(ctx, false)).unwrap_err();
     match &err {
         Error::AgeKeyEdited { name } => assert_eq!(name, "ben"),
         other => panic!("expected AgeKeyEdited, got {other:?}"),
@@ -1053,6 +1062,7 @@ fn rerun_after_a_failure_commits_every_rotated_file() {
 
     let p = plan(&fx, &mut unlock);
     assert_eq!(p.files.len(), 1, "{p:?}");
+    assert_eq!(p.leftovers, ["secrets/staging/a/one.yaml"], "{p:?}");
     run(&fx.repo, &mut unlock, |ctx| {
         ops::apply(ctx, &p, false, false)
     })
@@ -1072,4 +1082,125 @@ fn rerun_after_a_failure_commits_every_rotated_file() {
         );
     }
     assert!(fx.repo.git(&["status", "--porcelain"]).trim().is_empty());
+}
+
+/// A value set with `klavo set` in another group and not committed yet.
+fn set_uncommitted(fx: &Fx, path: &str) {
+    let (mut unlock, _) = unlock_as(1);
+    run(&fx.repo, &mut unlock, |ctx| {
+        ops::set(ctx, path, "token", Zeroizing::new("changed".into()))
+    })
+    .unwrap();
+}
+
+#[test]
+fn uncommitted_change_in_another_group_is_refused() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ci"]);
+    fx.secret("secrets/prod/p.yaml", &["ana"]);
+    fx.commit("files");
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+    set_uncommitted(&fx, "secrets/prod/p.yaml");
+    let staging_before = fx.read("secrets/staging/a.yaml");
+    let prod_after_set = fx.read("secrets/prod/p.yaml");
+    let head = fx.head();
+
+    // Refused before anything is asked: no approval.
+    let (mut unlock, calls) = unlock_as(1);
+    let err = run(&fx.repo, &mut unlock, |ctx| ops::plan(ctx, false)).unwrap_err();
+    assert!(
+        matches!(&err, Error::Dirty { files } if files == &["secrets/prod/p.yaml".to_string()]),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("commit or stash"), "{err}");
+    assert_eq!(calls.lock().unwrap().sign, 0);
+
+    // A plan made without committing in mind can't sweep it in either.
+    let p = run(&fx.repo, &mut unlock, |ctx| ops::plan(ctx, true)).unwrap();
+    assert!(p.leftovers.is_empty(), "{p:?}");
+    let err = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap_err();
+    assert!(matches!(&err, Error::Dirty { .. }), "{err:?}");
+    assert_eq!(fx.read("secrets/staging/a.yaml"), staging_before);
+    assert_eq!(fx.read("secrets/prod/p.yaml"), prod_after_set);
+    assert_eq!(fx.head(), head);
+    assert_eq!(fx.branch(), "main");
+
+    // Without a commit, nothing is swept, so nothing is refused.
+    let synced = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, true)
+    })
+    .unwrap();
+    assert_eq!(synced.written, ["secrets/staging/a.yaml"]);
+    assert!(synced.published.is_none());
+    assert_eq!(fx.read("secrets/prod/p.yaml"), prod_after_set);
+}
+
+#[test]
+fn hand_changed_file_in_the_synced_group_is_refused() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ci"]);
+    fx.secret("secrets/staging/b.yaml", &["ana"]);
+    fx.commit("files");
+    // ci leaves: a.yaml needs a sync, b.yaml is up to date.
+    fx.set_members(&["ana"], &[]);
+    // b.yaml changed by hand, still encrypted for the group.
+    fx.secret_with(
+        "secrets/staging/b.yaml",
+        "token: other\n",
+        &Rules::sops_default(),
+        &["ana"],
+    );
+    let a_before = fx.read("secrets/staging/a.yaml");
+    let (mut unlock, calls) = unlock_as(1);
+    let err = run(&fx.repo, &mut unlock, |ctx| ops::plan(ctx, false)).unwrap_err();
+    assert!(
+        matches!(&err, Error::Dirty { files } if files == &["secrets/staging/b.yaml".to_string()]),
+        "{err:?}"
+    );
+    assert_eq!(calls.lock().unwrap().sign, 0);
+    assert_eq!(fx.read("secrets/staging/a.yaml"), a_before);
+}
+
+/// Only files whose committed version needed a sync count as left over
+/// from one; the rest of the working tree stays out of the commit.
+#[test]
+fn rerun_commits_only_what_an_earlier_sync_left() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/a/one.yaml", &["ana", "ci"]);
+    fx.secret("secrets/staging/b/two.yaml", &["ana", "ci"]);
+    fx.commit("files");
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    let read_only = ReadOnly::new(&fx.repo.path().join("secrets/staging/b/two.yaml"));
+    let failed = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    });
+    drop(read_only);
+    assert!(
+        matches!(failed, Err(Error::SyncFailed { .. })),
+        "{failed:?}"
+    );
+    // Something unrelated to the sync, outside every group.
+    fx.repo.write("README.md", "changed\n");
+
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.leftovers, ["secrets/staging/a/one.yaml"]);
+    let synced = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap();
+    assert_eq!(synced.written, ["secrets/staging/b/two.yaml"]);
+    let committed = fx.repo.git(&["show", "--name-only", "--format=", "HEAD"]);
+    let mut committed: Vec<&str> = committed.lines().collect();
+    committed.sort();
+    assert_eq!(
+        committed,
+        ["secrets/staging/a/one.yaml", "secrets/staging/b/two.yaml"]
+    );
+    let left = fx.repo.git(&["status", "--porcelain"]);
+    assert_eq!(left.trim(), "M README.md");
 }

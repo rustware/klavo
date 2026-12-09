@@ -369,6 +369,19 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
     parts.join("\n")
 }
 
+/// The files an earlier sync re-encrypted but didn't commit, which this
+/// sync's commit takes in.
+pub fn leftovers(paths: &[String]) -> String {
+    let mut out = format!(
+        "Also committing {} an earlier sync re-encrypted but didn't commit:\n",
+        files(paths.len())
+    );
+    for p in paths {
+        let _ = writeln!(out, "  {}", clean_line(p));
+    }
+    out
+}
+
 /// How many files `sync` writes, given whether unknown keys are dropped.
 pub fn files_to_write(plan: &SyncPlan, drop_unknown: bool) -> usize {
     plan.files

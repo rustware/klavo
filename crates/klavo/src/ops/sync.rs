@@ -66,6 +66,9 @@ pub struct SyncPlan {
     pub unreadable: Vec<String>,
     /// Files `sync` won't touch, with why (already cleaned for the terminal).
     pub blocked: Vec<(String, String)>,
+    /// Up-to-date files an earlier sync re-encrypted but didn't commit;
+    /// they join this sync's commit. Sorted.
+    pub leftovers: Vec<String>,
 }
 
 /// What `apply` did.
@@ -382,31 +385,70 @@ struct Survey {
     plan: SyncPlan,
     /// Per planned file (same order), what re-encrypting it needs.
     prepared: Vec<Prepared>,
-    /// The files of Klavo's groups that are already up to date.
-    up_to_date: Vec<String>,
 }
 
-/// The plan, what re-encrypting each planned file needs, and the files
-/// that are up to date.
-fn survey(ctx: &mut Ctx) -> Result<Survey, Error> {
+/// The up-to-date files of Klavo's groups that git reports as changed and
+/// that an earlier sync re-encrypted but couldn't commit: their committed
+/// version needed a sync. Unless `no_commit`, any other changed one is
+/// refused, so that a commit never takes in a change nobody was shown.
+fn leftovers(
+    ctx: &Ctx,
+    cfg: &SopsYaml,
+    former: &[FormerMember],
+    up_to_date: &[String],
+    no_commit: bool,
+) -> Result<Vec<String>, Error> {
+    let git = Git::new(ctx.ws);
+    let former: Vec<String> = former.iter().map(|f| f.age.clone()).collect();
+    let mut left = Vec::new();
+    let mut other = Vec::new();
+    for path in git.modified(up_to_date)? {
+        let committed = match git.at_head(&path)? {
+            Some(text) => files::state_of_text(cfg, &former, &path, &text)?,
+            None => None,
+        };
+        match committed {
+            Some(FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. }) => {
+                left.push(path)
+            }
+            _ => other.push(path),
+        }
+    }
+    if !no_commit && !other.is_empty() {
+        return Err(Error::Dirty {
+            files: cleaned(&other),
+        });
+    }
+    Ok(left)
+}
+
+/// The plan and what re-encrypting each planned file needs.
+fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
     let (cfg, klavo) = load(ctx)?;
     let history = Git::new(ctx.ws).history()?;
     check_age_keys(&klavo, &history.first_age)?;
+    let scanned = files::scan(ctx.ws, &cfg)?;
+    let up_to_date: Vec<String> = scanned
+        .iter()
+        .filter(|f| f.state == FileState::UpToDate && f.group.is_some())
+        .map(|f| f.path.clone())
+        .collect();
+    // Before anything is decrypted, so a refusal asks for nothing.
+    let leftovers = leftovers(ctx, &cfg, &history.former, &up_to_date, no_commit)?;
     let roster = Roster {
         klavo,
         former: history.former,
     };
-    let mut out = SyncPlan::default();
+    let mut out = SyncPlan {
+        leftovers,
+        ..SyncPlan::default()
+    };
     let mut prepared: Vec<(FilePlan, Prepared)> = Vec::new();
     let mut ids: Option<Vec<Identity>> = None;
-    let mut up_to_date = Vec::new();
-    for f in files::scan(ctx.ws, &cfg)? {
+    for f in scanned {
         let path = f.path;
         match f.state {
-            FileState::UpToDate if f.group.is_some() => {
-                up_to_date.push(path);
-                continue;
-            }
+            FileState::UpToDate if f.group.is_some() => continue,
             FileState::Plaintext => {
                 let reason = Error::PlaintextInGroup {
                     path: clean_line(&path).into_owned(),
@@ -529,7 +571,6 @@ fn survey(ctx: &mut Ctx) -> Result<Survey, Error> {
     Ok(Survey {
         plan: out,
         prepared,
-        up_to_date,
     })
 }
 
@@ -539,8 +580,13 @@ fn survey(ctx: &mut Ctx) -> Result<Survey, Error> {
 ///
 /// A key that an earlier committed `.sops.yaml` listed for a person or
 /// machine who is no longer a member is a loss, not an unknown key.
-pub fn plan(ctx: &mut Ctx) -> Result<SyncPlan, Error> {
-    survey(ctx).map(|s| s.plan)
+///
+/// Up-to-date files that an earlier sync re-encrypted but didn't commit are
+/// [`SyncPlan::leftovers`]. Unless `no_commit`, any other uncommitted change
+/// to a file of Klavo's groups is refused ([`Error::Dirty`]) before anything
+/// is decrypted.
+pub fn plan(ctx: &mut Ctx, no_commit: bool) -> Result<SyncPlan, Error> {
+    survey(ctx, no_commit).map(|s| s.plan)
 }
 
 impl FilePlan {
@@ -577,7 +623,8 @@ fn cleaned(paths: &[String]) -> Vec<String> {
 /// alone otherwise.
 ///
 /// Before writing, the plan is worked out again and must equal `plan` (what
-/// the person confirmed); otherwise [`Error::PlanChanged`]. Every file is
+/// the person confirmed); otherwise [`Error::PlanChanged`]. Its leftovers
+/// join the commit. Every file is
 /// encrypted before the first is written. If a write fails, the files
 /// already written stay (each write is atomic) and nothing is committed.
 pub fn apply(
@@ -617,8 +664,7 @@ pub fn apply(
     let Survey {
         plan: now,
         prepared,
-        up_to_date,
-    } = survey(ctx)?;
+    } = survey(ctx, no_commit)?;
     if now != *plan {
         return Err(Error::PlanChanged);
     }
@@ -672,11 +718,7 @@ pub fn apply(
     // Files an earlier run re-encrypted but couldn't commit count as up
     // to date now; they go into this commit too.
     let mut paths = written.clone();
-    for p in Git::new(ctx.ws).modified(&up_to_date)? {
-        if !paths.contains(&p) {
-            paths.push(p);
-        }
-    }
+    paths.extend(now.leftovers.iter().cloned());
     let published = publish(
         ctx,
         &Change {

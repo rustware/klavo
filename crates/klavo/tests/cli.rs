@@ -486,6 +486,7 @@ fn sync_plan_layout() {
         ],
         unreadable: vec![],
         blocked: vec![],
+        leftovers: vec![],
     };
     let text = render::sync_plan(&plan, &t.klavo);
     let expected = format!(
@@ -511,6 +512,7 @@ fn sync_plan_names_former_members_and_unknown_keys() {
         }],
         unreadable: vec!["secrets/staging/x.env".into()],
         blocked: vec![("secrets/staging/y.env".into(), "it is broken".into())],
+        leftovers: vec![],
     };
     let text = render::sync_plan(&plan, &t.klavo);
     assert!(
@@ -717,6 +719,7 @@ fn sync_plan_tells_a_replaced_key_from_a_former_member() {
         }],
         unreadable: vec![],
         blocked: vec![],
+        leftovers: vec![],
     };
     assert_ne!(ana_now.age, "age1old");
     let text = render::sync_plan(&plan, &t.klavo);
@@ -1077,4 +1080,51 @@ fn group_help_says_what_patterns_are_relative_to() {
             out.stdout
         );
     }
+}
+
+/// A rerun after a sync that stopped midway lists the files the first run
+/// re-encrypted but didn't commit, and commits them with the rest.
+#[cfg(unix)]
+#[test]
+fn sync_rerun_lists_what_an_earlier_sync_left() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new();
+    let keys = [Team::pub_of(&fx.team.ana), Team::pub_of(&fx.team.ci)];
+    fx.repo.write(
+        "secrets/staging/z/b.env",
+        &common::secrets::encrypt_for_keys(Format::Dotenv, "Y=1\n", &Rules::sops_default(), &keys),
+    );
+    fx.repo.git(&["add", "-A"]);
+    fx.repo.git(&["commit", "-m", "b"]);
+    let g = fx.klavo(&["grant", "bob", "staging"]);
+    assert_eq!(g.code, 0, "{}", g.all());
+
+    let dir = fx.repo.path().join("secrets/staging/z");
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let failed = fx.klavo(&["sync", "--yes"]);
+    mode(0o755);
+    assert_eq!(failed.code, 1, "{}", failed.all());
+    assert!(
+        failed.stderr.contains("sync stopped at"),
+        "{}",
+        failed.all()
+    );
+
+    let out = fx.klavo(&["sync", "--yes"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(
+        out.stdout.contains(
+            "Also committing 1 file an earlier sync re-encrypted but didn't commit:\n  secrets/staging/a.env\n"
+        ),
+        "{}",
+        out.stdout
+    );
+    let committed = fx.repo.git(&["show", "--name-only", "--format=", "HEAD"]);
+    let mut committed: Vec<&str> = committed.lines().collect();
+    committed.sort();
+    assert_eq!(
+        committed,
+        ["secrets/staging/a.env", "secrets/staging/z/b.env"]
+    );
 }

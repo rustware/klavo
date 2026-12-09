@@ -154,6 +154,27 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
     Ok(out)
 }
 
+/// The state a version of the file at `path` (its `text`, for example as
+/// committed) has under `cfg`, judged as [`scan`] judges the file itself.
+/// `None` when the text isn't a sops file Klavo can read. `former`: age
+/// keys listed in an earlier committed `.sops.yaml`.
+pub(crate) fn state_of_text(
+    cfg: &SopsYaml,
+    former: &[String],
+    path: &str,
+    text: &str,
+) -> Result<Option<FileState>, Error> {
+    let klavo = cfg.klavo().ok_or(Error::NoKlavoSection)?;
+    let Some(format) = Format::from_path(Path::new(path)) else {
+        return Ok(None);
+    };
+    let Ok(file) = SopsFile::parse(format, text) else {
+        return Ok(None);
+    };
+    let group = klavo.group_for(path).map(|g| g.name.clone());
+    classify(cfg, klavo, former, path, &group, &file).map(Some)
+}
+
 /// A file's text; `None` if it is gone or isn't text.
 fn read_text(ws: &Workspace, path: &str) -> Result<Option<String>, Error> {
     match ws.read(path) {

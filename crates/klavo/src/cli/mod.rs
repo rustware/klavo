@@ -518,7 +518,7 @@ fn you(ctx: &mut Ctx, st: &Status) -> String {
 
 /// `sync`: shows the plan, asks (or takes `--yes`), then re-encrypts.
 fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i32, Error> {
-    let plan = ops::plan(ctx)?;
+    let plan = ops::plan(ctx, no_commit)?;
     let klavo = ctx
         .ws
         .load()?
@@ -549,11 +549,20 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
         println!("Nothing to re-encrypt.");
         return Ok(skipped);
     }
-    if !yes
-        && !ctx
-            .prompt
-            .confirm(&format!("Re-encrypt {}?", render::files(n)))?
-    {
+    // Listed whenever they'll be committed; `--yes` only lists them.
+    let leftovers = if no_commit { 0 } else { plan.leftovers.len() };
+    let question = if leftovers == 0 {
+        format!("Re-encrypt {}?", render::files(n))
+    } else {
+        print!("{}", render::leftovers(&plan.leftovers));
+        format!(
+            "Re-encrypt {} and commit the {} above with {}?",
+            render::files(n),
+            render::files(leftovers),
+            if n == 1 { "it" } else { "them" }
+        )
+    };
+    if !yes && !ctx.prompt.confirm(&question)? {
         return Err(Error::Cancelled);
     }
     let synced = ops::apply(ctx, &plan, drop_unknown, no_commit)?;
