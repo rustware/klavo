@@ -188,3 +188,21 @@ fn keys_lists_every_key_without_signing() {
     assert_eq!(keys[2].agent, 1);
     assert_eq!(calls.lock().unwrap().sign, 0);
 }
+
+#[test]
+fn derive_twice_with_different_keys_is_refused() {
+    let (a, calls) = agent_with(vec![seeded_key(1), seeded_key(2)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let keys = u.keys().unwrap();
+    let me = |i: usize| klavo::unlock::Me {
+        name: None,
+        key: keys[i].clone(),
+    };
+    let first = u.derive(&me(0), &[], false).unwrap().recipient.clone();
+    assert_eq!(first, u.derive(&me(0), &[], false).unwrap().recipient);
+    assert!(matches!(
+        u.derive(&me(1), &[], false),
+        Err(Error::DifferentKey)
+    ));
+    assert_eq!(calls.lock().unwrap().sign, 1);
+}

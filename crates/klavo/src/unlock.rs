@@ -25,7 +25,8 @@ pub struct Unlock {
     unreachable: Vec<Unreachable>,
     env: Vec<age::x25519::Identity>,
     machine: bool,
-    derived: Option<DerivedKey>,
+    /// The key's agent index and blob, with what it derived.
+    derived: Option<((usize, Vec<u8>), DerivedKey)>,
 }
 
 const ENV_VARS: [&str; 3] = ["KLAVO_AGE_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"];
@@ -49,7 +50,7 @@ impl Unlock {
     /// Reads the real environment: the agents on this machine, the age keys
     /// in the environment variables and in sops's default key file. With any
     /// of the three key variables set, only those keys are used (machine
-    /// mode) and no agent is asked to sign.
+    /// mode): no agent is contacted at all.
     pub fn from_environment() -> Result<Unlock, Error> {
         let var = |name: &str| std::env::var(name).ok();
         let machine = ENV_VARS
@@ -57,8 +58,11 @@ impl Unlock {
             .any(|name| var(name).is_some_and(|v| !v.is_empty()));
         let config_dir = user_config_dir(Os::current(), &var);
         let env = env_identities(&var, &|p| std::fs::read_to_string(p), config_dir.as_deref())?;
+        if machine {
+            return Ok(Unlock::new(vec![], vec![], env, true));
+        }
         let (agents, unreachable) = connect_all();
-        Ok(Unlock::new(agents, unreachable, env, machine))
+        Ok(Unlock::new(agents, unreachable, env, false))
     }
 
     /// Whether only environment keys are used.
@@ -123,7 +127,12 @@ impl Unlock {
         people: &[Person],
         checked: bool,
     ) -> Result<&DerivedKey, Error> {
-        if self.derived.is_none() {
+        let source = (me.key.agent, me.key.key.blob.clone());
+        if let Some((from, _)) = &self.derived {
+            if *from != source {
+                return Err(Error::DifferentKey);
+            }
+        } else {
             let agent = self
                 .agents
                 .get_mut(me.key.agent)
@@ -135,9 +144,9 @@ impl Unlock {
             } else {
                 derive(agent, &me.key.key)?
             };
-            self.derived = Some(derived);
+            self.derived = Some((source, derived));
         }
-        let derived = self.derived.as_ref().expect("derived above");
+        let derived = &self.derived.as_ref().expect("derived above").1;
         if let Some(person) = me
             .name
             .as_ref()
