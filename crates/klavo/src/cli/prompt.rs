@@ -47,11 +47,22 @@ pub const MIN_ENTER_GAP: Duration = Duration::from_millis(15);
 
 /// Turns events with the time since the previous one into the list the
 /// answer functions read. With `min_gap`, an Enter that comes sooner than
-/// that after the previous event poisons the line.
-pub fn settle(timed: Vec<(TermEvent, Duration)>, min_gap: Option<Duration>) -> Vec<TermEvent> {
+/// that after the previous event poisons the line. The source is left
+/// holding only `Other`s.
+pub fn settle(timed: &mut [(TermEvent, Duration)], min_gap: Option<Duration>) -> Vec<TermEvent> {
     let mut out = Vec::with_capacity(timed.len() + 1);
-    for (e, gap) in timed {
-        if e == TermEvent::Enter && min_gap.is_some_and(|m| gap < m) {
+    for (slot, gap) in timed.iter_mut() {
+        // Move the event out and wipe what it leaves in the source.
+        let e = match &mut *slot {
+            TermEvent::Key(c) => {
+                let k = TermEvent::Key(*c);
+                c.zeroize();
+                k
+            }
+            other => std::mem::replace(other, TermEvent::Other),
+        };
+        *slot = TermEvent::Other;
+        if e == TermEvent::Enter && min_gap.is_some_and(|m| *gap < m) {
             out.push(TermEvent::Other);
         }
         out.push(e);
@@ -228,7 +239,8 @@ fn collect(echo: bool, typed_only: bool) -> Result<Option<Vec<TermEvent>>, Error
         if done {
             let _ = write!(err, "\r\n");
             let gap = typed_only.then_some(MIN_ENTER_GAP);
-            return Ok(Some(settle(events, gap)));
+            let settled = settle(&mut events, gap);
+            return Ok(Some(settled));
         }
     }
 }

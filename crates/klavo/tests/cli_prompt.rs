@@ -30,15 +30,27 @@ fn pasted_text_is_never_part_of_the_answer() {
 fn enter_arriving_in_a_burst_is_not_an_answer() {
     let ms = Duration::from_millis;
     let min = Some(ms(15));
-    let burst = vec![(Key('y'), ms(900)), (Enter, ms(1))];
-    assert!(!confirm_answer(&settle(burst, min)));
-    let typed = vec![(Key('y'), ms(900)), (Enter, ms(300))];
-    assert!(confirm_answer(&settle(typed, min)));
+    let mut burst = vec![(Key('y'), ms(900)), (Enter, ms(1))];
+    assert!(!confirm_answer(&settle(&mut burst, min)));
+    let mut typed = vec![(Key('y'), ms(900)), (Enter, ms(300))];
+    assert!(confirm_answer(&settle(&mut typed, min)));
     // Secrets accept pasted lines: no gap rule.
-    let burst = vec![(Key('y'), ms(900)), (Enter, ms(1))];
-    assert!(read_secret_line(&settle(burst, None)).is_some());
-    let burst = vec![(Key('1'), ms(900)), (Enter, ms(1))];
-    assert_eq!(pick_answer(&settle(burst, min), 3), None);
+    let mut burst = vec![(Key('y'), ms(900)), (Enter, ms(1))];
+    assert!(read_secret_line(&settle(&mut burst, None)).is_some());
+    let mut burst = vec![(Key('1'), ms(900)), (Enter, ms(1))];
+    assert_eq!(pick_answer(&settle(&mut burst, min), 3), None);
+}
+
+#[test]
+fn settle_leaves_nothing_behind_in_its_source() {
+    let mut src = vec![
+        (Key('s'), Duration::from_millis(100)),
+        (Paste("secret".into()), Duration::from_millis(100)),
+        (Enter, Duration::from_millis(100)),
+    ];
+    let out = settle(&mut src, None);
+    assert_eq!(out, vec![Key('s'), Paste("secret".into()), Enter]);
+    assert!(src.iter().all(|(e, _)| *e == Other));
 }
 
 #[test]
