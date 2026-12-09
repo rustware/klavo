@@ -3,11 +3,15 @@
 
 mod config_change;
 mod join;
+mod manage;
 
 pub use config_change::{ChangeMeta, Changed, change_config};
 pub use join::{
     AgentKeys, KeyList, WhoAmI, add, init, key_check, key_list, key_show, onboard, parse_whoami,
     whoami,
+};
+pub use manage::{
+    MachineAdded, Removed, grant, group_add, group_edit, group_remove, machine_add, remove, revoke,
 };
 
 use crate::prompt::Prompt;

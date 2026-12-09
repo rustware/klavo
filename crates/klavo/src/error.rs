@@ -102,6 +102,17 @@ pub enum Error {
         b: String,
         file: Option<String>,
     },
+    /// A file with non-age keys would fall into a group Klavo manages.
+    #[error(
+        "`{file}` is also encrypted for keys that aren't age keys (KMS, PGP), so Klavo can't manage it in the group {group}: move it out of {group}'s paths or narrow the paths, then run the command again"
+    )]
+    NonAgeInGroup { group: String, file: String },
+    /// Removing a group would leave its files with their old recipients.
+    #[error(
+        "the group {group} still has files ({}): move or delete these files first, or give another group their paths, then run the command again",
+        files.join(", ")
+    )]
+    GroupHasFiles { group: String, files: Vec<String> },
     /// `.sops.yaml` isn't something Klavo can read.
     #[error(".sops.yaml{}: {reason}", line.map(|l| format!(", line {l}")).unwrap_or_default())]
     SopsYaml { line: Option<usize>, reason: String },

@@ -68,7 +68,7 @@ fn user_name() -> Option<String> {
 }
 
 /// Your key, as found in the agents (`ctx.key` narrows the search).
-fn resolve_me(ctx: &mut Ctx, people: &[Person]) -> Result<Me, Error> {
+pub(crate) fn resolve_me(ctx: &mut Ctx, people: &[Person]) -> Result<Me, Error> {
     let key = ctx.key;
     let found = ctx.unlock.me(people, key, &mut *ctx.prompt)?;
     found.ok_or_else(|| ctx.unlock.no_key())
