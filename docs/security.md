@@ -13,6 +13,7 @@ A person's age key never exists outside memory. It's derived from a signature by
 - **Whoever re-encrypts can decrypt.** `klavo sync` needs a key that can already read the files. So only someone who already has access can give it to someone else.
 - **A change to `.sops.yaml` is a request until it's merged.** Anyone can open a pull request adding themselves. Nothing happens until a person with access runs `klavo sync`.
 - **`sync`'s confirmation is the review.** It lists everyone who gains or loses access, per file, by name and key fingerprint, and needs an explicit `y`. Check the fingerprint with the person before you confirm.
+- **A person's SSH key vouches for their age key.** Every person's entry in `.sops.yaml` carries a proof: their SSH key's signature of their age key. `sync` checks every proof before it encrypts anything, so a hand edit that swaps someone's age key, or lists someone's real SSH key with another age key, is refused. The fingerprint you check therefore also covers the age key shown next to it.
 - **Klavo runs from your install, not from the repository.** You install it from crates.io, npm or GitHub Releases, so a pull request can't change the code that re-encrypts your files. Keep it that way: run a global install (`npm i -g klavo`, `cargo install klavo` or a release binary). Inside a repository whose `package.json` lists `klavo`, `npx klavo` runs the version that repository pins, which a pull request can change.
 
 ## Rules that are always on

@@ -37,7 +37,7 @@ Re-encrypt 2 files? [y/N]
 
 **This confirmation is the security review.** Check that the name and keys are the ones Ben gave you (Ben sees his fingerprint with `klavo key list` and his age key with `klavo key show`), and that the files are the ones Ben should read. Only an explicit `y` continues.
 
-Klavo derives each person's age key from their SSH key, so one can't change without the other. If `.sops.yaml` lists someone with the SSH key they had before but another age key, it was edited by hand: `sync` refuses and asks that person to run `klavo onboard` to list the right key.
+Every person's entry in `.sops.yaml` carries a proof: their SSH key's signature of their age key, which only their password manager can make. `sync` checks every proof before it shows anything. If an entry was edited by hand, for example to put another age key next to someone's SSH key, its proof no longer matches, and `sync` refuses, naming the person. Ask them to run `klavo onboard` on that branch: it signs their entry again, and `sync` then goes through.
 
 Because Ana is on a branch other than the default one, `sync` commits the re-encrypted files on **that** branch and pushes it. The pull request now holds both the membership change and the re-encrypted files.
 
@@ -53,14 +53,14 @@ If the newcomer can't push yet, they run:
 klavo whoami
 ```
 
-which prints one line, like `ben ssh-ed25519 AAAA… age1…`, to send to a teammate. The teammate runs:
+which prints one line, like `ben ssh-ed25519 AAAA… age1… U1NIU0lH…`, to send to a teammate. The last part is Ben's proof that his SSH key vouches for his age key. The teammate runs:
 
 ```sh
-klavo add 'ben ssh-ed25519 AAAA… age1…' -g staging
+klavo add 'ben ssh-ed25519 AAAA… age1… U1NIU0lH…' -g staging
 klavo sync
 ```
 
-`add` refuses a name or key that's already listed.
+`add` checks the proof before it writes anything, so a line that was changed or cut short on the way is refused. It also refuses a name or key that's already listed.
 
 ## Groups and membership
 

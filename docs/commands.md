@@ -63,7 +63,7 @@ klavo init [--name <name>] [--no-commit]
 
 Sets up a repository: a `.sops.yaml` with a group named `default` covering `secrets/**`, you as its member, and a short `secrets/README.md` for your teammates. `--name` sets the name your team sees you by; without it Klavo uses your user name, and asks for `--name` if that isn't a valid name. In a repository that already has a `.sops.yaml`, adopts it instead; see [Adopting an existing `.sops.yaml`](existing-sops.md).
 
-Approvals: 2.
+Approvals: 3: two to derive your key and check it, one to sign your entry's [proof](concepts.md#what-klavo-writes-to-sopsyaml).
 
 ## `klavo onboard`
 
@@ -75,7 +75,9 @@ Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks y
 
 If the name is already listed, `onboard` replaces that person's keys, and starts its output with a warning saying so. If you aren't that person, don't merge the pull request: close it and run `klavo onboard --name <your name>`.
 
-Approvals: 2. See [Working as a team](team.md#onboarding-a-teammate-in-one-pull-request).
+If you're listed with these keys but your entry's proof is missing or doesn't match, `onboard` signs your entry again. That's what to do when `sync` or `status` names you.
+
+Approvals: 3: two to derive your key and check it, one to sign your entry's proof. See [Working as a team](team.md#onboarding-a-teammate-in-one-pull-request).
 
 ## `klavo whoami`
 
@@ -83,9 +85,15 @@ Approvals: 2. See [Working as a team](team.md#onboarding-a-teammate-in-one-pull-
 klavo whoami [--name <name>]
 ```
 
-Prints one line with your name, SSH public key and age public key, for a teammate to pass to `klavo add`. Contains no secret. If you aren't listed in `.sops.yaml` yet, `--name` sets the name it prints; otherwise Klavo uses your user name.
+Prints one line with your name, SSH public key, age public key and proof, for a teammate to pass to `klavo add`:
 
-Approvals: 1.
+```text
+ben ssh-ed25519 AAAA… age1… U1NIU0lH…
+```
+
+Contains no secret. If you aren't listed in `.sops.yaml` yet, `--name` sets the name it prints; otherwise Klavo uses your user name.
+
+Approvals: 2: one to derive your key, one to sign the proof.
 
 ## `klavo add`
 
@@ -93,7 +101,7 @@ Approvals: 1.
 klavo add '<whoami line>' [-g <group>]… [--no-commit]
 ```
 
-Adds a person from their `whoami` line, to the groups given with `-g` (repeated or comma-separated). Refuses a name or key that's already listed.
+Adds a person from their `whoami` line, to the groups given with `-g` (repeated or comma-separated). Checks the line's proof first and refuses a line that was changed or cut short. Refuses a name or key that's already listed.
 
 Approvals: 0.
 
@@ -164,6 +172,8 @@ A file someone loses access to gets a new data key. The confirmation says why a 
 
 Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doesn't know?`. They stay in the files unless you answer yes or pass `--drop-unknown`. With `--yes`, or when you aren't in a terminal, Klavo asks nothing: it keeps them unless you pass `--drop-unknown`, and says so.
 
+Before anything else, `sync` checks every person's proof. If an entry's proof is missing or doesn't match its keys, it refuses, naming the person: ask them to run `klavo onboard` on this branch, which signs their entry again.
+
 Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS or PGP keys, or is stored in a format Klavo 0.1 can't re-encrypt.
 
 `sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
@@ -180,7 +190,7 @@ klavo status
 
 Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses a format Klavo 0.1 can't re-encrypt*, *uses KMS/PGP*, *up to date*, *not managed by Klavo*, or *no group*.
 
-Exits with 3 when something needs attention: a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS or PGP or a format Klavo 0.1 can't re-encrypt. It exits with 0 otherwise, so you can use it as a CI check.
+Exits with 3 when something needs attention: a person whose entry has no valid proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS or PGP or a format Klavo 0.1 can't re-encrypt. It exits with 0 otherwise, so you can use it as a CI check.
 
 Approvals: 0.
 

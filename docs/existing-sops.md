@@ -9,6 +9,8 @@ In a repository that already has a `.sops.yaml`, `klavo init`:
 - adds Klavo's `klavo:` section, with you as its first person,
 - leaves every existing creation rule exactly as it is, in its place.
 
+Add your teammates with `klavo onboard` (each in their own clone) or `klavo add` (from their `klavo whoami` line), not by writing their entries into the `klavo:` section by hand. Each person's entry carries a proof that only their password manager can sign, and `klavo sync` refuses to encrypt for anyone while an entry lacks a valid one.
+
 Rules Klavo didn't generate are **not managed by Klavo**. `klavo status` and the full-screen view list them, and their files, under that name. Klavo never re-encrypts those files or edits those rules.
 
 When you create a group, Klavo writes its generated rules **before** your existing ones. `sops` uses the first rule that matches a file, so files covered by a group follow the group from then on.
