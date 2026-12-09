@@ -30,7 +30,9 @@ pub(super) fn find(src: &str, masked: &[(usize, usize)]) -> Vec<Found> {
     let (mut line, mut line_start) = (1, 0);
     let mut i = 0;
     while i <= chars.len() {
-        if i == chars.len() || chars[i] == '\n' {
+        // Lines end at `\n`, `\r\n` or a lone `\r`, as in YAML.
+        let lone_cr = i < chars.len() && chars[i] == '\r' && chars.get(i + 1) != Some(&'\n');
+        if i == chars.len() || chars[i] == '\n' || lone_cr {
             if let Some(found) = in_line(&chars, &mask, line_start, i, line) {
                 out.push(found);
             }

@@ -1,0 +1,91 @@
+//! The text Klavo writes: its `klavo:` block and its generated rules.
+
+use super::model::Klavo;
+use super::sops_yaml::CreationRule;
+
+/// The comment Klavo puts directly above its `klavo:` section.
+pub const HEADER: &str = "# Managed by Klavo (https://klavo.dev). Edit with `klavo`, not by hand.";
+
+fn quoted(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The header line and the `klavo:` block, one entry per line.
+pub fn klavo_lines(k: &Klavo) -> Vec<String> {
+    let mut out = vec![
+        HEADER.to_string(),
+        "klavo:".into(),
+        format!("  version: {}", k.version),
+    ];
+    if k.people.is_empty() {
+        out.push("  people: {}".into());
+    } else {
+        out.push("  people:".into());
+        for p in &k.people {
+            out.push(format!("    {}:", p.name));
+            out.push(format!("      ssh: {}", p.ssh));
+            out.push(format!("      age: {}", p.age));
+        }
+    }
+    if k.machines.is_empty() {
+        out.push("  machines: {}".into());
+    } else {
+        out.push("  machines:".into());
+        for m in &k.machines {
+            out.push(format!("    {}:", m.name));
+            out.push(format!("      age: {}", m.age));
+        }
+    }
+    if k.groups.is_empty() {
+        out.push("  groups: {}".into());
+    } else {
+        out.push("  groups:".into());
+        for g in &k.groups {
+            out.push(format!("    {}:", g.name));
+            out.push("      paths:".into());
+            for p in &g.paths {
+                out.push(format!("        - {}", quoted(p)));
+            }
+            out.push("      members:".into());
+            for m in &g.members {
+                out.push(format!("        - {m}"));
+            }
+        }
+    }
+    out
+}
+
+/// One generated rule as a block-sequence item whose dash is at `col`.
+pub fn rule_lines(r: &CreationRule, col: usize) -> Vec<String> {
+    let dash = " ".repeat(col);
+    let body = " ".repeat(col + 2);
+    let regex = r
+        .path_regex
+        .as_deref()
+        .unwrap_or_default()
+        .replace('\'', "''");
+    let mut out = vec![format!("{dash}- path_regex: '{regex}'")];
+    if let Some(g) = &r.group {
+        out.push(format!("{body}klavo_group: {g}"));
+    }
+    match r.age.as_slice() {
+        [one] => out.push(format!("{body}age: {one}")),
+        many => {
+            out.push(format!("{body}age: >-"));
+            for (i, a) in many.iter().enumerate() {
+                let comma = if i + 1 < many.len() { "," } else { "" };
+                out.push(format!("{body}  {a}{comma}"));
+            }
+        }
+    }
+    out
+}

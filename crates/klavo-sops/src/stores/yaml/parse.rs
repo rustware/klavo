@@ -490,6 +490,17 @@ mod tests {
     }
 
     #[test]
+    fn comment_ends_at_a_lone_carriage_return() {
+        let expected = Node::Map(vec![
+            c(" c", false),
+            Entry::Pair("a".into(), Node::Scalar(Scalar::Int(1))),
+            Entry::Pair("b".into(), Node::Scalar(Scalar::Int(2))),
+        ]);
+        assert_eq!(doc("# c\ra: 1\rb: 2\r"), expected);
+        assert_eq!(doc("# c\r\na: 1\r\nb: 2\r\n"), expected);
+    }
+
+    #[test]
     fn comment_at_end_of_document() {
         assert_eq!(
             doc("a: 1\n# end\n"),
