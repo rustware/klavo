@@ -220,3 +220,26 @@ fn derive_twice_with_different_keys_is_refused() {
     ));
     assert_eq!(calls.lock().unwrap().sign, 1);
 }
+
+/// sops's keys stand in when the agents can't say which key is yours, but
+/// a key named with --key that no agent holds is still an error.
+#[test]
+fn sops_keys_stand_in_for_a_failing_agent_but_not_for_a_wrong_key() {
+    let id = env_id();
+    let want = id.to_public().to_string();
+    let broken = FakeAgent::new(vec![seeded_key(1)]).reply_with(vec![klavo::agent::wire::FAILURE]);
+    let a = Agent::new(AgentKind::EnvSocket, "test".into(), Box::new(broken));
+    let mut u = Unlock::new(vec![a], vec![], vec![id.clone()], false).with_sops_env(true);
+    let ids = u.identities(&[], None, &mut NoPrompt).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(ids[0].to_public().to_string(), want);
+
+    let (a, _) = agent_with(vec![seeded_key(1)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![id], false).with_sops_env(true);
+    let found = u.identities(&[], Some("SHA256:nobody"), &mut NoPrompt);
+    assert!(
+        matches!(found, Err(Error::KeyNotFound { .. })),
+        "{:?}",
+        found.map(|ids| ids.len())
+    );
+}

@@ -204,8 +204,8 @@ impl Unlock {
             let me = match self.me(people, preferred, prompt) {
                 Ok(me) => me,
                 // sops's keys can still decrypt when the agents can't say
-                // which key is yours.
-                Err(_) if self.sops_env() => None,
+                // which key is yours; a key you named is never skipped.
+                Err(e) if self.sops_env() && !matches!(e, Error::KeyNotFound { .. }) => None,
                 Err(e) => return Err(e),
             };
             if let Some(me) = me {
