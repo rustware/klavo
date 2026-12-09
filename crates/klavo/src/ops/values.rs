@@ -9,7 +9,7 @@ use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, Scalar, SopsFile};
 use zeroize::Zeroizing;
 
 use super::Ctx;
-use super::sync::{Problem, open as decrypt, sops_reason};
+use super::sync::{Problem, open as decrypt, require_proofs, sops_reason};
 use crate::Error;
 use crate::config::Person;
 use crate::files::{self, FileState, effective_rules};
@@ -124,6 +124,9 @@ fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
         }
         group
     };
+    // The group's people are the recipients: none may have an age key that
+    // their SSH key doesn't vouch for.
+    require_proofs(klavo.unproven_in(&group))?;
     let rule = cfg
         .rule_for(path)?
         .filter(|r| r.group.as_ref() == Some(&group))

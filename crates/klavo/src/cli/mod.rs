@@ -545,16 +545,19 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
         println!("Keeping the keys Klavo doesn't know (`--drop-unknown` drops them).");
     }
     let n = render::files_to_write(&plan, drop_unknown);
-    if n == 0 {
+    // Listed whenever they'll be committed; `--yes` only lists them.
+    let leftovers = if no_commit { 0 } else { plan.leftovers.len() };
+    if n == 0 && leftovers == 0 {
         println!("Nothing to re-encrypt.");
         return Ok(skipped);
     }
-    // Listed whenever they'll be committed; `--yes` only lists them.
-    let leftovers = if no_commit { 0 } else { plan.leftovers.len() };
-    let question = if leftovers == 0 {
+    let question = if n == 0 {
+        print!("{}", render::leftovers(&plan.leftovers, false));
+        format!("Commit the {} above?", render::files(leftovers))
+    } else if leftovers == 0 {
         format!("Re-encrypt {}?", render::files(n))
     } else {
-        print!("{}", render::leftovers(&plan.leftovers));
+        print!("{}", render::leftovers(&plan.leftovers, true));
         format!(
             "Re-encrypt {} and commit the {} above with {}?",
             render::files(n),
@@ -566,7 +569,9 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
         return Err(Error::Cancelled);
     }
     let synced = ops::apply(ctx, &plan, drop_unknown, no_commit)?;
-    println!("Re-encrypted {}.", render::files(synced.written.len()));
+    if n > 0 {
+        println!("Re-encrypted {}.", render::files(synced.written.len()));
+    }
     let code = match &synced.published {
         Some(p) => finish(render::published(p)),
         None => {

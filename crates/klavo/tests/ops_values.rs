@@ -619,3 +619,88 @@ fn plaintext_file_in_a_group_is_refused_with_the_way_out() {
     assert!(!expected.contains("klavo sync"), "{expected}");
     assert!(!expected.contains("leaked"), "{expected}");
 }
+
+/// Replaces ana's entry in `.sops.yaml` the way a hand edit would.
+fn hand_edit_ana(fx: &Fx, edit: impl FnOnce(&mut Person)) {
+    let ws = Workspace::find(fx.repo.path()).unwrap();
+    let mut k = ws.load().unwrap().unwrap().klavo().cloned().unwrap();
+    edit(&mut k.people[0]);
+    fx.repo.write(".sops.yaml", &sops_yaml(&k, &["^legacy/"]));
+}
+
+fn swap_ana_age_key(ana: &mut Person) {
+    ana.age = Identity::generate().to_public().to_string();
+}
+
+fn drop_ana_proof(ana: &mut Person) {
+    ana.proof = None;
+}
+
+#[test]
+fn set_refuses_a_new_file_for_an_unproven_key() {
+    for edit in [swap_ana_age_key, drop_ana_proof] {
+        let fx = Fx::new();
+        hand_edit_ana(&fx, edit);
+        let err = fx
+            .set("secrets/staging/new.env", "API_KEY", "v")
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Unproven { names } if names == &["ana"]),
+            "{err}"
+        );
+        assert!(
+            err.to_string()
+                .contains("ask ana to run `klavo onboard` on this branch"),
+            "{err}"
+        );
+        assert!(!fx.repo.path().join("secrets/staging/new.env").exists());
+    }
+}
+
+#[test]
+fn edit_refuses_a_new_file_for_an_unproven_key() {
+    for edit in [swap_ana_age_key, drop_ana_proof] {
+        let fx = Fx::new();
+        hand_edit_ana(&fx, edit);
+        let err = fx
+            .with(|ctx| ops::open(ctx, "secrets/staging/new.env"))
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Unproven { names } if names == &["ana"]),
+            "{err}"
+        );
+        assert!(!fx.repo.path().join("secrets/staging/new.env").exists());
+    }
+}
+
+/// A file that is in sync (the key is as it was, only its proof is gone) is
+/// refused too.
+#[test]
+fn set_and_edit_refuse_an_existing_file_for_an_unproven_key() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", SRC);
+    hand_edit_ana(&fx, drop_ana_proof);
+    let before = fx.read("secrets/staging/app.yaml");
+    let err = fx
+        .set("secrets/staging/app.yaml", "token", "x")
+        .unwrap_err();
+    assert!(matches!(err, Error::Unproven { .. }), "{err}");
+    let err = fx
+        .with(|ctx| ops::open(ctx, "secrets/staging/app.yaml"))
+        .unwrap_err();
+    assert!(matches!(err, Error::Unproven { .. }), "{err}");
+    assert_eq!(fx.read("secrets/staging/app.yaml"), before);
+}
+
+/// Only the people in the file's group count.
+#[test]
+fn an_unproven_person_outside_the_group_does_not_block_a_write() {
+    let fx = Fx::new();
+    let (mut ben, _) = person("ben", 2);
+    ben.proof = None;
+    let ws = Workspace::find(fx.repo.path()).unwrap();
+    let mut k = ws.load().unwrap().unwrap().klavo().cloned().unwrap();
+    k.add_person(ben).unwrap();
+    fx.repo.write(".sops.yaml", &sops_yaml(&k, &["^legacy/"]));
+    fx.set("secrets/staging/new.env", "K", "v").unwrap();
+}

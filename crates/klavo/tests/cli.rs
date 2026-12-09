@@ -1159,3 +1159,84 @@ fn missing_proof_makes_status_exit_3_and_sync_refuse() {
     );
     assert_eq!(fx.read("secrets/staging/a.env"), before);
 }
+
+/// A hand-written proof that YAML would read as something else than text
+/// doesn't block later config changes, and still counts as no proof.
+#[test]
+fn a_proof_that_looks_like_a_yaml_value_survives_a_config_change() {
+    for odd in ["true", "null", "123", "yes", "1e3", "0x1F"] {
+        let fx = Fx::with_config(|text| {
+            text.lines()
+                .map(|l| {
+                    if l.trim_start().starts_with("proof:") {
+                        let indent = &l[..l.len() - l.trim_start().len()];
+                        format!("{indent}proof: \"{odd}\"\n")
+                    } else {
+                        format!("{l}\n")
+                    }
+                })
+                .collect()
+        });
+        let out = fx.klavo(&["machine", "add", "deploy", "-g", "staging", "--no-commit"]);
+        assert_eq!(out.code, 0, "{odd}: {}", out.all());
+        let text = fx.read(".sops.yaml");
+        assert!(text.contains(&format!("proof: \"{odd}\"")), "{odd}: {text}");
+        let status = fx.klavo(&["status"]);
+        assert_eq!(status.code, 3, "{odd}: {}", status.all());
+        assert!(status.stdout.contains("klavo onboard"), "{}", status.stdout);
+    }
+}
+
+/// With every file up to date, an uncommitted `set` is no reason to refuse.
+#[test]
+fn sync_with_nothing_to_do_ignores_uncommitted_changes() {
+    let fx = Fx::new();
+    let set = fx.klavo_in(&["set", "secrets/staging/a.env", "X"], "changed\n");
+    assert_eq!(set.code, 0, "{}", set.all());
+    let head = fx.repo.git(&["rev-parse", "HEAD"]);
+    let changed = fx.read("secrets/staging/a.env");
+    let out = fx.klavo(&["sync", "--yes"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(
+        out.stdout.contains("Nothing to re-encrypt."),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(fx.repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.read("secrets/staging/a.env"), changed);
+}
+
+/// A sync that stopped after writing every file but before committing: the
+/// rerun has nothing left to re-encrypt, yet commits what is left.
+#[cfg(unix)]
+#[test]
+fn sync_rerun_with_only_leftovers_commits_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new();
+    let g = fx.klavo(&["grant", "bob", "staging"]);
+    assert_eq!(g.code, 0, "{}", g.all());
+    let hook = fx.repo.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let failed = fx.klavo(&["sync", "--yes"]);
+    assert_eq!(failed.code, 1, "{}", failed.all());
+    std::fs::remove_file(&hook).unwrap();
+
+    let out = fx.klavo(&["sync", "--yes"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(
+        !out.stdout.contains("Nothing to re-encrypt."),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(
+            "Committing 1 file an earlier sync re-encrypted but didn't commit:\n  secrets/staging/a.env\n"
+        ),
+        "{}",
+        out.stdout
+    );
+    let committed = fx.repo.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(committed.trim(), "secrets/staging/a.env");
+}

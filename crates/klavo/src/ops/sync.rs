@@ -368,7 +368,12 @@ struct Prepared {
 /// `.sops.yaml` can change an age key, or list someone's SSH key with
 /// another's age key, but can't make the proof.
 fn check_proofs(klavo: &Klavo) -> Result<(), Error> {
-    let names = klavo.unproven();
+    require_proofs(klavo.unproven())
+}
+
+/// [`Error::Unproven`] unless `names`, the people found without a valid
+/// proof, is empty.
+pub(super) fn require_proofs(names: Vec<String>) -> Result<(), Error> {
     if names.is_empty() {
         Ok(())
     } else {
@@ -387,15 +392,15 @@ struct Survey {
 
 /// The up-to-date files of Klavo's groups that git reports as changed and
 /// that an earlier sync re-encrypted but couldn't commit: their committed
-/// version needed a sync. Unless `no_commit`, any other changed one is
-/// refused, so that a commit never takes in a change nobody was shown.
+/// version needed a sync, and, apart, any other changed one. The caller
+/// refuses those unless `no_commit` once it is clear that something will be
+/// committed, so that a commit never takes in a change nobody was shown.
 fn leftovers(
     ctx: &Ctx,
     cfg: &SopsYaml,
     former: &[FormerMember],
     up_to_date: &[String],
-    no_commit: bool,
-) -> Result<Vec<String>, Error> {
+) -> Result<(Vec<String>, Vec<String>), Error> {
     let git = Git::new(ctx.ws);
     let former: Vec<String> = former.iter().map(|f| f.age.clone()).collect();
     let mut left = Vec::new();
@@ -412,12 +417,7 @@ fn leftovers(
             _ => other.push(path),
         }
     }
-    if !no_commit && !other.is_empty() {
-        return Err(Error::Dirty {
-            files: cleaned(&other),
-        });
-    }
-    Ok(left)
+    Ok((left, other))
 }
 
 /// The plan and what re-encrypting each planned file needs.
@@ -431,8 +431,16 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         .filter(|f| f.state == FileState::UpToDate && f.group.is_some())
         .map(|f| f.path.clone())
         .collect();
-    // Before anything is decrypted, so a refusal asks for nothing.
-    let leftovers = leftovers(ctx, &cfg, &former, &up_to_date, no_commit)?;
+    let (leftovers, other) = leftovers(ctx, &cfg, &former, &up_to_date)?;
+    // Changes that sync would commit along with its own are refused. With
+    // nothing to commit they are none of its business. Either way before
+    // anything is decrypted, so a refusal asks for nothing.
+    let dirty = || Error::Dirty {
+        files: cleaned(&other),
+    };
+    if !no_commit && !other.is_empty() && !leftovers.is_empty() {
+        return Err(dirty());
+    }
     let roster = Roster { klavo, former };
     let mut out = SyncPlan {
         leftovers,
@@ -516,6 +524,10 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
             ));
             continue;
         }
+        // A file needs re-encrypting: that will be committed.
+        if !no_commit && !other.is_empty() {
+            return Err(dirty());
+        }
         let ids = match &mut ids {
             Some(ids) => ids,
             none => none.insert(ctx.unlock.identities(
@@ -577,9 +589,10 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
 /// machine who is no longer a member is a loss, not an unknown key.
 ///
 /// Up-to-date files that an earlier sync re-encrypted but didn't commit are
-/// [`SyncPlan::leftovers`]. Unless `no_commit`, any other uncommitted change
-/// to a file of Klavo's groups is refused ([`Error::Dirty`]) before anything
-/// is decrypted.
+/// [`SyncPlan::leftovers`]. Unless `no_commit`, when files need
+/// re-encrypting or there are leftovers, any other uncommitted change to a
+/// file of Klavo's groups is refused ([`Error::Dirty`]) before anything is
+/// decrypted. With nothing to do, such changes are left alone.
 pub fn plan(ctx: &mut Ctx, no_commit: bool) -> Result<SyncPlan, Error> {
     survey(ctx, no_commit).map(|s| s.plan)
 }
@@ -635,7 +648,7 @@ pub fn apply(
         .map(|f| f.path.as_str())
         .collect();
     paths.sort();
-    if paths.is_empty() {
+    if paths.is_empty() && (no_commit || plan.leftovers.is_empty()) {
         return Ok(Synced {
             written: Vec::new(),
             published: None,

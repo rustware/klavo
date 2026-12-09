@@ -70,7 +70,7 @@ creation_rules:
     age: age1…,age1…,age1…
 ```
 
-A person's `proof` is the base64 of an OpenSSH signature (`ssh-keygen -Y sign -n klavo.dev/age-binding`) of the line `klavo age key binding v1` followed by their age key. Because of it, a hand edit can't swap someone's age key, and listing someone else's SSH key with another age key doesn't work either: Klavo checks every person's proof, `klavo status` flags an entry whose proof is missing or doesn't match, and `klavo sync` refuses to encrypt for anyone until that person runs `klavo onboard` again, which signs their entry anew. Machines have no SSH key and no proof.
+A person's `proof` is the base64 of an OpenSSH signature (`ssh-keygen -Y sign -n klavo.dev/age-binding`) of the line `klavo age key binding v1` followed by their age key. Because of it, a hand edit of someone's age key, or listing someone else's SSH key with another age key, is caught before Klavo encrypts for it: `klavo status` flags an entry whose proof is missing or doesn't match, `klavo sync` refuses to run while any person's proof is invalid, and `klavo set` and `klavo edit` (for new and existing files alike) refuse when a member of the file's group has an invalid proof. The way out is the same each time: that person runs `klavo onboard` on the branch, which signs their entry anew. `klavo run` only decrypts, so it doesn't check proofs. Machines have no SSH key and no proof.
 
 Generated rules come first so they take precedence. Rules Klavo didn't generate keep their place and content; `klavo status` shows them as "not managed by Klavo". After every change Klavo reads the file back and checks that only the intended thing changed; otherwise it writes nothing.
 

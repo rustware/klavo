@@ -385,9 +385,14 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
 
 /// The files an earlier sync re-encrypted but didn't commit, which this
 /// sync's commit takes in.
-pub fn leftovers(paths: &[String]) -> String {
+pub fn leftovers(paths: &[String], also: bool) -> String {
     let mut out = format!(
-        "Also committing {} an earlier sync re-encrypted but didn't commit:\n",
+        "{} {} an earlier sync re-encrypted but didn't commit:\n",
+        if also {
+            "Also committing"
+        } else {
+            "Committing"
+        },
         files(paths.len())
     );
     for p in paths {

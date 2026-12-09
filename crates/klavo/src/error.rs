@@ -369,7 +369,7 @@ fn unproven_text(names: &[String]) -> String {
         ),
     };
     format!(
-        "{whose} in .sops.yaml {has} no valid proof that the SSH key vouches for the age key (it is missing, or the entry was edited by hand), so sync won't encrypt anything: ask {who} to run `klavo onboard` on this branch, which signs the entry again, then run `klavo sync` again"
+        "{whose} in .sops.yaml {has} no valid proof that the SSH key vouches for the age key (it is missing, or the entry was edited by hand), so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which signs the entry again, then run your command again"
     )
 }
 

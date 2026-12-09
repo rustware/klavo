@@ -430,6 +430,19 @@ impl Klavo {
             .collect()
     }
 
+    /// The members of `group` who are people and whose entry has no valid
+    /// proof, in member order. Machines have no proof.
+    pub fn unproven_in(&self, group: &str) -> Vec<String> {
+        let Some(g) = self.groups.iter().find(|g| g.name == group) else {
+            return Vec::new();
+        };
+        g.members
+            .iter()
+            .filter(|m| self.people.iter().any(|p| &p.name == *m && !p.proven()))
+            .cloned()
+            .collect()
+    }
+
     /// The age keys of a group's members, in member order.
     pub fn recipients(&self, group: &str) -> Vec<String> {
         self.groups
