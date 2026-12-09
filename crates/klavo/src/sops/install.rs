@@ -186,7 +186,7 @@ fn install_with_limits(
     }
     on_download(length.unwrap_or(0));
 
-    let part = Part::create(&dir)?;
+    let part = Part::new(&dir);
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -254,10 +254,10 @@ struct Part {
 }
 
 impl Part {
-    fn create(dir: &Path) -> Result<Part, Error> {
-        Ok(Part {
+    fn new(dir: &Path) -> Part {
+        Part {
             path: dir.join(format!(".sops-{:016x}.part", rand::random::<u64>())),
-        })
+        }
     }
 }
 

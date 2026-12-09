@@ -24,7 +24,7 @@ pub struct Metadata {
     /// Names of non-empty key sections other than age (kms, pgp, …). In an
     /// INI file, every non-empty field Klavo doesn't know is one.
     pub non_age: Vec<String>,
-    /// Entries Klavo doesn't interpret, kept as they are.
+    /// Entries Klavo doesn't interpret.
     pub extra: Vec<(String, Node)>,
 }
 
@@ -99,50 +99,6 @@ impl Metadata {
             non_age,
             extra,
         })
-    }
-
-    /// The `sops` block, keys in alphabetical order as sops writes them.
-    pub fn to_node(&self) -> Node {
-        let s = |v: &str| Node::Scalar(Scalar::Str(v.to_string()));
-        let mut pairs: Vec<(String, Node)> = Vec::new();
-        if !self.age.is_empty() {
-            let items = self
-                .age
-                .iter()
-                .map(|a| {
-                    Entry::Item(Node::Map(vec![
-                        Entry::Pair("enc".into(), s(&a.enc)),
-                        Entry::Pair("recipient".into(), s(&a.recipient)),
-                    ]))
-                })
-                .collect();
-            pairs.push(("age".into(), Node::List(items)));
-        }
-        let r = &self.rules;
-        for (name, value) in [
-            ("unencrypted_suffix", &r.unencrypted_suffix),
-            ("encrypted_suffix", &r.encrypted_suffix),
-            ("unencrypted_regex", &r.unencrypted_regex),
-            ("encrypted_regex", &r.encrypted_regex),
-            ("unencrypted_comment_regex", &r.unencrypted_comment_regex),
-            ("encrypted_comment_regex", &r.encrypted_comment_regex),
-        ] {
-            if let Some(v) = value {
-                pairs.push((name.into(), s(v)));
-            }
-        }
-        if r.mac_only_encrypted {
-            pairs.push((
-                "mac_only_encrypted".into(),
-                Node::Scalar(Scalar::Bool(true)),
-            ));
-        }
-        pairs.push(("lastmodified".into(), s(&self.lastmodified)));
-        pairs.push(("mac".into(), s(&self.mac)));
-        pairs.push(("version".into(), s(&self.version)));
-        pairs.extend(self.extra.iter().cloned());
-        pairs.sort_by(|a, b| a.0.cmp(&b.0));
-        Node::Map(pairs.into_iter().map(|(k, v)| Entry::Pair(k, v)).collect())
     }
 
     /// Whether only age recipients hold the data key: no other kind of key
@@ -387,12 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn to_node_round_trips_in_alphabetical_order() {
-        let n = sample();
-        assert_eq!(Metadata::from_node(&n).unwrap().to_node(), n);
-    }
-
-    #[test]
     fn non_age_sections_are_kept_and_reported() {
         let mut n = sample();
         if let Node::Map(entries) = &mut n {
@@ -410,7 +360,6 @@ mod tests {
         let m = Metadata::from_node(&n).unwrap();
         assert!(!m.age_only());
         assert_eq!(m.non_age, vec!["kms".to_string()]);
-        assert_eq!(m.to_node(), n);
     }
 
     #[test]

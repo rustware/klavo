@@ -64,18 +64,7 @@ impl SopsFile {
 /// The document the way `sops decrypt` prints it.
 impl std::fmt::Display for PlainDoc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&emit(self.format, &self.tree, None))
-    }
-}
-
-/// The file the way sops writes it.
-impl std::fmt::Display for SopsFile {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&emit(
-            self.format,
-            &self.tree,
-            Some(&self.metadata.to_node()),
-        ))
+        f.write_str(&emit(self.format, &self.tree))
     }
 }
 
@@ -90,11 +79,11 @@ fn parse(format: Format, src: &str) -> Result<(Node, Option<Node>), Error> {
     }
 }
 
-fn emit(format: Format, tree: &Node, metadata: Option<&Node>) -> String {
+fn emit(format: Format, tree: &Node) -> String {
     match format {
-        Format::Yaml => yaml::emit(tree, metadata),
-        Format::Json => json::emit(tree, metadata),
-        Format::Dotenv => dotenv::emit(tree, metadata),
+        Format::Yaml => yaml::emit(tree, None),
+        Format::Json => json::emit(tree, None),
+        Format::Dotenv => dotenv::emit(tree, None),
         Format::Ini | Format::Binary => {
             unreachable!("INI and binary files are refused when parsed")
         }

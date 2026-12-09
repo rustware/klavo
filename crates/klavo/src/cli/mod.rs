@@ -288,7 +288,7 @@ fn find_sops() -> Result<crate::sops::Sops, Error> {
 }
 
 /// What Klavo says before it downloads `sops`; `size` in bytes, 0 if unknown.
-pub fn download_line(version: &str, size: u64) -> String {
+pub(crate) fn download_line(version: &str, size: u64) -> String {
     if size == 0 {
         format!("Downloading sops {version} for Klavo (one time)…")
     } else {
