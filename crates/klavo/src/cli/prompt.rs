@@ -190,14 +190,36 @@ impl Drop for RawGuard {
     }
 }
 
+/// How often a question with a stop condition checks it.
+const STOP_CHECK: Duration = Duration::from_millis(100);
+
 /// Reads events until Enter. `None` means Ctrl-C. With `echo`, typed
 /// characters are shown. With `typed_only`, an Enter that arrives in a burst
-/// poisons the line (see [`settle`]).
-fn collect(echo: bool, typed_only: bool) -> Result<Option<Vec<TermEvent>>, Error> {
+/// poisons the line (see [`settle`]). With `stop`, waiting is in short steps
+/// and ends with [`Error::Cancelled`] once `stop` says so (a hang-up).
+fn collect(
+    echo: bool,
+    typed_only: bool,
+    stop: Option<&dyn Fn() -> bool>,
+) -> Result<Option<Vec<TermEvent>>, Error> {
     let mut err = io::stderr();
     let mut events: Vec<(TermEvent, Duration)> = Vec::with_capacity(MAX_EVENTS);
     let mut last = Instant::now();
     loop {
+        if let Some(stop) = stop {
+            if stop() {
+                scrub_timed(&mut events);
+                return Err(Error::Cancelled);
+            }
+            match event::poll(STOP_CHECK) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    scrub_timed(&mut events);
+                    return Err(io_err(e));
+                }
+            }
+        }
         let read = match event::read() {
             Ok(r) => r,
             Err(e) => {
@@ -304,7 +326,7 @@ impl Prompt for TerminalPrompt {
         }
         loop {
             say(&format!("Number (1-{}): ", keys.len()));
-            let Some(events) = collect(true, true)? else {
+            let Some(events) = collect(true, true, None)? else {
                 return Err(Error::Cancelled);
             };
             if let Some(i) = pick_answer(&events, keys.len()) {
@@ -317,13 +339,13 @@ impl Prompt for TerminalPrompt {
     fn confirm(&mut self, question: &str) -> Result<bool, Error> {
         let _guard = RawGuard::enter()?;
         say(&format!("{} [y/N] ", raw_text(question)));
-        Ok(collect(true, true)?.is_some_and(|events| confirm_answer(&events)))
+        Ok(collect(true, true, None)?.is_some_and(|events| confirm_answer(&events)))
     }
 
     fn secret(&mut self, label: &str) -> Result<Zeroizing<String>, Error> {
         let _guard = RawGuard::enter()?;
         say(&format!("{}: ", raw_text(label)));
-        let Some(mut events) = collect(false, false)? else {
+        let Some(mut events) = collect(false, false, None)? else {
             return Err(Error::Cancelled);
         };
         let value = read_secret_line(&events);
@@ -333,11 +355,11 @@ impl Prompt for TerminalPrompt {
 }
 
 /// Asks "<question> [Y/n]" in the terminal, where Enter alone means yes.
-/// Ctrl-C cancels.
-pub fn ask_edit_again(question: &str) -> Result<bool, Error> {
+/// Ctrl-C cancels, and so does `stop` turning true while it waits.
+pub fn ask_edit_again(question: &str, stop: &dyn Fn() -> bool) -> Result<bool, Error> {
     let _guard = RawGuard::enter()?;
     say(&format!("{} [Y/n] ", raw_text(question)));
-    let Some(events) = collect(true, false)? else {
+    let Some(events) = collect(true, false, Some(stop))? else {
         return Err(Error::Cancelled);
     };
     Ok(edit_again_answer(&events))

@@ -181,15 +181,18 @@ pub fn edit(ctx: &mut Ctx, path: &str, interactive: bool) -> Result<SaveOutcome,
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "secret".into());
+    // From before the copy exists until it is wiped, a signal only marks
+    // the edit cancelled: Klavo lets the editor finish, wipes the copy
+    // (`copy` drops before `held`), and exits. Declared first, dropped last.
+    let held = signals::hold(Hold::Edit);
+    let stop = || held.received();
     let copy = TempCopy::create(&name, &editing.plain)?;
     loop {
-        // A signal mustn't end Klavo before `copy` is wiped: hold it, let the
-        // editor finish, and then don't save.
-        let held = signals::hold(Hold::Edit);
+        if stop() {
+            return Err(Error::Cancelled);
+        }
         let ran = run_editor(&words, copy.path());
-        let interrupted = held.received();
-        drop(held);
-        if interrupted {
+        if stop() {
             return Err(Error::Cancelled);
         }
         ran?;
@@ -197,7 +200,7 @@ pub fn edit(ctx: &mut Ctx, path: &str, interactive: bool) -> Result<SaveOutcome,
         match ops::save(ctx, &editing, &text) {
             Err(e @ Error::EditedFileInvalid { .. }) if interactive => {
                 eprintln!("{}", super::render::error(&e));
-                if !ask_edit_again("Edit again?")? {
+                if stop() || !ask_edit_again("Edit again?", &stop)? || stop() {
                     return Err(Error::Cancelled);
                 }
             }

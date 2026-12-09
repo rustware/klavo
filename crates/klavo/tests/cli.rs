@@ -722,3 +722,77 @@ fn sync_plan_tells_a_replaced_key_from_a_former_member() {
         "{text}"
     );
 }
+
+/// The arguments that run `program args…` under `script`, which gives it a
+/// pseudo-terminal for stdin, stdout and stderr.
+#[cfg(unix)]
+fn under_pty(program: &str, args: &[&str]) -> Vec<String> {
+    let mut all = vec![program.to_string()];
+    all.extend(args.iter().map(|a| a.to_string()));
+    if cfg!(target_os = "macos") {
+        let mut out = vec!["-q".to_string(), "/dev/null".to_string()];
+        out.extend(all);
+        out
+    } else {
+        vec!["-qec".into(), shell_words::join(&all), "/dev/null".into()]
+    }
+}
+
+/// A hang-up while "Edit again?" waits ends Klavo, and the temp copy of the
+/// decrypted file is wiped.
+#[cfg(unix)]
+#[test]
+fn hang_up_at_the_edit_again_question_wipes_and_exits() {
+    let fx = Fx::new();
+    let seen = fx.home.path().join("temp-path");
+    // Invalid text, so Klavo asks; a hang-up reaches Klavo a second later.
+    let editor = format!(
+        "sh -c 'printf \"%s\" \"$0\" > {}; printf \"not a line\\n\" > \"$0\"; (sleep 1; kill -HUP $PPID) &'",
+        seen.display()
+    );
+    let klavo = env!("CARGO_BIN_EXE_klavo");
+    // The environment `fx.command` sets up, passed on through `script`.
+    let env = fx.command(&[]);
+    let mut script = Command::new("script");
+    script
+        .args(under_pty(klavo, &["edit", "secrets/staging/a.env"]))
+        .current_dir(fx.repo.path());
+    for (k, v) in env.get_envs() {
+        match v {
+            Some(v) => script.env(k, v),
+            None => script.env_remove(k),
+        };
+    }
+    script.env("EDITOR", editor);
+    let mut child = script
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keep stdin open: the question must not be answered by an end of file.
+    let _stdin = child.stdin.take();
+    let start = std::time::Instant::now();
+    let finished = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > std::time::Duration::from_secs(10) {
+            let _ = child.kill();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let out = child.wait_with_output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(shown.contains("Edit again?"), "{shown}");
+    assert!(
+        finished.is_some(),
+        "klavo still waits after the hang-up:\n{shown}"
+    );
+    let temp = std::fs::read_to_string(&seen).unwrap();
+    assert!(
+        !std::path::Path::new(&temp).parent().unwrap().exists(),
+        "the temp copy is still there:\n{shown}"
+    );
+}
