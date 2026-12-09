@@ -86,10 +86,11 @@ pub(crate) fn publish(
             Error::Git { action, reason } => format!("git couldn't {action}: {reason}"),
             other => other.to_string(),
         };
+        let line = |b: String| crate::term::clean_line(&b).into_owned();
         Error::NotCommitted {
             reason,
-            branch: git.current_branch().ok().flatten(),
-            previous,
+            branch: git.current_branch().ok().flatten().map(line),
+            previous: previous.map(line),
             files: change
                 .paths
                 .iter()
