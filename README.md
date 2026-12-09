@@ -16,7 +16,7 @@ Coming soon: `npm i -g klavo` or `cargo install klavo`.
 
 ## Documentation
 
-Read the [documentation](docs/README.md) here, or on [klavo.dev](https://klavo.dev) once it launches with 0.1.
+Read the [documentation](site/src/content/docs/docs/README.md) here, or on [klavo.dev](https://klavo.dev) once it launches with 0.1.
 
 ## License
 

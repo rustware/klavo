@@ -1,0 +1,58 @@
+---
+title: Machines and CI
+description: Plain age keys for CI runners and clusters, and a sync check for pull requests.
+---
+
+People unlock secrets with their password manager. Machines, such as CI runners and clusters, can't approve a signature, so they get a plain age key instead, stored wherever that machine keeps its secrets.
+
+## Add a machine
+
+```sh
+klavo machine add ci -g staging
+```
+
+Klavo generates a new age key, adds its public half to `.sops.yaml` as the machine `ci` in the `staging` group, and prints the private half **once**:
+
+```text
+AGE-SECRET-KEY-1…
+```
+
+Store it right away as a secret in your CI system, then merge the pull request and run `klavo sync` so the staging files are encrypted for the new machine. Klavo doesn't keep a copy; if you lose it, add a new machine key and remove the old one.
+
+To add a key that already exists, for example one your cluster generated, pass its public half:
+
+```sh
+klavo machine add cluster-staging --age age1… -g staging
+```
+
+## Use the key in CI
+
+Klavo reads the machine key from `KLAVO_AGE_KEY`. (`SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` work too, so the same secret serves `sops`-based tools.) A GitHub Actions job:
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm i -g klavo
+      - run: klavo run -g staging -- npm test
+        env:
+          KLAVO_AGE_KEY: ${{ secrets.KLAVO_AGE_KEY }}
+```
+
+Give each environment its own machine and group: a CI key that can read staging secrets shouldn't be able to read production ones.
+
+## Check that files are synced
+
+`klavo status` exits with a non-zero code when any file needs a sync. Run it on pull requests to catch a membership change that nobody synced:
+
+```yaml
+      - run: klavo status
+```
+
+It needs no key: it compares the recipients written in each file with the members in `.sops.yaml`.
+
+## Clusters and Flux
+
+Clusters don't need Klavo at all. Files are plain SOPS, so Flux, the SOPS operator, or anything else that decrypts SOPS with an age key reads them directly. Add the cluster's age public key with `klavo machine add <name> --age <key>` and grant it the groups it needs.

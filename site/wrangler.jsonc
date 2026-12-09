@@ -1,0 +1,14 @@
+// Cloudflare Workers Builds deploys the built site as static assets.
+// There is no Worker script: every request is served straight from dist/.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "klavo-site",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page",
+    "html_handling": "auto-trailing-slash"
+  },
+  "workers_dev": true,
+  "preview_urls": true
+}
