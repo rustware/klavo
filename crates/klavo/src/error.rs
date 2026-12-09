@@ -73,11 +73,17 @@ pub enum Error {
     #[error("{name}: {reason}")]
     BadKey { name: String, reason: String },
     /// No person or machine by that name.
-    #[error("no person or machine named `{name}`")]
-    UnknownMember { name: String },
+    #[error("no person or machine named `{name}`{}", suggestion(.did_you_mean))]
+    UnknownMember {
+        name: String,
+        did_you_mean: Option<String>,
+    },
     /// No group by that name.
-    #[error("no group named `{name}`")]
-    UnknownGroup { name: String },
+    #[error("no group named `{name}`{}", suggestion(.did_you_mean))]
+    UnknownGroup {
+        name: String,
+        did_you_mean: Option<String>,
+    },
     #[error("{name} is already in {group}")]
     AlreadyMember { name: String, group: String },
     #[error("{name} isn't in {group}")]
@@ -110,4 +116,11 @@ pub enum Error {
         ".sops.yaml writes creation_rules as `[ … ]`; rewrite it as a list with one `- ` item per line so Klavo can add its rules"
     )]
     FlowRules,
+}
+
+fn suggestion(s: &Option<String>) -> String {
+    match s {
+        Some(s) => format!("; did you mean \"{s}\"?"),
+        None => String::new(),
+    }
 }

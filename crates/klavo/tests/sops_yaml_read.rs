@@ -85,7 +85,7 @@ fn rule_for_first_match() {
 #[test]
 fn bad_member_is_error() {
     let r = SopsYaml::parse(&fixture("bad-member.yaml"));
-    assert!(matches!(r, Err(Error::UnknownMember { ref name }) if name == "zed"));
+    assert!(matches!(r, Err(Error::UnknownMember { ref name, .. }) if name == "zed"));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The `klavo:` section of `.sops.yaml`: people, machines and groups.
 
 use super::glob::{glob_to_regex, globs_overlap};
-use crate::Error;
+use crate::{Error, suggest};
 use std::str::FromStr;
 
 /// A person: their SSH public key and the age key derived from it.
@@ -127,11 +127,22 @@ impl Klavo {
         self.member_names().any(|n| n == name)
     }
 
+    fn unknown_member(&self, name: &str) -> Error {
+        Error::UnknownMember {
+            name: name.into(),
+            did_you_mean: suggest::closest(name, self.member_names()).map(String::from),
+        }
+    }
+
     fn group_index(&self, name: &str) -> Result<usize, Error> {
         self.groups
             .iter()
             .position(|g| g.name == name)
-            .ok_or_else(|| Error::UnknownGroup { name: name.into() })
+            .ok_or_else(|| Error::UnknownGroup {
+                name: name.into(),
+                did_you_mean: suggest::closest(name, self.groups.iter().map(|g| g.name.as_str()))
+                    .map(String::from),
+            })
     }
 
     fn age_of(&self, name: &str) -> Option<&str> {
@@ -216,7 +227,7 @@ impl Klavo {
             }
             for (i, m) in g.members.iter().enumerate() {
                 if !self.is_member_name(m) {
-                    return Err(Error::UnknownMember { name: m.clone() });
+                    return Err(self.unknown_member(m));
                 }
                 if g.members[..i].contains(m) {
                     return Err(Error::AlreadyMember {
@@ -289,7 +300,7 @@ impl Klavo {
     pub fn remove_member(&mut self, name: &str) -> Result<Vec<String>, Error> {
         self.update(|k| {
             if !k.is_member_name(name) {
-                return Err(Error::UnknownMember { name: name.into() });
+                return Err(k.unknown_member(name));
             }
             let mut left = Vec::new();
             for g in &mut k.groups {
@@ -313,7 +324,7 @@ impl Klavo {
     pub fn grant(&mut self, name: &str, group: &str) -> Result<(), Error> {
         self.update(|k| {
             if !k.is_member_name(name) {
-                return Err(Error::UnknownMember { name: name.into() });
+                return Err(k.unknown_member(name));
             }
             let g = k.group_index(group)?;
             if k.groups[g].members.iter().any(|m| m == name) {

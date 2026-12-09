@@ -7,5 +7,7 @@ pub mod agent;
 pub mod config;
 mod error;
 pub mod key;
+pub mod suggest;
+pub mod term;
 
 pub use error::Error;
