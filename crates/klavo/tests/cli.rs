@@ -1341,3 +1341,26 @@ fn status_names_files_with_other_keys() {
     );
     assert!(!out.stdout.contains("0.1"), "{}", out.stdout);
 }
+
+/// An INI file whose KMS key a later `[SOPS]` section seems to empty:
+/// sops reads `[SOPS]` as data, so `status` says the file uses other keys.
+#[test]
+fn status_sees_a_kms_key_behind_a_lookalike_ini_section() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/app.ini",
+        &common::secrets::sops_ini_with_hidden_kms(&[
+            Team::pub_of(&fx.team.ana),
+            Team::pub_of(&fx.team.ci),
+        ]),
+    );
+    let out = fx.klavo(&["status"]);
+    let line = out
+        .stdout
+        .lines()
+        .skip_while(|l| !l.contains("uses keys other than age"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(line.contains("app.ini"), "{}", out.stdout);
+}

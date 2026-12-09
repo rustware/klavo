@@ -169,3 +169,48 @@ fn unknown_key_sections_are_other_keys() {
     let text = fixture("sample.yaml").replace("sops:\n", "sops:\n    future_note: hello\n");
     assert!(Metadata::read(Format::Yaml, &text).unwrap().age_only());
 }
+
+/// Each of these files lists an AWS KMS key that sops reads, written so
+/// that a reader which doesn't parse INI the way sops does would miss it.
+/// See `tests/metadata/README.md`.
+#[test]
+fn ini_keys_hidden_from_a_careless_reader_are_found() {
+    let missed = [
+        // A later `[SOPS]` section, which sops reads as data, empties them.
+        "hidden-by-section.ini",
+        // The emptying lines are inside a `"""` value for sops.
+        "hidden-by-triple-quote.ini",
+        // The emptying line continues the line before it for sops.
+        "hidden-by-continuation.ini",
+        // A second `[sops]` header with a comment after it.
+        "hidden-by-header-comment.ini",
+    ]
+    .into_iter()
+    .filter(|name| {
+        Metadata::read(Format::Ini, &fixture(name))
+            .unwrap()
+            .age_only()
+    })
+    .collect::<Vec<_>>();
+    assert!(missed.is_empty(), "read as age-only: {missed:?}");
+}
+
+/// An empty later copy of a key never clears an earlier one that holds
+/// something; values Klavo uses still take the last copy.
+#[test]
+fn ini_an_empty_copy_never_clears_another_key() {
+    let lines = "kms__list_0__map_arn = arn:aws:kms:x\nkms__list_0__map_arn =";
+    let text = fixture("sample.ini").replace("lastmodified ", &format!("{lines}\nlastmodified "));
+    assert!(!Metadata::read(Format::Ini, &text).unwrap().age_only());
+}
+
+/// sops matches section names exactly: `[SOPS]` is data, not metadata.
+#[test]
+fn ini_sops_section_name_is_exact() {
+    let text =
+        "[db]\nA = 1\n\n[SOPS]\nage__list_0__map_recipient = age1x\nlastmodified = t\nmac = m\n";
+    assert!(matches!(
+        Metadata::read(Format::Ini, text),
+        Err(Error::NoMetadata)
+    ));
+}

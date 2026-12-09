@@ -128,57 +128,92 @@ const INI_SCALARS: [&str; 10] = [
     "mac_only_encrypted",
 ];
 
+/// What stands in [`Metadata::non_age`] for an INI file that sops may read
+/// differently than Klavo: a value spanning lines, or a header Klavo can't
+/// place.
+const UNCLEAR_INI: &str = "an INI construct sops reads differently";
+
 /// The `[sops]` section of an INI file, where sops flattens the metadata into
 /// keys such as `age__list_0__map_recipient` and `encrypted_regex`.
 ///
-/// It is read the way sops reads it: a key ends at the first `=` or `:`, the
-/// last of a repeated key counts, and names match in any letter case.
+/// It is read the way sops reads it: only a section named exactly `sops`
+/// holds the metadata, a key ends at the first `=` or `:`, names match in
+/// any letter case, and the last of a repeated key counts. A key for another
+/// kind of key counts if any copy of it holds something, so an empty copy
+/// can't hide one. A file with a value that may span lines (`"""` or a
+/// trailing `\`), or a `sops` header with more on its line, isn't age-only.
 fn ini(text: &str) -> Result<Metadata, Error> {
     let mut found = false;
     let mut in_sops = false;
-    let mut fields: Vec<(String, &str)> = Vec::new();
+    let mut unclear = false;
+    // Every copy of every key, in order.
+    let mut copies: Vec<(String, &str)> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            in_sops = line[1..line.len() - 1].trim().eq_ignore_ascii_case("sops");
+        if line.ends_with('\\') {
+            unclear = true;
+        }
+        if line.starts_with('[') {
+            let name = line.rfind(']').map(|end| &line[1..end]);
+            in_sops = name.is_some_and(|name| name.trim() == "sops");
+            if in_sops && line != "[sops]" {
+                unclear = true;
+            }
             found |= in_sops;
             continue;
         }
-        if !in_sops || line.starts_with(['#', ';']) {
+        if line.starts_with(['#', ';']) {
             continue;
         }
         let Some(at) = line.find(['=', ':']) else {
             continue;
         };
-        let key = line[..at].trim().to_ascii_lowercase();
-        let value = unquote(line[at + 1..].trim());
-        match fields.iter_mut().find(|(k, _)| *k == key) {
-            Some(field) => field.1 = value,
-            None => fields.push((key, value)),
+        let raw = line[at + 1..].trim();
+        if raw.starts_with("\"\"\"") {
+            unclear = true;
+        }
+        if in_sops {
+            copies.push((line[..at].trim().to_ascii_lowercase(), unquote(raw)));
         }
     }
     if !found {
         return Err(Error::NoMetadata);
     }
+    // The values Klavo reads: the last copy of each key.
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    for (key, value) in &copies {
+        match fields.iter_mut().find(|(k, _)| k == key) {
+            Some(field) => field.1 = value,
+            None => fields.push((key, value)),
+        }
+    }
     let get = |name: &str| {
         fields
             .iter()
-            .find(|(k, _)| k == name)
+            .find(|(k, _)| *k == name)
             .map(|(_, v)| v.to_string())
     };
 
+    // Anything other than an age key or a known field that holds something,
+    // in any copy, may be another kind of key.
+    let mut non_age: Vec<String> = Vec::new();
+    for (key, value) in &copies {
+        if value.is_empty() || key.starts_with("age__") || INI_SCALARS.contains(&key.as_str()) {
+            continue;
+        }
+        let section = key.split("__").next().unwrap_or(key);
+        if !non_age.iter().any(|s| s == section) {
+            non_age.push(section.to_string());
+        }
+    }
+    if unclear {
+        non_age.push(UNCLEAR_INI.to_string());
+    }
+
     // `age__list_<n>__map_recipient` and `..._enc`, in list order.
     let mut stanzas: Vec<(usize, Option<&str>, Option<&str>)> = Vec::new();
-    let mut non_age: Vec<String> = Vec::new();
     for (key, value) in &fields {
         let Some(rest) = key.strip_prefix("age__") else {
-            // Anything else that holds something may be another kind of key.
-            if !value.is_empty() && !INI_SCALARS.contains(&key.as_str()) {
-                let section = key.split("__").next().unwrap_or(key);
-                if !non_age.iter().any(|s| s == section) {
-                    non_age.push(section.to_string());
-                }
-            }
             continue;
         };
         let Some((n, field)) = rest

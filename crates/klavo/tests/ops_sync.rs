@@ -1798,3 +1798,41 @@ fn a_recipient_that_isnt_an_age_key_blocks_the_file() {
         "{reason}"
     );
 }
+
+/// An INI file whose `[sops]` section lists a KMS key that a later
+/// `[SOPS]` section seems to empty: sops still reads the KMS key, so the
+/// file is never handed to it.
+#[test]
+fn ini_with_a_kms_key_behind_a_lookalike_section_never_reaches_sops() {
+    let fx = Fx::new(&["ana", "ci"]);
+    let path = "secrets/staging/app.ini";
+    fx.repo.write(
+        path,
+        &common::secrets::sops_ini_with_hidden_kms(&[fx.key_of("ana"), fx.key_of("ci")]),
+    );
+    fx.commit("files");
+    // A new member: without the KMS key, the file would be re-keyed.
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+    let before = fx.read(path);
+
+    let (mut unlock, _) = unlock_as(1);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    let file = status.files.iter().find(|f| f.path == path).unwrap();
+    assert_eq!(file.state, FileState::NonAge);
+
+    let asked = Cell::new(0);
+    let mut sops = counted(&asked);
+    let p = run_with(&fx.repo, &mut unlock, &mut sops, |ctx| {
+        ops::plan(ctx, false)
+    })
+    .unwrap();
+    let blocked: Vec<&str> = p.blocked.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(blocked, [path], "{p:?}");
+    assert!(p.files.is_empty(), "{p:?}");
+    run_with(&fx.repo, &mut unlock, &mut sops, |ctx| {
+        ops::apply(ctx, &p, false, true)
+    })
+    .unwrap();
+    assert_eq!(asked.get(), 0, "sops was asked for");
+    assert_eq!(fx.read(path), before);
+}

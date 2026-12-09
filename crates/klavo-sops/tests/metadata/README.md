@@ -36,3 +36,17 @@ sops encrypt --age $K1,$K2 --encrypted-regex '^(A#B|C)$' plain.ini > hash.ini
 
 `default.ini` has sops's default rules. In `hash.ini` sops wraps the regex in backticks
 (``encrypted_regex = `^(A#B|C)$` ``), because it contains `#`; the reader removes them.
+
+## INI files that hide a key
+
+Each `hidden-by-*.ini` file is `sample.ini` with an AWS KMS key added to its `[sops]` section,
+which sops reads, written so that a reader that doesn't parse INI the way sops does would
+miss it. None of them is real sops output.
+
+- `hidden-by-section.ini`: a later `[SOPS]` section empties the KMS fields. sops matches
+  section names exactly, so for it that section is data.
+- `hidden-by-triple-quote.ini`: the lines that empty the KMS fields sit inside a `"""` value.
+- `hidden-by-continuation.ini`: each line that empties a KMS field follows a line ending in
+  `\`, which continues onto it.
+- `hidden-by-header-comment.ini`: the KMS key is in a second `[sops] ; …` header after a data
+  section; sops reads both as one `[sops]` section.

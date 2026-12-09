@@ -162,3 +162,17 @@ pub fn retyped(text: &str, key: &str) -> String {
     assert!(done, "no encrypted `{key}` in the file");
     out.join("\n") + "\n"
 }
+
+/// What sops writes for an `.ini` file, with an AWS KMS key added to its
+/// `[sops]` section and emptied again in a later `[SOPS]` section. sops
+/// matches section names exactly, so it reads `[SOPS]` as data and would
+/// reach for the KMS key.
+pub fn sops_ini_with_hidden_kms(keys: &[String]) -> String {
+    let text = sops_ini(keys);
+    let kms = "kms__list_0__map_arn        = arn:aws:kms:us-east-1:111122223333:key/x\nkms__list_0__map_created_at = 2026-12-09T11:40:47Z\nkms__list_0__map_enc        = AQICAHhKMSDATAKEY\n";
+    assert!(text.contains("\n[sops]\n"), "sops wrote no [sops] section");
+    let text = text.replacen("\n[sops]\n", &format!("\n[sops]\n{kms}"), 1);
+    format!(
+        "{text}\n[SOPS]\nkms__list_0__map_arn =\nkms__list_0__map_created_at =\nkms__list_0__map_enc =\n"
+    )
+}
