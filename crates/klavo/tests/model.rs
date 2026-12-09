@@ -307,5 +307,9 @@ fn unknown_group_suggests() {
         err,
         Error::UnknownGroup { did_you_mean: Some(ref s), .. } if s == "staging"
     ));
-    assert!(err.to_string().ends_with("did you mean \"staging\"?"));
+    assert!(
+        err.to_string()
+            .ends_with("did you mean \"staging\"? Run `klavo status` to see the groups"),
+        "{err}"
+    );
 }

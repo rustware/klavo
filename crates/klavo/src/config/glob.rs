@@ -25,7 +25,7 @@ fn segments(glob: &str) -> Result<Vec<&str>, Error> {
     if glob.starts_with('/') {
         return Err(bad(
             glob,
-            "paths are relative to the repository; drop the leading `/`",
+            "patterns are relative to the directory that holds .sops.yaml; drop the leading `/`",
         ));
     }
     if let Some(c) = glob

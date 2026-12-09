@@ -618,7 +618,7 @@ pub fn read_value(input: &mut dyn Read) -> Result<Zeroizing<String>, Error> {
     }
     let text = std::str::from_utf8(&buf[..end]).map_err(|_| Error::CantUse {
         path: "standard input".into(),
-        reason: "the value isn't UTF-8 text".into(),
+        reason: "the value isn't UTF-8 text: pipe in text, then run the command again".into(),
     })?;
     let mut value = Zeroizing::new(String::with_capacity(text.len()));
     value.push_str(text);

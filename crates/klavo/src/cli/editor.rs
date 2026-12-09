@@ -296,8 +296,12 @@ pub fn edit(ctx: &mut Ctx, path: &str, interactive: bool) -> Result<SaveOutcome,
         ran?;
         let text = copy.read()?;
         match ops::save(ctx, &editing, &text) {
-            Err(e @ Error::EditedFileInvalid { .. }) if interactive => {
-                eprintln!("{}", super::render::error(&e));
+            Err(Error::EditedFileInvalid { reason }) if interactive => {
+                // The question that follows is the next step.
+                eprintln!(
+                    "error: the edited text can't be saved: {}",
+                    crate::term::clean_line(&reason)
+                );
                 if stop() || !ask_edit_again("Edit again?", &stop)? || stop() {
                     return Err(Error::Cancelled);
                 }

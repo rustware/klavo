@@ -177,7 +177,7 @@ fn no_prompt_refuses_everything() {
     assert!(!p.interactive());
     assert!(matches!(p.pick_key(&[]), Err(Error::NeedsFlag { .. })));
     assert!(matches!(p.confirm("ok?"), Err(Error::NeedsFlag { ref flag }) if flag == "--yes"));
-    assert!(matches!(p.secret("value"), Err(Error::NeedsFlag { .. })));
+    assert!(matches!(p.secret("value"), Err(Error::NeedsValue)));
 }
 
 #[test]

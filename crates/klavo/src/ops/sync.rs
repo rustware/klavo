@@ -193,7 +193,9 @@ pub(super) enum Problem {
 pub(super) fn sops_reason(e: &klavo_sops::Error) -> &'static str {
     use klavo_sops::Error as E;
     match e {
-        E::NotARecipient => "none of your keys is one of its recipients",
+        E::NotARecipient => {
+            "none of your keys is one of its recipients: ask someone who can read it to run `klavo sync`"
+        }
         E::MacMismatch => {
             "its values don't match its checksum (MAC): it was changed by hand or damaged; restore it with git"
         }
@@ -651,7 +653,12 @@ pub fn apply(
     let mut written: Vec<String> = Vec::new();
     for (path, text) in &texts {
         if let Err(e) = ctx.ws.write(path, text) {
-            return Err(failed(&written, path, e.to_string()));
+            // The error's own next step would compete with `SyncFailed`'s.
+            let reason = match e {
+                Error::Io { source, .. } => format!("can't write it: {source}"),
+                other => other.to_string(),
+            };
+            return Err(failed(&written, path, reason));
         }
         written.push(path.to_string());
     }

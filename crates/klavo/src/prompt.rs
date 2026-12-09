@@ -36,7 +36,7 @@ impl Prompt for NoPrompt {
         Err(needs("--yes"))
     }
     fn secret(&mut self, _: &str) -> Result<Zeroizing<String>, Error> {
-        Err(needs("--value"))
+        Err(Error::NeedsValue)
     }
 }
 
@@ -74,7 +74,7 @@ impl Prompt for Scripted {
     fn secret(&mut self, _: &str) -> Result<Zeroizing<String>, Error> {
         match self.answers.pop_front() {
             Some(Answer::Secret(s)) => Ok(Zeroizing::new(s)),
-            _ => Err(needs("--value")),
+            _ => Err(Error::NeedsValue),
         }
     }
 }

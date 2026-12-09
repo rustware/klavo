@@ -162,9 +162,10 @@ fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<PlainDoc, Error> {
         .identities(&t.people, ctx.key, &mut *ctx.prompt)?;
     match decrypt(file, &ids) {
         Ok((doc, _)) => Ok(doc),
+        // The file is encrypted for exactly its group, so you aren't in it.
         Err(Problem::NotMine) => Err(cant_use(
             &t.path,
-            sops_reason(&klavo_sops::Error::NotARecipient),
+            "none of your keys is one of its recipients, so you aren't in its group: ask a member to add you with `klavo grant` and run `klavo sync`",
         )),
         Err(Problem::Broken(reason)) => Err(cant_use(&t.path, &reason)),
     }
@@ -188,19 +189,24 @@ pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> R
     if !valid_name(t.format, name) {
         return Err(cant_use(
             path,
-            "that name can't be used as a key in this file",
+            "that name can't be used as a key in this file: pick another name",
         ));
     }
     let mut doc = decrypt_existing(ctx, &t)?;
     let Node::Map(top) = &mut doc.tree else {
         return Err(cant_use(
             path,
-            "its top level isn't a set of keys and values",
+            "its top level isn't a set of keys and values: fix it with `klavo edit`",
         ));
     };
     let k8s = t.format != Format::Dotenv && is_k8s_secret(top);
     let entries = if k8s {
-        string_data(top).ok_or_else(|| cant_use(path, "its `stringData` isn't a set of keys"))?
+        string_data(top).ok_or_else(|| {
+            cant_use(
+                path,
+                "its `stringData` isn't a set of keys: fix it with `klavo edit`",
+            )
+        })?
     } else {
         top
     };

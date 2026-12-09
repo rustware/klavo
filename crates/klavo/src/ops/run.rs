@@ -359,13 +359,18 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             | FileState::NeedsSync { .. } => {}
         }
         let needs_sync = matches!(file.state, FileState::NeedsSync { .. });
-        let text = ctx
-            .ws
-            .read(&file.path)?
-            .ok_or_else(|| stop(&file.path, "it disappeared while Klavo was reading it"))?;
-        let format = file
-            .format
-            .ok_or_else(|| stop(&file.path, "it isn't a format Klavo can read"))?;
+        let text = ctx.ws.read(&file.path)?.ok_or_else(|| {
+            stop(
+                &file.path,
+                "it disappeared while Klavo was reading it: run the command again",
+            )
+        })?;
+        let format = file.format.ok_or_else(|| {
+            stop(
+                &file.path,
+                "it isn't a format Klavo can read: convert it to .yaml, .json or .env",
+            )
+        })?;
         let sops = SopsFile::parse(format, &text).map_err(|e| stop(&file.path, sops_reason(&e)))?;
         let doc = match decrypt(&sops, &ids) {
             Ok((doc, _)) => doc,
