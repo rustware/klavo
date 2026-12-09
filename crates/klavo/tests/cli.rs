@@ -1293,3 +1293,32 @@ fn first_use_prints_the_download_line_once() {
     assert_eq!(server.count(), 1);
     assert_eq!(fx.decrypted("secrets/staging/a.env", "Z"), "value");
 }
+
+/// Without network access, the release file is downloaded by hand into a
+/// folder and `KLAVO_SOPS_MIRROR` points at it: Klavo checks and installs
+/// it, and the installed `sops` runs.
+#[test]
+fn sops_installs_from_a_folder_named_by_the_mirror() {
+    if std::env::var_os("KLAVO_TEST_SOPS").is_some() {
+        eprintln!("skipped: KLAVO_TEST_SOPS isn't the pinned release");
+        return;
+    }
+    let pin = klavo::sops::pin::current().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join(pin.asset);
+    std::fs::write(&file, std::fs::read(common::sops_path()).unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let fx = Fx::new();
+    let klavo_home = tempfile::tempdir().unwrap();
+    let mut cmd = fx.command(&["set", "secrets/staging/a.env", "Y"]);
+    cmd.env("KLAVO_HOME", klavo_home.path())
+        .env("KLAVO_SOPS_MIRROR", folder.path())
+        .env_remove("KLAVO_SOPS");
+    let out = fx.run_with(cmd, "value");
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(fx.decrypted("secrets/staging/a.env", "Y"), "value");
+}

@@ -1,8 +1,9 @@
 //! Finding `sops`, and installing the pinned release once.
 //!
-//! The release is downloaded over HTTPS, hashed while it streams in, and
-//! installed only if its SHA-256 is the pinned one. The hash is checked at
-//! install time, not on every run.
+//! The release is downloaded over HTTPS, or copied from a folder someone
+//! downloaded it into, hashed while it streams in, and installed only if
+//! its SHA-256 is the pinned one. The hash is checked at install time, not
+//! on every run.
 
 use super::pin::{self, Pin};
 use crate::Error;
@@ -30,28 +31,39 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Unfinished downloads older than this are leftovers of a crashed run.
 const STALE_PART: Duration = Duration::from_secs(60 * 60);
 
-/// Where to download releases from: `<base_url>/v<version>/<asset>`.
+/// Where to get the release file from.
 #[derive(Debug, Clone)]
-pub struct Source {
-    pub base_url: String,
+pub enum Source {
+    /// A server: `<base_url>/v<version>/<asset>`.
+    Url(String),
+    /// A folder holding the release file under its own name:
+    /// `<folder>/<asset>`.
+    Folder(PathBuf),
 }
 
 impl Default for Source {
     fn default() -> Source {
-        Source {
-            base_url: DEFAULT_BASE_URL.to_string(),
-        }
+        Source::Url(DEFAULT_BASE_URL.to_string())
     }
 }
 
 impl Source {
-    /// The official releases, or `KLAVO_SOPS_MIRROR` if it is set.
+    /// The official releases, or what `KLAVO_SOPS_MIRROR` names.
     pub fn from_env() -> Source {
         match std::env::var("KLAVO_SOPS_MIRROR") {
-            Ok(url) if !url.trim().is_empty() => Source {
-                base_url: url.trim().to_string(),
-            },
+            Ok(value) if !value.trim().is_empty() => Source::parse(&value),
             _ => Source::default(),
+        }
+    }
+
+    /// A `KLAVO_SOPS_MIRROR` value: an absolute path is a folder, anything
+    /// else a base URL.
+    pub fn parse(value: &str) -> Source {
+        let value = value.trim();
+        if Path::new(value).is_absolute() {
+            Source::Folder(PathBuf::from(value))
+        } else {
+            Source::Url(value.to_string())
         }
     }
 }
@@ -129,30 +141,47 @@ fn install_with_limits(
     create_private_dir(&dir)?;
     remove_stale_parts(&dir);
 
-    let url = format!(
-        "{}/v{}/{}",
-        source.base_url.trim_end_matches('/'),
-        pin.version,
-        pin.asset
-    );
+    let official = format!("{DEFAULT_BASE_URL}/v{}/{}", pin.version, pin.asset);
+    let from = match source {
+        Source::Url(base) => format!(
+            "{}/v{}/{}",
+            base.trim_end_matches('/'),
+            pin.version,
+            pin.asset
+        ),
+        Source::Folder(dir) => dir.join(pin.asset).display().to_string(),
+    };
     let fail = |cause: &str| Error::SopsDownload {
         version: pin.version.to_string(),
-        url: url.clone(),
+        from: from.clone(),
+        url: official.clone(),
         sha256: pin.sha256.to_string(),
-        dest: dest.display().to_string(),
         cause: term::clean_line(cause).into_owned(),
     };
-
-    let response = agent(body_timeout)
-        .get(&url)
-        .call()
-        .map_err(|e| fail(&e.to_string()))?;
-    let length = response.body().content_length();
-    if length.is_some_and(|n| n > max_bytes) {
-        return Err(fail(&format!(
+    let too_big = || {
+        fail(&format!(
             "the file is larger than the {} MiB Klavo accepts",
             max_bytes / (1024 * 1024)
-        )));
+        ))
+    };
+
+    let (length, mut reader): (Option<u64>, Box<dyn Read>) = match source {
+        Source::Url(_) => {
+            let response = agent(body_timeout)
+                .get(&from)
+                .call()
+                .map_err(|e| fail(&e.to_string()))?;
+            let length = response.body().content_length();
+            (length, Box::new(response.into_body().into_reader()))
+        }
+        Source::Folder(_) => {
+            let file = fs::File::open(&from).map_err(|e| fail(&e.to_string()))?;
+            let length = file.metadata().map_err(|e| fail(&e.to_string()))?.len();
+            (Some(length), Box::new(file))
+        }
+    };
+    if length.is_some_and(|n| n > max_bytes) {
+        return Err(too_big());
     }
     on_download(length.unwrap_or(0));
 
@@ -164,8 +193,6 @@ fn install_with_limits(
         .map_err(|e| io_error(&part.path, e))?;
     let mut hasher = Sha256::new();
     let mut total: u64 = 0;
-    let mut body = response.into_body();
-    let mut reader = body.as_reader();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = reader.read(&mut buf).map_err(|e| fail(&e.to_string()))?;
@@ -174,10 +201,7 @@ fn install_with_limits(
         }
         total += n as u64;
         if total > max_bytes {
-            return Err(fail(&format!(
-                "the file is larger than the {} MiB Klavo accepts",
-                max_bytes / (1024 * 1024)
-            )));
+            return Err(too_big());
         }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
@@ -186,7 +210,7 @@ fn install_with_limits(
     let actual = format!("{:x}", hasher.finalize());
     if actual != pin.sha256 {
         return Err(Error::SopsChecksum {
-            url,
+            url: from,
             expected: pin.sha256.to_string(),
             actual,
         });

@@ -330,18 +330,20 @@ pub enum Error {
         "can't start `{cmd}`: it wasn't found or can't be run; check the command, then run `klavo run -- <command>` again"
     )]
     CommandNotFound { cmd: String },
-    /// The pinned `sops` couldn't be downloaded.
+    /// The pinned `sops` couldn't be downloaded. `from` is where Klavo
+    /// tried, `url` the official release file.
     #[error(
-        "Klavo needs sops {version} and couldn't download it from {url}: {cause}. Download that file yourself, check that its SHA-256 is {sha256}, and save it as {dest}; or set KLAVO_SOPS to a sops 3.13.0 or newer you already have."
+        "Klavo needs sops {version} and couldn't get it from {from}: {cause}. Download {url} yourself, put it in a folder, and run the command again with KLAVO_SOPS_MIRROR=<that folder's full path>: Klavo checks its SHA-256 ({sha256}) and installs it. Or set KLAVO_SOPS to the path of your own sops 3.13.0 or newer."
     )]
     SopsDownload {
         version: String,
+        from: String,
         url: String,
         sha256: String,
-        dest: String,
         cause: String,
     },
-    /// What was downloaded isn't the pinned release.
+    /// What was downloaded isn't the pinned release. `url` is where it came
+    /// from.
     #[error(
         "the sops download from {url} isn't the official release (SHA-256 {actual}, expected {expected}). Nothing was installed. If you set KLAVO_SOPS_MIRROR, check that mirror; otherwise try again later."
     )]

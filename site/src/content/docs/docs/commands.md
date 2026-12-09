@@ -277,7 +277,7 @@ klavo completions zsh > "${fpath[1]}/_klavo"
 
 The first command that actually needs `sops` downloads the pinned release (3.13.3, about 50 MB) into `~/.klavo/sops/3.13.3/` and checks its SHA-256 against the value pinned in Klavo. On Windows that folder is `%USERPROFILE%\.klavo\sops\3.13.3\`. The command prints one line first: `Downloading sops 3.13.3 for Klavo (one time, N MB)…`.
 
-Commands that need no decryption or encryption never download: `status`, the access changes, and `sync` with nothing to do. `edit` finds `sops` before it opens the editor. If the download fails, the error names the URL, the SHA-256 and the destination, so you can install it by hand.
+Commands that need no decryption or encryption never download: `status`, the access changes, and `sync` with nothing to do. `edit` finds `sops` before it opens the editor. If the download fails, the error names the release file's URL and its SHA-256. To install it without network access, download that file into a folder and run the command again with `KLAVO_SOPS_MIRROR` set to the folder's full path: Klavo checks the file's SHA-256 and installs a copy of it.
 
 ## Environment variables
 
@@ -287,7 +287,7 @@ Commands that need no decryption or encryption never download: `status`, the acc
 | `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` | Extra keys to decrypt with, next to the key from your password manager, for compatibility with `sops`. Without an SSH agent, they stand in for you as a machine key does. |
 | `KLAVO_HOME` | The folder Klavo keeps its downloads in, instead of `~/.klavo` (`%USERPROFILE%\.klavo` on Windows). |
 | `KLAVO_SOPS` | The path of your own `sops`, version 3.13.0 or newer. Klavo uses it and never downloads one. |
-| `KLAVO_SOPS_MIRROR` | The base URL to download `sops` from, instead of GitHub's releases. The download is still checked against the SHA-256 pinned in Klavo. |
+| `KLAVO_SOPS_MIRROR` | Where to get `sops` instead of GitHub's releases: a base URL (Klavo fetches `<URL>/v3.13.3/<file>`), or the full path of a folder that holds the release file under its own name, such as `sops-v3.13.3.linux.amd64`. Either way the file is checked against the SHA-256 pinned in Klavo before it's installed. |
 | `HTTPS_PROXY`, `ALL_PROXY` | The proxy to download `sops` through. |
 | `SSH_AUTH_SOCK` | The first SSH agent Klavo asks. |
 | `VISUAL`, `EDITOR` | The editor `klavo edit` opens: `VISUAL` first, then `EDITOR`. |

@@ -31,9 +31,7 @@ fn home(name: &str) -> PathBuf {
 }
 
 fn source(server: &Server) -> Source {
-    Source {
-        base_url: server.url(),
-    }
+    Source::Url(server.url())
 }
 
 fn no_progress() -> impl FnMut(u64) {
@@ -105,9 +103,7 @@ fn download_failure_explains_manual_install() {
     let pin = test_pin();
     let missing = Server::start(Reply::NotFound);
     let dropped = Server::start(Reply::Drop);
-    let refused = Source {
-        base_url: refused_url(),
-    };
+    let refused = Source::Url(refused_url());
     for (name, source) in [
         ("sops-404", source(&missing)),
         ("sops-drop", source(&dropped)),
@@ -117,14 +113,141 @@ fn download_failure_explains_manual_install() {
         let err = install(&home, &pin, &source, &mut no_progress()).unwrap_err();
         assert!(matches!(err, Error::SopsDownload { .. }), "{name}: {err}");
         let text = err.to_string();
-        let url = format!("{}/v9.9.9/sops-v9.9.9.test", source.base_url);
+        let Source::Url(base) = &source else {
+            unreachable!()
+        };
+        let tried = format!("{base}/v9.9.9/sops-v9.9.9.test");
+        let official = "https://github.com/getsops/sops/releases/download/v9.9.9/sops-v9.9.9.test";
         let dest = installed_path(&home, &pin);
-        assert!(text.contains(&url), "{text}");
+        assert!(text.contains(&tried), "{text}");
+        assert!(
+            text.contains(&format!("Download {official} yourself")),
+            "{text}"
+        );
+        assert!(text.contains("KLAVO_SOPS_MIRROR=<"), "{text}");
         assert!(text.contains(pin.sha256), "{text}");
-        assert!(text.contains(&dest.display().to_string()), "{text}");
-        assert!(text.contains("KLAVO_SOPS"), "{text}");
+        assert!(
+            text.contains("KLAVO_SOPS to the path of your own sops 3.13.0 or newer"),
+            "{text}"
+        );
+        // Placing the file there by hand gives a sops that can't run.
+        assert!(!text.contains(&dest.display().to_string()), "{text}");
         assert!(!dest.exists());
     }
+}
+
+/// A folder holding the release file, as someone without network access
+/// downloads it by hand. Its mode is the one a browser gives a download.
+fn folder_with(name: &str, bytes: &[u8]) -> PathBuf {
+    let dir = common::temp_dir(&format!("{name}-src")).join("download folder");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sops-v9.9.9.test");
+    std::fs::write(&file, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn installs_from_a_local_folder() {
+    let dir = folder_with("sops-folder", BODY);
+    #[cfg(target_os = "macos")]
+    {
+        let quarantine = std::process::Command::new("xattr")
+            .args(["-w", "com.apple.quarantine", "0081;00000000;Browser;"])
+            .arg(dir.join("sops-v9.9.9.test"))
+            .status()
+            .unwrap();
+        assert!(quarantine.success());
+    }
+    let home = home("sops-folder");
+    let pin = test_pin();
+    let mut sizes = Vec::new();
+    let path = install(&home, &pin, &Source::Folder(dir.clone()), &mut |n| {
+        sizes.push(n)
+    })
+    .unwrap();
+    assert_eq!(path, installed_path(&home, &pin));
+    assert_eq!(std::fs::read(&path).unwrap(), BODY);
+    assert_eq!(sizes, vec![BODY.len() as u64]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let attrs = std::process::Command::new("xattr")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let attrs = String::from_utf8_lossy(&attrs.stdout);
+        assert!(!attrs.contains("com.apple.quarantine"), "{attrs}");
+    }
+    // The file in the folder is left as it was.
+    assert_eq!(std::fs::read(dir.join("sops-v9.9.9.test")).unwrap(), BODY);
+}
+
+#[test]
+fn wrong_bytes_in_a_local_folder_install_nothing() {
+    let dir = folder_with("sops-folder-wrong", b"something else");
+    let home = home("sops-folder-wrong");
+    let pin = test_pin();
+    let err = install(
+        &home,
+        &pin,
+        &Source::Folder(dir.clone()),
+        &mut no_progress(),
+    )
+    .unwrap_err();
+    match &err {
+        Error::SopsChecksum { url, actual, .. } => {
+            assert!(url.contains("sops-v9.9.9.test"), "{url}");
+            assert_eq!(*actual, sha(b"something else"));
+        }
+        other => panic!("{other}"),
+    }
+    let dest = installed_path(&home, &pin);
+    assert!(!dest.exists());
+    assert_eq!(entries(dest.parent().unwrap()), Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_without_the_release_file_says_what_to_put_there() {
+    let dir = common::temp_dir("sops-folder-empty");
+    let home = home("sops-folder-empty");
+    let pin = test_pin();
+    let err = install(
+        &home,
+        &pin,
+        &Source::Folder(dir.clone()),
+        &mut no_progress(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::SopsDownload { .. }), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains(&dir.join("sops-v9.9.9.test").display().to_string()),
+        "{text}"
+    );
+    assert!(!installed_path(&home, &pin).exists());
+}
+
+#[test]
+fn mirror_is_a_url_or_an_absolute_folder() {
+    assert!(matches!(
+        Source::parse("https://mirror.example/sops"),
+        Source::Url(url) if url == "https://mirror.example/sops"
+    ));
+    let folder = std::env::temp_dir().join("sops downloads");
+    assert!(matches!(
+        Source::parse(&format!("  {}  ", folder.display())),
+        Source::Folder(path) if path == folder
+    ));
 }
 
 #[test]
