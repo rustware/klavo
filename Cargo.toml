@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/klavo", "crates/klavo-sops", "site"]
+members = ["crates/klavo", "crates/klavo-sops"]
 
 [workspace.package]
 version = "0.0.0"
@@ -22,7 +22,6 @@ dunce = "1"
 crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "windows"] }
 hkdf = "0.12"
 rand = "0.8"
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 regex = "1"
 regex-automata = "0.4"
 saphyr-parser = "0.4"
