@@ -145,6 +145,9 @@ pub enum Error {
     /// Klavo can't ask here, so the answer must come as a flag.
     #[error("Klavo can't ask you this here (no terminal): run the command again with {flag}")]
     NeedsFlag { flag: String },
+    /// The person cancelled a question (Ctrl-C).
+    #[error("cancelled: nothing was changed; run the command again when you're ready")]
+    Cancelled,
     /// A second, different SSH key was asked to unlock in the same run.
     #[error(
         "Klavo already unlocked with another SSH key in this run; run the command again with only one key"

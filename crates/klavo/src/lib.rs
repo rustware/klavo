@@ -4,6 +4,7 @@
 //! deriving people's age keys, and reading and writing `.sops.yaml`.
 
 pub mod agent;
+pub mod cli;
 pub mod config;
 mod error;
 pub mod files;

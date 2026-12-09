@@ -23,6 +23,7 @@ age.workspace = true
 base64.workspace = true
 bech32.workspace = true
 clap.workspace = true
+crossterm.workspace = true
 hkdf.workspace = true
 klavo-sops.workspace = true
 regex.workspace = true
