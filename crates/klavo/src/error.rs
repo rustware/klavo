@@ -131,6 +131,12 @@ pub enum Error {
     /// `.sops.yaml` has no `klavo:` section.
     #[error("this `.sops.yaml` isn't set up for Klavo yet: run `klavo init`")]
     NoKlavoSection,
+    /// Klavo can't ask here, so the answer must come as a flag.
+    #[error("Klavo can't ask you this here (no terminal): run the command again with {flag}")]
+    NeedsFlag { flag: String },
+    /// Nothing can unlock the secrets.
+    #[error("Klavo found no key: open your password manager and enable its SSH agent, or set KLAVO_AGE_KEY{}", unreachable_note(.unreachable))]
+    NoKey { unreachable: Vec<String> },
     /// Reading or writing a file failed.
     #[error("can't access {path}: {source}")]
     Io {
@@ -144,5 +150,16 @@ fn suggestion(s: &Option<String>) -> String {
     match s {
         Some(s) => format!("; did you mean \"{s}\"?"),
         None => String::new(),
+    }
+}
+
+fn unreachable_note(agents: &[String]) -> String {
+    if agents.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ". These agents exist but couldn't be reached: {}",
+            agents.join("; ")
+        )
     }
 }

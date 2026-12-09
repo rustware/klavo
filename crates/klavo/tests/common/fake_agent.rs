@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Calls {
     pub sign: usize,
+    pub list: usize,
 }
 
 pub struct FakeAgent {
@@ -58,6 +59,7 @@ impl FakeAgent {
         let mut out = Vec::new();
         match r.u8() {
             Ok(wire::REQUEST_IDENTITIES) => {
+                self.calls.lock().unwrap().list += 1;
                 out.push(wire::IDENTITIES_ANSWER);
                 wire::put_u32(&mut out, self.keys.len() as u32);
                 for k in &self.keys {

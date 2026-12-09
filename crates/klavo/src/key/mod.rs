@@ -8,7 +8,7 @@ mod env;
 pub use choose::{Choice, FoundKey, choose, verify};
 
 pub use derive::{
-    DerivedKey, HKDF_INFO, MESSAGE, NAMESPACE, check_deterministic, derive,
+    DerivedKey, HKDF_INFO, MESSAGE, NAMESPACE, check_deterministic, derive, derive_checked,
     identity_from_signature, signed_data,
 };
 pub use env::{env_identities, user_config_dir};

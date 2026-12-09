@@ -102,16 +102,33 @@ fn sign_once(agent: &mut Agent, key: &AgentKey) -> Result<Zeroizing<[u8; 64]>, E
     ed25519_signature(agent, key, &blob)
 }
 
-/// Asks the agent for the signature (one approval) and derives the age key.
-pub fn derive(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
-    let sig = sign_once(agent, key)?;
-    let identity = identity_from_signature(&sig);
+fn derived_from(key: &AgentKey, sig: &[u8; 64]) -> DerivedKey {
+    let identity = identity_from_signature(sig);
     let recipient = identity.to_public().to_string();
-    Ok(DerivedKey {
+    DerivedKey {
         identity,
         recipient,
         ssh: key.public_line(),
-    })
+    }
+}
+
+/// Asks the agent for the signature (one approval) and derives the age key.
+pub fn derive(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
+    let sig = sign_once(agent, key)?;
+    Ok(derived_from(key, &sig))
+}
+
+/// Like [`derive`], but signs twice (two approvals) and refuses an agent
+/// whose signatures differ. The key comes from the first signature.
+pub fn derive_checked(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
+    let one = sign_once(agent, key)?;
+    let two = sign_once(agent, key)?;
+    if *one != *two {
+        return Err(Error::NotDeterministic {
+            fingerprint: key.fingerprint(),
+        });
+    }
+    Ok(derived_from(key, &one))
 }
 
 /// Signs twice and compares: an agent whose signatures differ can't hold an

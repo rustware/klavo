@@ -8,8 +8,10 @@ pub mod config;
 mod error;
 pub mod git;
 pub mod key;
+pub mod prompt;
 pub mod suggest;
 pub mod term;
+pub mod unlock;
 pub mod workspace;
 
 pub use error::Error;

@@ -150,3 +150,24 @@ fn wellformed_but_invalid_signature_refused() {
         Err(Error::BadSignature { .. })
     ));
 }
+
+#[test]
+fn derive_checked_signs_twice() {
+    let fake = FakeAgent::new(vec![fixture_key()]);
+    let calls = fake.calls.clone();
+    let mut a = agent(fake);
+    let key = fixture_agent_key();
+    let d = klavo::key::derive_checked(&mut a, &key).unwrap();
+    assert_eq!(calls.lock().unwrap().sign, 2);
+    assert_eq!(d.recipient, RECIPIENT);
+    assert_eq!(d.identity.to_string().expose_secret(), SECRET);
+}
+
+#[test]
+fn derive_checked_refuses_nondeterministic_agent() {
+    let mut odd = agent(FakeAgent::new(vec![fixture_key()]).nondeterministic());
+    assert!(matches!(
+        klavo::key::derive_checked(&mut odd, &fixture_agent_key()),
+        Err(Error::NotDeterministic { .. })
+    ));
+}
