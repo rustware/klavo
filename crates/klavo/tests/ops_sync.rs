@@ -1616,3 +1616,57 @@ fn output_for_other_recipients_stops_the_sync_as_a_bug() {
     assert_eq!(fx.head(), head);
     assert_eq!(fx.branch(), "main");
 }
+
+/// A `sops` that fails on `updatekeys` with `message`, and does nothing
+/// otherwise.
+#[cfg(unix)]
+fn sops_failing_updatekeys(dir: &std::path::Path, message: &str) -> Sops {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("sops");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = updatekeys ]; then echo '{message}' >&2; exit 1; fi\ndone\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Sops::at(path)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_updatekeys_says_sops_could_not_re_key_it() {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ci"]);
+    fx.commit("files");
+    fx.set_members(&["ana", "ci", "ben"], &[]);
+    let before = fx.read("secrets/staging/a.yaml");
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    let dir = tempfile::tempdir().unwrap();
+    let err = run_with(
+        &fx.repo,
+        &mut unlock,
+        &mut LazySops::ready(sops_failing_updatekeys(dir.path(), "no key could be used")),
+        |ctx| ops::apply(ctx, &p, false, true),
+    )
+    .unwrap_err();
+    match &err {
+        Error::SyncFailed {
+            written,
+            failed,
+            reason,
+        } => {
+            assert!(written.is_empty());
+            assert_eq!(failed, "secrets/staging/a.yaml");
+            assert_eq!(
+                reason,
+                "sops couldn't re-key it: no key could be used; run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"
+            );
+        }
+        other => panic!("expected SyncFailed, got {other:?}"),
+    }
+    assert_eq!(fx.read("secrets/staging/a.yaml"), before);
+}

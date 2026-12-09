@@ -6,6 +6,7 @@ use common::secrets::{encrypt_with_kms, encrypt_yaml, sops_binary, sops_ini};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Person, SopsYaml};
+use klavo::files::FileState;
 use klavo::key::derive;
 use klavo::ops::{self, Ctx};
 use klavo::prompt::NoPrompt;
@@ -443,37 +444,58 @@ fn remove_lists_files_in_other_formats() {
     assert_eq!(done.could_read, vec!["secrets/tls.key"]);
 }
 
+/// Sync re-keys INI and binary sops files like any other, so a group may
+/// take them in: those that need it show up in the plan, the rest are up to
+/// date.
 #[test]
-fn group_refuses_file_in_other_format() {
+fn group_accepts_ini_and_binary_sops_files() {
     let repo = team();
-    let ana = person("ana", 1);
+    let (ana, ben) = (person("ana", 1), person("ben", 2));
+    // Already for exactly the new group's members.
     repo.write(
         "deploy/tls.key",
         &sops_binary("key\n", std::slice::from_ref(&ana.age)),
     );
+    // Also for ben, who won't be in the group.
+    repo.write(
+        "deploy/app.ini",
+        &sops_ini(&[ana.age.clone(), ben.age.clone()]),
+    );
+    // For staging's members, but outside its paths so far.
+    repo.write(
+        "extra/cert.key",
+        &sops_binary("cert\n", &[ana.age.clone(), ben.age.clone()]),
+    );
     repo.git(&["add", "."]);
-    repo.git(&["commit", "-m", "tls"]);
+    repo.git(&["commit", "-m", "files"]);
     let mut u = unlock_with(&[1]);
     let globs = vec!["deploy/**".to_string()];
-    let err = run(&repo, &mut u, |ctx| {
-        ops::group_add(ctx, "deploy", &globs, &[], false)
+    run(&repo, &mut u, |ctx| {
+        ops::group_add(ctx, "deploy", &globs, &["ana".to_string()], false)
     })
-    .unwrap_err();
-    match &err {
-        Error::OtherFormatInGroup { group, file } => {
-            assert_eq!(group, "deploy");
-            assert_eq!(file, "deploy/tls.key");
-        }
-        e => panic!("{e}"),
-    }
-    let text = err.to_string();
-    assert!(text.contains(".yaml"), "{text}");
-    let globs = vec!["staging/**".to_string(), "deploy/**".to_string()];
-    let err = run(&repo, &mut u, |ctx| {
+    .unwrap();
+    let globs = vec!["staging/**".to_string(), "extra/**".to_string()];
+    run(&repo, &mut u, |ctx| {
         ops::group_edit(ctx, "staging", &globs, false)
     })
-    .unwrap_err();
-    assert!(matches!(err, Error::OtherFormatInGroup { .. }), "{err}");
+    .unwrap();
+
+    let state = |path: &str| {
+        let status = run(&repo, &mut unlock_with(&[1]), ops::status).unwrap();
+        status
+            .files
+            .into_iter()
+            .find(|f| f.path == path)
+            .map(|f| f.state)
+    };
+    assert_eq!(state("deploy/tls.key"), Some(FileState::UpToDate));
+    assert_eq!(state("extra/cert.key"), Some(FileState::UpToDate));
+    let p = run(&repo, &mut u, |ctx| ops::plan(ctx, false)).unwrap();
+    assert!(p.blocked.is_empty() && p.unreadable.is_empty(), "{p:?}");
+    let planned: Vec<&str> = p.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(planned, ["deploy/app.ini"]);
+    assert_eq!(p.files[0].loses.len(), 1, "{p:?}");
+    assert_eq!(p.files[0].loses[0].key, ben.age);
 }
 
 /// Makes every commit in `repo` fail, as a failing pre-commit hook does.

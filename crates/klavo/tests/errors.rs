@@ -113,10 +113,6 @@ fn every_error() -> Vec<Error> {
             group: s("staging"),
             file: s("secrets/kms.yaml"),
         },
-        Error::OtherFormatInGroup {
-            group: s("staging"),
-            file: s("secrets/tls.key"),
-        },
         Error::GroupHasFiles {
             group: s("staging"),
             files: vec![s("secrets/a.yaml")],

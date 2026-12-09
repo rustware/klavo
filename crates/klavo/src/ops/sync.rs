@@ -747,7 +747,7 @@ pub fn apply(
                 keys,
             )
             .map_err(|e| match e {
-                Rekey::Refused(r) => fail(refused_reason(&f.path, "give it the new keys", r)),
+                Rekey::Refused(r) => fail(refused_reason(&f.path, "re-key", r)),
                 Rekey::Output(e) => e,
             })?
         };
