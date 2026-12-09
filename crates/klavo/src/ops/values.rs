@@ -4,15 +4,18 @@
 //! Both only touch files that are in sync with their group: encrypted for
 //! exactly its members, with its rules. A file's own `sops:` metadata is
 //! untrusted, so what a file claims is never used to decide how to write it.
+//! `sops` does the decrypting and encrypting.
 
 use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, Scalar, SopsFile};
 use zeroize::Zeroizing;
 
 use super::Ctx;
-use super::sync::{Problem, open as decrypt, require_proofs, sops_reason};
+use super::crypt::{self, Refused};
+use super::sync::require_proofs;
 use crate::Error;
 use crate::config::Person;
 use crate::files::{self, FileState, effective_rules};
+use crate::sops::AgeKeys;
 use crate::term::clean_line;
 
 /// A file opened for editing.
@@ -50,8 +53,15 @@ struct Target {
     rules: Rules,
     recipients: Vec<String>,
     people: Vec<Person>,
-    /// The file as it is now; `None` if it doesn't exist yet.
-    existing: Option<SopsFile>,
+    /// The file's text as it is now; `None` if it doesn't exist yet.
+    existing: Option<String>,
+}
+
+/// The command a file is checked for: they support different formats.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Set,
+    Edit,
 }
 
 fn cant_use(path: &str, reason: &str) -> Error {
@@ -68,15 +78,36 @@ fn plain_path(path: &str) -> bool {
         && path.split('/').all(|c| !matches!(c, "" | "." | ".."))
 }
 
-/// Checks that Klavo may write `path`, and finds what to write it with.
-fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
+/// Checks that Klavo may write `path` with `command`, and finds what to
+/// write it with. Nothing here runs `sops`.
+fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
     let shown = || clean_line(path).into_owned();
-    let format = Format::from_path(std::path::Path::new(path));
-    if matches!(format, Format::Ini | Format::Binary) {
-        return Err(Error::UnsupportedFormat { path: shown() });
-    }
     if !plain_path(path) {
         return Err(Error::NotKlavos { path: shown() });
+    }
+    let format = Format::from_path(std::path::Path::new(path));
+    match (format, command) {
+        (Format::Yaml | Format::Json | Format::Dotenv, _) | (Format::Ini, Command::Edit) => {}
+        (Format::Ini, Command::Set) => {
+            return Err(cant_use(
+                path,
+                &format!(
+                    "`klavo set` changes only YAML, JSON and dotenv files: change an INI file with `klavo edit {}`",
+                    shown()
+                ),
+            ));
+        }
+        // An existing binary sops file: sops stores it whole.
+        (Format::Binary, Command::Edit) if !matches!(ctx.ws.read(path), Ok(None)) => {
+            return Err(cant_use(
+                path,
+                &format!(
+                    "binary sops files can't be edited as text: use `sops edit {}` with your own key",
+                    shown()
+                ),
+            ));
+        }
+        (Format::Binary, _) => return Err(Error::UnsupportedFormat { path: shown() }),
     }
     let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
     let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
@@ -129,19 +160,13 @@ fn guard(ctx: &Ctx, path: &str) -> Result<Target, Error> {
         .rule_for(path)?
         .filter(|r| r.group.as_ref() == Some(&group))
         .ok_or_else(not_klavos)?;
-    let existing = match ctx.ws.read(path)? {
-        Some(text) => {
-            Some(SopsFile::parse(format, &text).map_err(|e| cant_use(path, sops_reason(&e)))?)
-        }
-        None => None,
-    };
     Ok(Target {
         path: path.to_string(),
         format,
         rules: effective_rules(rule),
         recipients: klavo.recipients(&group),
         people: klavo.people,
-        existing,
+        existing: ctx.ws.read(path)?,
     })
 }
 
@@ -153,47 +178,81 @@ fn empty_doc(format: Format) -> PlainDoc {
     PlainDoc::parse(format, src).expect("an empty document parses")
 }
 
-/// The file's current content, decrypted with one of your keys.
-fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<PlainDoc, Error> {
-    let Some(file) = &t.existing else {
-        return Ok(empty_doc(t.format));
+/// The file's current text, decrypted by `sops` with your keys; empty for a
+/// file that doesn't exist yet.
+fn decrypt_existing(ctx: &mut Ctx, t: &Target) -> Result<Zeroizing<String>, Error> {
+    let Some(text) = &t.existing else {
+        return Ok(Zeroizing::new(String::new()));
     };
     let ids = ctx
         .unlock
         .identities(&t.people, ctx.key, &mut *ctx.prompt)?;
-    match decrypt(file, &ids) {
-        Ok((doc, _)) => Ok(doc),
-        // The file is encrypted for exactly its group, so you aren't in it.
-        Err(Problem::NotMine) => Err(cant_use(
+    let keys = AgeKeys::from_identities(&ids);
+    let sops = ctx.sops.get()?.clone();
+    let plain = crypt::decrypt(&sops, t.format, text, &keys).map_err(|refused| match refused {
+        // The guard already refuses these; the file changed since.
+        Refused::NonAge => Error::NotKlavos {
+            path: clean_line(&t.path).into_owned(),
+        },
+        Refused::NotSops => cant_use(
             &t.path,
-            "none of your keys is one of its recipients, so you aren't in its group: ask a member to add you with `klavo grant` and run `klavo sync`",
+            "it isn't a SOPS file Klavo can read; restore it with git",
+        ),
+        // The file is encrypted for exactly its group: a key that isn't
+        // one of its recipients isn't in the group.
+        Refused::Sops(failure) => crypt::sops_error(&t.path, "decrypt", failure),
+    })?;
+    match std::str::from_utf8(&plain) {
+        Ok(text) => Ok(Zeroizing::new(text.to_owned())),
+        Err(_) => Err(cant_use(
+            &t.path,
+            "sops decrypted it to something that isn't text: restore it with git",
         )),
-        Err(Problem::Broken(reason)) => Err(cant_use(&t.path, &reason)),
     }
 }
 
-/// Encrypts with a new data key for the group.
-fn encrypt(ctx: &Ctx, t: &Target, doc: &PlainDoc) -> Result<SopsFile, Error> {
-    SopsFile::encrypt(doc, &t.rules, &t.recipients, ctx.now)
-        .map_err(|e| cant_use(&t.path, sops_reason(&e)))
+/// The file's current content as a document.
+fn decrypt_doc(ctx: &mut Ctx, t: &Target) -> Result<PlainDoc, Error> {
+    if t.existing.is_none() {
+        return Ok(empty_doc(t.format));
+    }
+    let plain = decrypt_existing(ctx, t)?;
+    PlainDoc::parse(t.format, &plain).map_err(|_| {
+        cant_use(
+            &t.path,
+            &format!(
+                "its decrypted content isn't {} Klavo can read: fix it with `klavo edit {}`",
+                crypt::format_name(t.format),
+                clean_line(&t.path)
+            ),
+        )
+    })
 }
 
-/// Encrypts and writes the file.
-fn write(ctx: &Ctx, t: &Target, doc: &PlainDoc) -> Result<(), Error> {
-    ctx.ws.write(&t.path, &encrypt(ctx, t, doc)?.to_string())
+/// Encrypts with a new data key for the group, and checks what `sops` made.
+fn encrypt(ctx: &mut Ctx, t: &Target, plain: &str) -> Result<String, Error> {
+    let sops = ctx.sops.get()?.clone();
+    crypt::encrypt(
+        &sops,
+        &t.path,
+        t.format,
+        plain.as_bytes(),
+        &t.recipients,
+        &t.rules,
+    )
 }
 
 /// Sets one top-level value (in a Kubernetes Secret: under `stringData`).
 /// An existing key keeps its place and comments; a new one goes last.
 pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> Result<(), Error> {
-    let t = guard(ctx, path)?;
+    let t = guard(ctx, path, Command::Set)?;
     if !valid_name(t.format, name) {
         return Err(cant_use(
             path,
             "that name can't be used as a key in this file: pick another name",
         ));
     }
-    let mut doc = decrypt_existing(ctx, &t)?;
+    let mut doc = decrypt_doc(ctx, &t)?;
     let Node::Map(top) = &mut doc.tree else {
         return Err(cant_use(
             path,
@@ -219,16 +278,22 @@ pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> R
         Some(Entry::Pair(_, existing)) => *existing = node,
         _ => entries.push(Entry::Pair(name.to_string(), node)),
     }
-    let file = encrypt(ctx, &t, &doc)?;
+    let plain = Zeroizing::new(doc.to_string());
+    drop(doc);
+    let text = encrypt(ctx, &t, &plain)?;
     // Whether the rules encrypt this value depends on the comments around
     // it, so ask the encryption itself. Empty values are never encrypted.
+    let file = SopsFile::parse(t.format, &text).map_err(|_| Error::SopsOutput {
+        path: clean_line(path).into_owned(),
+        reason: "can't be read back".into(),
+    })?;
     if !value.is_empty() && !stored_encrypted(&file.tree, k8s, name) {
         return Err(cant_use(
             path,
             "the group's rules would leave that key unencrypted: use a name they encrypt",
         ));
     }
-    ctx.ws.write(&t.path, &file.to_string())
+    ctx.ws.write(&t.path, &text)
 }
 
 /// Whether the top-level `name` (under `stringData` for a Kubernetes
@@ -299,19 +364,14 @@ fn string_data(top: &mut Vec<Entry>) -> Option<&mut Vec<Entry>> {
 
 /// Opens a file for editing: its decrypted text, or nothing for a new file.
 pub fn open(ctx: &mut Ctx, path: &str) -> Result<Editing, Error> {
-    let t = guard(ctx, path)?;
-    let is_new = t.existing.is_none();
-    let plain = if is_new {
-        Zeroizing::new(String::new())
-    } else {
-        Zeroizing::new(decrypt_existing(ctx, &t)?.to_string())
-    };
+    let t = guard(ctx, path, Command::Edit)?;
+    let plain = decrypt_existing(ctx, &t)?;
     Ok(Editing {
+        is_new: t.existing.is_none(),
         path: t.path,
         format: t.format,
         plain,
-        is_new,
-        original: ctx.ws.read(path)?,
+        original: t.existing,
     })
 }
 
@@ -321,15 +381,21 @@ pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome,
     if text == editing.plain.as_str() || (editing.is_new && text.trim().is_empty()) {
         return Ok(SaveOutcome::Unchanged);
     }
-    let doc = parse_edited(editing.format, text)?;
-    let t = guard(ctx, &editing.path)?;
-    if ctx.ws.read(&t.path)? != editing.original {
+    // sops reads INI itself; the other formats are checked here first, so
+    // a mistake is reported by line.
+    let plain = match editing.format {
+        Format::Ini => Zeroizing::new(text.to_string()),
+        format => Zeroizing::new(parse_edited(format, text)?.to_string()),
+    };
+    let t = guard(ctx, &editing.path, Command::Edit)?;
+    if t.existing != editing.original {
         return Err(cant_use(
             &t.path,
             "it changed while you were editing: run `klavo edit` again",
         ));
     }
-    write(ctx, &t, &doc)?;
+    let encrypted = encrypt(ctx, &t, &plain)?;
+    ctx.ws.write(&t.path, &encrypted)?;
     Ok(SaveOutcome::Saved)
 }
 

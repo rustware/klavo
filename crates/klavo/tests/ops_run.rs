@@ -12,9 +12,11 @@ use klavo::key::derive;
 use klavo::ops::Ctx;
 use klavo::ops::run::{self, Env};
 use klavo::prompt::NoPrompt;
+use klavo::sops::LazySops;
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
 use klavo_sops::{Format, PlainDoc, Rules};
+use std::cell::Cell;
 use zeroize::Zeroizing;
 
 /// The test binary re-invoked by `spawn_scrubs_and_exits`.
@@ -122,6 +124,11 @@ impl Fx {
 
     /// Runs `env_for` as the person whose SSH key has this seed.
     fn env_as(&self, seed: u8, groups: &[&str]) -> Result<Env, Error> {
+        self.env_with(seed, groups, &mut LazySops::ready(common::sops()))
+    }
+
+    /// Like [`Fx::env_as`], with the given way to find `sops`.
+    fn env_with(&self, seed: u8, groups: &[&str], sops: &mut LazySops) -> Result<Env, Error> {
         let ws = Workspace::find(self.repo.path()).unwrap();
         let (a, _) = agent_with(vec![seeded_key(seed)]);
         let mut unlock = Unlock::new(vec![a], vec![], vec![], false);
@@ -132,6 +139,7 @@ impl Fx {
             prompt: &mut prompt,
             key: None,
             now: time::OffsetDateTime::UNIX_EPOCH,
+            sops,
         };
         let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
         run::env_for(&mut ctx, &groups)
@@ -491,5 +499,73 @@ fn windows_programs_resolve_through_path_and_pathext() {
     assert_eq!(
         run::windows_program(OsStr::new("npm"), None, Some(pathext), &exists),
         None
+    );
+}
+
+#[test]
+fn run_reads_values_through_sops() {
+    let fx = Fx::new();
+    fx.yaml("secrets/staging/app.yaml", "A: one\nB: 2\n");
+    fx.put(
+        "secrets/ops/ops.env",
+        Format::Dotenv,
+        "C=\"three\\nlines\"\n",
+        &["ana", "ci"],
+    );
+    let resolved = Cell::new(0);
+    let mut sops = LazySops::new(Box::new(|| {
+        resolved.set(resolved.get() + 1);
+        Ok(common::sops())
+    }));
+    let env = fx.env_with(1, &[], &mut sops).unwrap();
+    assert_eq!(var(&env, "A"), Some("one"));
+    assert_eq!(var(&env, "B"), Some("2"));
+    assert_eq!(var(&env, "C"), Some("three\nlines"));
+    // Found once, used for both files.
+    assert_eq!(resolved.get(), 1);
+}
+
+#[test]
+fn run_never_asks_for_sops_without_a_file_to_read() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/kms.yaml",
+        &common::secrets::encrypt_with_kms("K: v\n", &[&Identity::generate()]),
+    );
+    let keys = vec![fx.ana.clone(), fx.ben.clone(), fx.ci.clone()];
+    fx.repo.write(
+        "secrets/staging/tls.key",
+        &common::secrets::sops_binary("key\n", &keys),
+    );
+    let asked = Cell::new(false);
+    let mut sops = LazySops::new(Box::new(|| {
+        asked.set(true);
+        Err(Error::NothingToDo {
+            what: "sops was asked for".into(),
+        })
+    }));
+    let env = fx.env_with(1, &[], &mut sops).unwrap();
+    assert!(env.vars.is_empty());
+    assert!(env.notes.iter().any(|n| n.contains("kms.yaml")));
+    assert!(env.notes.iter().any(|n| n.contains("tls.key")));
+    assert!(!asked.get(), "sops was resolved with nothing to decrypt");
+}
+
+#[test]
+fn a_tampered_file_stops_run_with_the_way_out() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.yaml";
+    fx.yaml(path, "A: hunter2\n");
+    let full = fx.repo.path().join(path);
+    let text = std::fs::read_to_string(&full).unwrap();
+    let at = text.find("data:").unwrap() + "data:".len();
+    let new = if &text[at..at + 1] == "A" { "B" } else { "A" };
+    fx.repo
+        .write(path, &format!("{}{new}{}", &text[..at], &text[at + 1..]));
+    let err = fx.env(&[]).unwrap_err();
+    let shown = err.to_string();
+    assert!(
+        shown.contains("restore it with `git checkout -- secrets/staging/app.yaml`"),
+        "{shown}"
     );
 }

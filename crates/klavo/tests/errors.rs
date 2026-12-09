@@ -199,6 +199,10 @@ fn every_error() -> Vec<Error> {
             path: s("secrets/a.yaml"),
             reason: s("it changed while you were editing: run `klavo edit` again"),
         },
+        Error::SopsOutput {
+            path: s("secrets/a.yaml"),
+            reason: s("is for other recipients than the group's members"),
+        },
         Error::DeniedName {
             file: s("secrets/a.env"),
             name: s("PATH"),

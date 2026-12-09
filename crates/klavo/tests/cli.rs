@@ -17,7 +17,7 @@ use klavo::cli::{ValueSource, render, value_source};
 use klavo::config::{Klavo, Machine};
 use klavo::ops::run::values_of;
 use klavo::ops::{Access, FilePlan, MemberKind, SyncPlan};
-use klavo_sops::{Format, Rules, SopsFile};
+use klavo_sops::{Format, PlainDoc, Rules};
 
 /// The test binary re-invoked by `run_passes_values_and_exit_code`.
 #[test]
@@ -98,7 +98,11 @@ impl Fx {
             .env_remove("SOPS_AGE_KEY_FILE")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("VISUAL")
-            .env_remove("EDITOR");
+            .env_remove("EDITOR")
+            .env_remove("KLAVO_SOPS")
+            .env_remove("KLAVO_SOPS_MIRROR");
+        let (var, value) = common::klavo_home_for_cli();
+        cmd.env(var, value);
         cmd
     }
 
@@ -138,8 +142,8 @@ impl Fx {
 
     /// The value of `name` in the dotenv file `rel`, decrypted with ci's key.
     fn decrypted(&self, rel: &str, name: &str) -> String {
-        let file = SopsFile::parse(Format::Dotenv, &self.read(rel)).unwrap();
-        let doc = file.decrypt(&self.team.ci).unwrap();
+        let plain = common::secrets::decrypt(&self.repo.path().join(rel), &self.team.ci);
+        let doc = PlainDoc::parse(Format::Dotenv, &plain).unwrap();
         let (vars, _) = values_of(&doc, rel).unwrap();
         vars.iter()
             .find(|(n, _)| n == name)
@@ -1250,4 +1254,42 @@ fn sync_rerun_with_only_leftovers_commits_them() {
     );
     let committed = fx.repo.git(&["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(committed.trim(), "secrets/staging/a.env");
+}
+
+/// The first command that needs `sops` downloads it, saying so on stderr;
+/// the next one finds it installed.
+#[test]
+fn first_use_prints_the_download_line_once() {
+    if std::env::var_os("KLAVO_TEST_SOPS").is_some() {
+        eprintln!("skipped: KLAVO_TEST_SOPS isn't the pinned release");
+        return;
+    }
+    let bytes = std::fs::read(common::sops_path()).unwrap();
+    let server = common::http::Server::start(common::http::Reply::Bytes(bytes));
+    let fx = Fx::new();
+    let klavo_home = tempfile::tempdir().unwrap();
+    let set = |name: &str| {
+        let mut cmd = fx.command(&["set", "secrets/staging/a.env", name]);
+        cmd.env("KLAVO_HOME", klavo_home.path())
+            .env("KLAVO_SOPS_MIRROR", server.url())
+            .env_remove("KLAVO_SOPS");
+        fx.run_with(cmd, "value")
+    };
+    let first = set("Y");
+    assert_eq!(first.code, 0, "{}", first.all());
+    assert_eq!(
+        first
+            .stderr
+            .matches("Downloading sops 3.13.3 for Klavo (one time, ")
+            .count(),
+        1,
+        "{}",
+        first.stderr
+    );
+    assert!(first.stderr.contains(" MB)… done\n"), "{}", first.stderr);
+    let second = set("Z");
+    assert_eq!(second.code, 0, "{}", second.all());
+    assert!(!second.stderr.contains("Downloading"), "{}", second.stderr);
+    assert_eq!(server.count(), 1);
+    assert_eq!(fx.decrypted("secrets/staging/a.env", "Z"), "value");
 }

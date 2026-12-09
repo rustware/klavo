@@ -276,6 +276,12 @@ pub enum Error {
     /// A file Klavo can't open or change, with a fixed reason (never content).
     #[error("can't use `{path}`: {reason}")]
     CantUse { path: String, reason: String },
+    /// What `sops` encrypted isn't for exactly the recipients and rules
+    /// Klavo asked for; nothing was written. `reason` is fixed text.
+    #[error(
+        "Klavo stopped before writing `{path}`: what sops encrypted {reason}. Nothing was written. This is a bug in Klavo: please report it at https://github.com/rustware/klavo/issues, and change the file with sops itself meanwhile"
+    )]
+    SopsOutput { path: String, reason: String },
     /// `run` found a variable that would change how programs start.
     #[error(
         "`{file}` sets `{name}`, which `klavo run` won't pass on because it changes how programs start or where they connect: rename it in the file with `klavo edit {file}`, or set it in your shell instead"

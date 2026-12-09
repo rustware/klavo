@@ -93,6 +93,7 @@ fn sops_follows_generated_rules() {
 fn klavo(repo: &TempRepo, home: &Path, key: &Identity, args: &[&str], stdin: &str) -> String {
     use std::io::Write;
     use std::process::Stdio;
+    let cli_sops = common::klavo_home_for_cli();
     let mut child = Command::new(env!("CARGO_BIN_EXE_klavo"))
         .args(args)
         .current_dir(repo.path())
@@ -102,6 +103,9 @@ fn klavo(repo: &TempRepo, home: &Path, key: &Identity, args: &[&str], stdin: &st
         .env_remove("SOPS_AGE_KEY")
         .env_remove("SOPS_AGE_KEY_FILE")
         .env_remove("XDG_CONFIG_HOME")
+        .env_remove("KLAVO_SOPS")
+        .env_remove("KLAVO_SOPS_MIRROR")
+        .env(cli_sops.0, cli_sops.1)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

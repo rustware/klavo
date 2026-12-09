@@ -50,7 +50,11 @@ impl Person {
             .env_remove("KLAVO_AGE_KEY")
             .env_remove("SOPS_AGE_KEY")
             .env_remove("SOPS_AGE_KEY_FILE")
-            .env_remove("XDG_CONFIG_HOME");
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("KLAVO_SOPS")
+            .env_remove("KLAVO_SOPS_MIRROR");
+        let (var, value) = common::klavo_home_for_cli();
+        cmd.env(var, value);
         cmd
     }
 

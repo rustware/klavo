@@ -20,10 +20,12 @@ pub fn sops() -> klavo::sops::Sops {
 }
 
 /// The environment variable (and its value) that points the `klavo`
-/// binary at the same `sops` as [`sops`].
+/// binary at the same `sops` as [`sops`], installed first so the binary
+/// never downloads it.
 pub fn klavo_home_for_cli() -> (&'static str, std::ffi::OsString) {
+    let path = sops_path();
     if std::env::var_os("KLAVO_TEST_SOPS").is_some() {
-        ("KLAVO_SOPS", sops_path().into_os_string())
+        ("KLAVO_SOPS", path.into_os_string())
     } else {
         (
             "KLAVO_HOME",

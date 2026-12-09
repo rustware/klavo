@@ -3,16 +3,18 @@ mod common;
 use age::x25519::Identity;
 use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
 use common::repo::TempRepo;
-use common::secrets::{encrypt_for_keys, sops_yaml};
+use common::secrets::{decrypt, encrypt_for_keys, sops_binary, sops_yaml, try_decrypt};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person};
 use klavo::key::derive;
 use klavo::ops::{self, Ctx, SaveOutcome};
 use klavo::prompt::NoPrompt;
+use klavo::sops::{LazySops, Sops, SopsFailure};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
-use klavo_sops::{Format, Rules, SopsFile};
+use klavo_sops::{Format, Metadata, Rules};
+use std::cell::Cell;
 use zeroize::Zeroizing;
 
 fn agent_key(k: &ssh_key::PrivateKey) -> AgentKey {
@@ -113,13 +115,10 @@ impl Fx {
         std::fs::read_to_string(self.repo.path().join(path)).unwrap()
     }
 
-    /// The file decrypted with `id`, as text.
+    /// The file decrypted by `sops` with `id`, as text.
     fn plain(&self, path: &str, format: Format, id: &Identity) -> String {
-        SopsFile::parse(format, &self.read(path))
-            .unwrap()
-            .decrypt(id)
-            .unwrap()
-            .to_string()
+        assert_eq!(Format::from_path(std::path::Path::new(path)), format);
+        decrypt(&self.repo.path().join(path), id)
     }
 
     fn unlock(&self) -> Unlock {
@@ -128,6 +127,15 @@ impl Fx {
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut Ctx) -> Result<T, Error>) -> Result<T, Error> {
+        self.with_sops(&mut LazySops::ready(common::sops()), f)
+    }
+
+    /// Like [`Fx::with`], with the given way to find `sops`.
+    fn with_sops<T>(
+        &self,
+        sops: &mut LazySops,
+        f: impl FnOnce(&mut Ctx) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let ws = Workspace::find(self.repo.path()).unwrap();
         let mut unlock = self.unlock();
         let mut prompt = NoPrompt;
@@ -137,6 +145,7 @@ impl Fx {
             prompt: &mut prompt,
             key: None,
             now: time::OffsetDateTime::UNIX_EPOCH,
+            sops,
         };
         f(&mut ctx)
     }
@@ -703,4 +712,246 @@ fn an_unproven_person_outside_the_group_does_not_block_a_write() {
     k.add_person(ben).unwrap();
     fx.repo.write(".sops.yaml", &sops_yaml(&k, &["^legacy/"]));
     fx.set("secrets/staging/new.env", "K", "v").unwrap();
+}
+
+/// A `LazySops` that records whether it was asked for `sops`, and fails if
+/// it was.
+fn never_resolved(asked: &Cell<bool>) -> LazySops<'_> {
+    LazySops::new(Box::new(move || {
+        asked.set(true);
+        Err(Error::NothingToDo {
+            what: "sops was asked for".into(),
+        })
+    }))
+}
+
+/// The `enc` of every recipient in a file's metadata.
+fn data_key_blocks(fx: &Fx, path: &str, format: Format) -> Vec<String> {
+    Metadata::read(format, &fx.read(path))
+        .unwrap()
+        .age
+        .into_iter()
+        .map(|s| s.enc)
+        .collect()
+}
+
+#[test]
+fn set_rotates_the_data_key() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.yaml";
+    fx.yaml(path, SRC);
+    let keys_before = data_key_blocks(&fx, path, Format::Yaml);
+    let values_before = enc_strings(&fx.read(path));
+    fx.set(path, "token", "new-token").unwrap();
+    let keys_after = data_key_blocks(&fx, path, Format::Yaml);
+    let values_after = enc_strings(&fx.read(path));
+    assert_eq!(keys_before.len(), 2);
+    assert_eq!(keys_after.len(), 2);
+    assert!(keys_before.iter().all(|k| !keys_after.contains(k)));
+    // A new data key changes every encrypted block, even unchanged values.
+    assert_eq!(values_before.len(), values_after.len());
+    assert!(values_before.iter().all(|v| !values_after.contains(v)));
+    assert_eq!(
+        fx.plain(path, Format::Yaml, &fx.ci_id),
+        "db:\n    password: hunter2\ntoken: new-token\n"
+    );
+}
+
+#[test]
+fn set_never_downloads_when_refused() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/kms.yaml",
+        &common::secrets::encrypt_with_kms("a: 1\n", &[&fx.ana_id, &fx.ci_id]),
+    );
+    let asked = Cell::new(false);
+    for path in [
+        "elsewhere/new.yaml",
+        "legacy/old.yaml",
+        "secrets/staging/kms.yaml",
+    ] {
+        let err = fx
+            .with_sops(&mut never_resolved(&asked), |ctx| {
+                ops::set(ctx, path, "k", Zeroizing::new("v".into()))
+            })
+            .unwrap_err();
+        assert!(matches!(err, Error::NotKlavos { .. }), "{path}: {err}");
+        let err = fx
+            .with_sops(&mut never_resolved(&asked), |ctx| ops::open(ctx, path))
+            .unwrap_err();
+        assert!(matches!(err, Error::NotKlavos { .. }), "{path}: {err}");
+    }
+    assert!(!asked.get(), "sops was resolved for a refused file");
+}
+
+#[test]
+fn edit_saves_ini_through_sops() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.ini";
+    fx.put(
+        path,
+        Format::Ini,
+        "A = 1\n\n[db]\npassword = hunter2\n",
+        &Rules::sops_default(),
+        &["ana", "ci"],
+    );
+    let editing = fx.with(|ctx| ops::open(ctx, path)).unwrap();
+    assert_eq!(editing.format, Format::Ini);
+    assert!(editing.plain.contains("A = 1"), "the INI text");
+    let changed = editing.plain.replace("A = 1", "A = 2");
+    let out = fx.with(|ctx| ops::save(ctx, &editing, &changed)).unwrap();
+    assert_eq!(out, SaveOutcome::Saved);
+    let plain = fx.plain(path, Format::Ini, &fx.ci_id);
+    assert!(plain.contains("A = 2"), "the saved INI text");
+    assert!(plain.contains("password = hunter2"), "the saved INI text");
+    assert!(!fx.read(path).contains("hunter2"));
+}
+
+#[test]
+fn edit_of_invalid_ini_says_so_without_the_text() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.ini";
+    fx.put(
+        path,
+        Format::Ini,
+        "A = 1\n",
+        &Rules::sops_default(),
+        &["ana", "ci"],
+    );
+    let before = fx.read(path);
+    let editing = fx.with(|ctx| ops::open(ctx, path)).unwrap();
+    let err = fx
+        .with(|ctx| ops::save(ctx, &editing, "this line leaks-a-value\n"))
+        .unwrap_err();
+    assert!(matches!(err, Error::EditedFileInvalid { .. }), "{err}");
+    assert!(err.to_string().contains("INI"), "{err}");
+    assert!(!err.to_string().contains("leaks-a-value"), "{err}");
+    assert_eq!(fx.read(path), before);
+}
+
+#[test]
+fn set_refuses_ini_and_points_to_edit() {
+    let fx = Fx::new();
+    let asked = Cell::new(false);
+    let err = fx
+        .with_sops(&mut never_resolved(&asked), |ctx| {
+            ops::set(
+                ctx,
+                "secrets/staging/app.ini",
+                "A",
+                Zeroizing::new("1".into()),
+            )
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    assert!(err.to_string().contains("klavo edit"), "{err}");
+    assert!(!asked.get());
+}
+
+#[test]
+fn edit_refuses_binary_with_the_sops_hint() {
+    let fx = Fx::new();
+    let path = "secrets/staging/tls.key";
+    fx.repo.write(
+        path,
+        &sops_binary("key\n", &[fx.ana.clone(), fx.ci.clone()]),
+    );
+    let asked = Cell::new(false);
+    let err = fx
+        .with_sops(&mut never_resolved(&asked), |ctx| ops::open(ctx, path))
+        .unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("binary sops files can't be edited as text"),
+        "{text}"
+    );
+    assert!(
+        text.contains("use `sops edit secrets/staging/tls.key` with your own key"),
+        "{text}"
+    );
+    assert!(!asked.get());
+}
+
+#[test]
+fn tampered_file_says_restore_with_git() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.yaml";
+    fx.yaml(path, SRC);
+    let text = fx.read(path);
+    // Change one character of the first encrypted value.
+    let at = text.find("data:").unwrap() + "data:".len();
+    let old = &text[at..at + 1];
+    let new = if old == "A" { "B" } else { "A" };
+    let tampered = format!("{}{new}{}", &text[..at], &text[at + 1..]);
+    fx.repo.write(path, &tampered);
+    let err = fx.set(path, "token", "x").unwrap_err();
+    assert!(matches!(err, Error::CantUse { .. }), "{err}");
+    let shown = err.to_string();
+    assert!(
+        shown.contains("it was changed without its key, so sops refuses it"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("restore it with `git checkout -- secrets/staging/app.yaml`"),
+        "{shown}"
+    );
+    assert_eq!(fx.read(path), tampered);
+}
+
+#[test]
+fn a_failing_sops_says_run_again_and_where_to_report() {
+    let fx = Fx::new();
+    let missing = fx.repo.path().join("no-sops-here");
+    let err = fx
+        .with_sops(&mut LazySops::ready(Sops::at(missing)), |ctx| {
+            ops::set(
+                ctx,
+                "secrets/staging/new.env",
+                "K",
+                Zeroizing::new("v".into()),
+            )
+        })
+        .unwrap_err();
+    let shown = err.to_string();
+    assert!(shown.contains("sops couldn't encrypt it: "), "{shown}");
+    assert!(
+        shown.contains(
+            "run the command again; if it keeps failing, report it at https://github.com/rustware/klavo/issues"
+        ),
+        "{shown}"
+    );
+    assert!(!fx.repo.path().join("secrets/staging/new.env").exists());
+}
+
+#[test]
+fn someone_outside_the_file_is_told_to_ask_for_access() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.yaml";
+    fx.yaml(path, SRC);
+    // The file is in sync, but the only key at hand is a stranger's.
+    let ws = Workspace::find(fx.repo.path()).unwrap();
+    let mut unlock = Unlock::new(vec![], vec![], vec![Identity::generate()], true);
+    let mut prompt = NoPrompt;
+    let mut ctx = Ctx {
+        ws: &ws,
+        unlock: &mut unlock,
+        prompt: &mut prompt,
+        key: None,
+        now: time::OffsetDateTime::UNIX_EPOCH,
+        sops: &mut LazySops::ready(common::sops()),
+    };
+    let err = ops::set(&mut ctx, path, "token", Zeroizing::new("x".into())).unwrap_err();
+    let shown = err.to_string();
+    assert!(
+        shown.contains("none of your keys is one of its recipients"),
+        "{shown}"
+    );
+    assert!(
+        matches!(
+            try_decrypt(&fx.repo.path().join(path), &Identity::generate()),
+            Err(SopsFailure::NotARecipient)
+        ),
+        "a stranger's key"
+    );
 }

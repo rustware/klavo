@@ -80,6 +80,7 @@ fn run<T>(
         prompt: &mut prompt,
         key: None,
         now: time::OffsetDateTime::UNIX_EPOCH,
+        sops: &mut klavo::sops::LazySops::ready(common::sops()),
     };
     f(&mut ctx)
 }
