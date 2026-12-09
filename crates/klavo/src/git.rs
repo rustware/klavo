@@ -55,7 +55,11 @@ pub(crate) fn check(action: &str, out: Out) -> Result<Out, Error> {
     if out.ok {
         return Ok(out);
     }
-    let reason = if out.stderr.is_empty() {
+    // Some failures (nothing to commit) are explained on stdout.
+    let stdout = term::clean(String::from_utf8_lossy(&out.stdout).trim()).into_owned();
+    let reason = if out.stderr.is_empty() && !stdout.is_empty() {
+        stdout
+    } else if out.stderr.is_empty() {
         match out.code {
             Some(code) => format!("git exited with status {code}"),
             None => "git was stopped".to_string(),
@@ -188,13 +192,16 @@ impl<'a> Git<'a> {
         Ok(self.current_branch()?.unwrap_or_else(|| "main".to_string()))
     }
 
+    /// Whether a branch of that name exists here or was already pushed to
+    /// `origin` (as far as the last fetch knows).
     fn branch_exists(&self, name: &str) -> Result<bool, Error> {
-        self.succeeds(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{name}"),
-        ])
+        for prefix in ["refs/heads", "refs/remotes/origin"] {
+            let reference = format!("{prefix}/{name}");
+            if self.succeeds(&["rev-parse", "--verify", "--quiet", &reference])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Commits `change.paths` (and nothing else that is staged) on a new
@@ -208,6 +215,16 @@ impl<'a> Git<'a> {
         };
         if change.no_commit {
             return Ok(none);
+        }
+        // Check before creating a branch, so a no-op leaves nothing behind.
+        if self.dirty(&change.paths)?.is_empty() {
+            return Err(Error::Git {
+                action: "commit".into(),
+                reason: format!(
+                    "there are no changes to {}; make the change first",
+                    change.paths.join(", ")
+                ),
+            });
         }
         let branch = if change.on_current_branch {
             self.current_branch()?.ok_or_else(|| Error::Git {

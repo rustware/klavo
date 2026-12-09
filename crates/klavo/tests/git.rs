@@ -245,3 +245,32 @@ fn pr_links() {
     assert_eq!(pr_link("https://github.com/only-owner", "b"), None);
     assert_eq!(pr_link("/some/local/path.git", "b"), None);
 }
+
+#[test]
+fn publish_with_nothing_to_commit_says_so_and_makes_no_branch() {
+    let (repo, ws) = setup();
+    let err = Git::new(&ws).publish(&change(false)).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("no changes"), "{text}");
+    assert!(text.contains(".sops.yaml"), "{text}");
+    assert_eq!(
+        repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "main"
+    );
+    assert!(repo.git(&["branch", "--list", "klavo/*"]).trim().is_empty());
+}
+
+#[test]
+fn publish_avoids_branch_names_taken_on_origin() {
+    let (repo, ws) = setup();
+    repo.git(&["push", "origin", "main:refs/heads/klavo/grant-ben-staging"]);
+    repo.git(&["fetch", "origin"]);
+    assert!(repo.git(&["branch", "--list", "klavo/*"]).trim().is_empty());
+    repo.write(".sops.yaml", "creation_rules: []\n# grant\n");
+    let published = Git::new(&ws).publish(&change(false)).unwrap();
+    assert_eq!(
+        published.branch.as_deref(),
+        Some("klavo/grant-ben-staging-2")
+    );
+    assert!(published.pushed, "{:?}", published.push_error);
+}
