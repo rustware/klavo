@@ -6,6 +6,11 @@ pub mod yaml;
 
 use std::path::Path;
 
+/// Whether `s` looks like an encrypted sops value.
+pub(crate) fn is_enc(s: &str) -> bool {
+    s.starts_with("ENC[AES256_GCM,") && s.ends_with(']')
+}
+
 /// A file format sops supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {

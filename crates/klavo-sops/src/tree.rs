@@ -68,17 +68,6 @@ impl Scalar {
             Scalar::Null => Vec::new(),
         }
     }
-
-    /// The `type:` sops records for this value.
-    pub fn type_tag(&self) -> &'static str {
-        match self {
-            Scalar::Str(_) | Scalar::Null => "str",
-            Scalar::Int(_) => "int",
-            Scalar::Float(_) => "float",
-            Scalar::Bool(_) => "bool",
-            Scalar::Time(_) => "time",
-        }
-    }
 }
 
 /// Go's `strconv.FormatFloat(f, 'f', -1, 64)`.
@@ -119,13 +108,5 @@ mod tests {
         assert_eq!(Scalar::Bool(false).sops_bytes(), b"False");
         assert_eq!(Scalar::Int(-3).sops_bytes(), b"-3");
         assert_eq!(Scalar::Str("x y".into()).sops_bytes(), b"x y");
-    }
-
-    #[test]
-    fn type_tags() {
-        assert_eq!(Scalar::Str(String::new()).type_tag(), "str");
-        assert_eq!(Scalar::Int(1).type_tag(), "int");
-        assert_eq!(Scalar::Float(1.0).type_tag(), "float");
-        assert_eq!(Scalar::Bool(true).type_tag(), "bool");
     }
 }

@@ -357,7 +357,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
         }
         if matches!(file.format, Format::Ini | Format::Binary) {
             notes.push(format!(
-                "`{shown}` is a sops file in a format Klavo 0.1 can't read (only .yaml, .json and .env), so it was skipped"
+                "`{shown}` is an INI or binary sops file, which `klavo run` can't turn into variables (only YAML, JSON and dotenv), so it was skipped"
             ));
             continue;
         }
