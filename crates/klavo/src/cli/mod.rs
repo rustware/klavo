@@ -528,7 +528,8 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
     if !text.is_empty() {
         println!("{text}");
     }
-    // Decision 10: files that can't be re-encrypted make sync exit 1.
+    // Files sync can't re-encrypt are skipped, and make it exit 1 once the
+    // rest are done.
     let skipped = if plan.unreadable.is_empty() && plan.blocked.is_empty() {
         0
     } else {

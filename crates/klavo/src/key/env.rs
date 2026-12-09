@@ -1,4 +1,4 @@
-//! Age keys given directly, for machines and CI (design §7.8), and the key
+//! Age keys given directly, for machines and CI, and the key
 //! file sops reads by default.
 
 use crate::Error;

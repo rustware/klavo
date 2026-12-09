@@ -1,4 +1,4 @@
-//! Which of the agents' keys is yours (design §7.3).
+//! Which of the agents' keys is yours.
 
 use super::DerivedKey;
 use crate::Error;

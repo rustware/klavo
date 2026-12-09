@@ -357,10 +357,10 @@ mod tests {
     #[test]
     fn default_name_follows_the_rules() {
         let name = |u: &str| default_name_from(Some(u));
-        assert_eq!(name("Jan"), Some("jan".into()));
-        assert_eq!(name("jan.de Vries"), Some("jan-de-vries".into()));
+        assert_eq!(name("Carol"), Some("carol".into()));
+        assert_eq!(name("carol.van Dijk"), Some("carol-van-dijk".into()));
         assert_eq!(name("a_b-c9"), Some("a_b-c9".into()));
-        assert_eq!(name("1jan"), None);
+        assert_eq!(name("1carol"), None);
         assert_eq!(name(""), None);
         assert_eq!(name("true"), None);
         assert_eq!(name(&"x".repeat(33)), None);

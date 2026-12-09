@@ -158,7 +158,8 @@ impl Klavo {
             })
     }
 
-    /// Checks everything; see the design's §7.4.
+    /// Checks the whole section: the version, every name and key, and every
+    /// group's members and paths.
     pub fn validate(&self) -> Result<(), Error> {
         if self.version != 1 {
             return Err(Error::UnsupportedVersion {
