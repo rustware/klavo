@@ -990,6 +990,7 @@ dependencies = [
  "ed25519-dalek",
  "hkdf",
  "klavo-sops",
+ "libc",
  "regex",
  "regex-automata",
  "saphyr-parser",

@@ -598,8 +598,16 @@ fn edit_survives_signals_and_wipes_the_temp_file() {
         let mut cmd = fx.command(&["edit", "secrets/staging/a.env"]);
         cmd.env("EDITOR", editor);
         let out = fx.run_with(cmd, "");
-        assert_eq!(out.code, 1, "{sig}: {}", out.all());
-        assert!(out.stderr.contains("cancelled"), "{sig}: {}", out.stderr);
+        // Ctrl-C and Ctrl-\ cancel once the editor ends; a hang-up or
+        // terminate ends Klavo at once, as 128 + the signal, after wiping.
+        match sig {
+            "HUP" => assert_eq!(out.code, 129, "{sig}: {}", out.all()),
+            "TERM" => assert_eq!(out.code, 143, "{sig}: {}", out.all()),
+            _ => {
+                assert_eq!(out.code, 1, "{sig}: {}", out.all());
+                assert!(out.stderr.contains("cancelled"), "{sig}: {}", out.stderr);
+            }
+        }
         let temp = std::fs::read_to_string(&seen).unwrap();
         assert!(
             !std::path::Path::new(&temp).parent().unwrap().exists(),
@@ -723,76 +731,219 @@ fn sync_plan_tells_a_replaced_key_from_a_former_member() {
     );
 }
 
-/// The arguments that run `program args…` under `script`, which gives it a
-/// pseudo-terminal for stdin, stdout and stderr.
+/// `klavo edit` under `script`, which gives it a pseudo-terminal for stdin,
+/// stdout and stderr. The editor records Klavo's pid and the temp path.
 #[cfg(unix)]
-fn under_pty(program: &str, args: &[&str]) -> Vec<String> {
-    let mut all = vec![program.to_string()];
-    all.extend(args.iter().map(|a| a.to_string()));
-    if cfg!(target_os = "macos") {
-        let mut out = vec!["-q".to_string(), "/dev/null".to_string()];
-        out.extend(all);
-        out
-    } else {
-        vec!["-qec".into(), shell_words::join(&all), "/dev/null".into()]
+struct PtyEdit {
+    script: std::process::Child,
+    /// Keeps the pty's input open: an end of file must not answer a question.
+    _stdin: Option<std::process::ChildStdin>,
+    output: std::sync::Arc<std::sync::Mutex<String>>,
+    pid_file: std::path::PathBuf,
+    temp_file: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl PtyEdit {
+    /// `None` when `script` isn't installed. `editor_body` is shell code run
+    /// with the temp file as `$0`.
+    fn start(fx: &Fx, editor_body: &str) -> Option<PtyEdit> {
+        use std::io::Read;
+        let pid_file = fx.home.path().join("klavo-pid");
+        let temp_file = fx.home.path().join("temp-path");
+        let editor = format!(
+            "sh -c 'printf \"%s\" \"$PPID\" > {}; printf \"%s\" \"$0\" > {}; {editor_body}'",
+            pid_file.display(),
+            temp_file.display()
+        );
+        let mut all = vec![
+            env!("CARGO_BIN_EXE_klavo").to_string(),
+            "edit".into(),
+            "secrets/staging/a.env".into(),
+        ];
+        let args: Vec<String> = if cfg!(target_os = "macos") {
+            let mut out = vec!["-q".to_string(), "/dev/null".to_string()];
+            out.append(&mut all);
+            out
+        } else {
+            vec!["-qec".into(), shell_words::join(&all), "/dev/null".into()]
+        };
+        // The environment `fx.command` sets up, passed on through `script`.
+        let env = fx.command(&[]);
+        let mut script = Command::new("script");
+        script.args(args).current_dir(fx.repo.path());
+        for (k, v) in env.get_envs() {
+            match v {
+                Some(v) => script.env(k, v),
+                None => script.env_remove(k),
+            };
+        }
+        script.env("EDITOR", editor);
+        let mut child = match script
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipped: `script` isn't installed");
+                return None;
+            }
+            Err(e) => panic!("can't start script: {e}"),
+        };
+        let output = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let mut stdout = child.stdout.take().unwrap();
+        let sink = output.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                sink.lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        });
+        Some(PtyEdit {
+            _stdin: child.stdin.take(),
+            script: child,
+            output,
+            pid_file,
+            temp_file,
+        })
+    }
+
+    fn shown(&self) -> String {
+        self.output.lock().unwrap().clone()
+    }
+
+    /// Waits until the output contains `text`; fails the test after 10 s.
+    fn wait_for(&mut self, text: &str) {
+        let start = std::time::Instant::now();
+        while !self.shown().contains(text) {
+            if start.elapsed() > std::time::Duration::from_secs(10) {
+                let _ = self.script.kill();
+                panic!("never saw {text:?}:\n{}", self.shown());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let stdin = self._stdin.as_mut().unwrap();
+        stdin.write_all(text.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn klavo_pid(&self) -> i32 {
+        std::fs::read_to_string(&self.pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    fn temp_dir_exists(&self) -> bool {
+        let temp = std::fs::read_to_string(&self.temp_file).unwrap();
+        std::path::Path::new(&temp).parent().unwrap().exists()
     }
 }
 
-/// A hang-up while "Edit again?" waits ends Klavo, and the temp copy of the
-/// decrypted file is wiped.
+#[cfg(unix)]
+impl Drop for PtyEdit {
+    fn drop(&mut self) {
+        let _ = self.script.kill();
+        let _ = self.script.wait();
+    }
+}
+
+/// Whether process `pid` is gone (or a zombie nobody waits for any more).
+#[cfg(unix)]
+fn gone_within(pid: i32, limit: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        // SAFETY: signal 0 only checks that the process exists.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        if start.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Invalid text, so that Klavo asks "Edit again?".
+#[cfg(unix)]
+const WRITE_INVALID: &str = "printf \"not a line\\n\" > \"$0\"";
+
+/// The terminal really goes away (its window closes, ssh drops) while
+/// "Edit again?" waits: Klavo wipes the temp copy and exits.
+#[cfg(unix)]
+#[test]
+fn terminal_closing_at_the_edit_again_question_wipes_and_exits() {
+    let fx = Fx::new();
+    let Some(mut pty) = PtyEdit::start(&fx, WRITE_INVALID) else {
+        return;
+    };
+    pty.wait_for("Edit again?");
+    let klavo = pty.klavo_pid();
+    // Killing `script` closes the pty's master side: a real hang-up.
+    let _ = pty.script.kill();
+    let _ = pty.script.wait();
+    let exited = gone_within(klavo, std::time::Duration::from_secs(10));
+    if !exited {
+        // SAFETY: ends the stuck process this test started.
+        unsafe { libc::kill(klavo, libc::SIGKILL) };
+    }
+    assert!(exited, "klavo still runs after the terminal closed");
+    assert!(!pty.temp_dir_exists(), "the temp copy is still there");
+}
+
+/// A hang-up signal while "Edit again?" waits, the terminal still open.
 #[cfg(unix)]
 #[test]
 fn hang_up_at_the_edit_again_question_wipes_and_exits() {
     let fx = Fx::new();
-    let seen = fx.home.path().join("temp-path");
-    // Invalid text, so Klavo asks; a hang-up reaches Klavo a second later.
-    let editor = format!(
-        "sh -c 'printf \"%s\" \"$0\" > {}; printf \"not a line\\n\" > \"$0\"; (sleep 1; kill -HUP $PPID) &'",
-        seen.display()
-    );
-    let klavo = env!("CARGO_BIN_EXE_klavo");
-    // The environment `fx.command` sets up, passed on through `script`.
-    let env = fx.command(&[]);
-    let mut script = Command::new("script");
-    script
-        .args(under_pty(klavo, &["edit", "secrets/staging/a.env"]))
-        .current_dir(fx.repo.path());
-    for (k, v) in env.get_envs() {
-        match v {
-            Some(v) => script.env(k, v),
-            None => script.env_remove(k),
-        };
-    }
-    script.env("EDITOR", editor);
-    let mut child = script
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // Keep stdin open: the question must not be answered by an end of file.
-    let _stdin = child.stdin.take();
-    let start = std::time::Instant::now();
-    let finished = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break Some(status);
-        }
-        if start.elapsed() > std::time::Duration::from_secs(10) {
-            let _ = child.kill();
-            break None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let Some(mut pty) = PtyEdit::start(&fx, WRITE_INVALID) else {
+        return;
     };
-    let out = child.wait_with_output().unwrap();
-    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(shown.contains("Edit again?"), "{shown}");
+    pty.wait_for("Edit again?");
+    let klavo = pty.klavo_pid();
+    // SAFETY: sends a hang-up to the klavo process this test started.
+    unsafe { libc::kill(klavo, libc::SIGHUP) };
+    let exited = gone_within(klavo, std::time::Duration::from_secs(10));
+    if !exited {
+        // SAFETY: ends the stuck process this test started.
+        unsafe { libc::kill(klavo, libc::SIGKILL) };
+    }
     assert!(
-        finished.is_some(),
-        "klavo still waits after the hang-up:\n{shown}"
+        exited,
+        "klavo still waits after the hang-up:\n{}",
+        pty.shown()
     );
-    let temp = std::fs::read_to_string(&seen).unwrap();
-    assert!(
-        !std::path::Path::new(&temp).parent().unwrap().exists(),
-        "the temp copy is still there:\n{shown}"
-    );
+    assert!(!pty.temp_dir_exists(), "the temp copy is still there");
+}
+
+/// Questions still read typed answers through the terminal checks: Enter
+/// at "Edit again?" reopens the editor, and the fixed text is saved.
+#[cfg(unix)]
+#[test]
+fn edit_again_in_a_terminal_reopens_the_editor() {
+    let fx = Fx::new();
+    let Some(mut pty) = PtyEdit::start(
+        &fx,
+        "if grep -q \"^X=\" \"$0\"; then printf \"not a line\\n\" > \"$0\"; else printf \"X=fixed\\n\" > \"$0\"; fi",
+    ) else {
+        return;
+    };
+    pty.wait_for("Edit again?");
+    pty.type_text("\r");
+    pty.wait_for("Saved `secrets/staging/a.env`");
+    let klavo = pty.klavo_pid();
+    assert!(gone_within(klavo, std::time::Duration::from_secs(10)));
+    assert_eq!(fx.decrypted("secrets/staging/a.env", "X"), "fixed");
+    assert!(!pty.temp_dir_exists());
 }

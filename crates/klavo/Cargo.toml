@@ -42,6 +42,8 @@ zeroize.workspace = true
 [target.'cfg(unix)'.dependencies]
 # Already in the tree through crossterm; lets `run` leave Ctrl-C to the child.
 signal-hook = "0.3"
+# Already in the tree; polls the terminal so a hang-up can't trap a question.
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # Already in the tree; a console handler lets `run` and `edit` outlive Ctrl-C.

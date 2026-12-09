@@ -54,11 +54,20 @@ pub fn editor_words_for(
     Ok(words)
 }
 
+/// The temp directory, until it is wiped. Whoever takes it out wipes it,
+/// holding the lock until done, so it is wiped exactly once and a watcher
+/// that exits the process can't cut a wipe short.
+type Slot = std::sync::Arc<std::sync::Mutex<Option<tempfile::TempDir>>>;
+
+fn lock(slot: &Slot) -> std::sync::MutexGuard<'_, Option<tempfile::TempDir>> {
+    slot.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A private temp directory holding one file. Dropping it overwrites every
 /// file in the directory with zeros (editors leave swap and backup files
 /// there too) and deletes the directory.
 pub struct TempCopy {
-    dir: Option<tempfile::TempDir>,
+    dir: Slot,
     file: PathBuf,
 }
 
@@ -78,7 +87,7 @@ impl TempCopy {
         }
         let file = dir.path().join(name);
         let copy = TempCopy {
-            dir: Some(dir),
+            dir: std::sync::Arc::new(std::sync::Mutex::new(Some(dir))),
             file,
         };
         let mut options = OpenOptions::new();
@@ -139,16 +148,71 @@ fn wipe(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
+/// Wipes every file in the directory, then removes it.
+fn wipe_dir(dir: tempfile::TempDir) {
+    if let Ok(entries) = fs::read_dir(dir.path()) {
+        for entry in entries.flatten() {
+            wipe(&entry.path());
+        }
+    }
+    let _ = dir.close();
+}
+
 impl Drop for TempCopy {
     fn drop(&mut self) {
-        wipe(&self.file);
-        if let Some(dir) = self.dir.take() {
-            if let Ok(entries) = fs::read_dir(dir.path()) {
-                for entry in entries.flatten() {
-                    wipe(&entry.path());
+        let mut slot = lock(&self.dir);
+        if let Some(dir) = slot.take() {
+            wipe(&self.file);
+            wipe_dir(dir);
+        }
+    }
+}
+
+/// While alive, a hang-up or terminate wipes the temp copy and ends Klavo
+/// (128 + the signal) from a thread of its own, however stuck the rest of
+/// Klavo is (a question on a terminal that went away).
+#[cfg(unix)]
+pub struct Watcher {
+    handle: signal_hook::iterator::Handle,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl TempCopy {
+    pub fn watch(&self) -> Result<Watcher, Error> {
+        use signal_hook::consts::{SIGHUP, SIGTERM};
+        let mut signals =
+            signal_hook::iterator::Signals::new([SIGHUP, SIGTERM]).map_err(|e| Error::Io {
+                path: "the signal handler".into(),
+                source: e,
+            })?;
+        let handle = signals.handle();
+        let slot = self.dir.clone();
+        let file = self.file.clone();
+        let thread = std::thread::spawn(move || {
+            if let Some(sig) = signals.forever().next() {
+                let mut held = lock(&slot);
+                if let Some(dir) = held.take() {
+                    wipe(&file);
+                    wipe_dir(dir);
                 }
+                let _ = crossterm::terminal::disable_raw_mode();
+                std::process::exit(128 + sig);
             }
-            let _ = dir.close();
+        });
+        Ok(Watcher {
+            handle,
+            thread: Some(thread),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.handle.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -181,12 +245,17 @@ pub fn edit(ctx: &mut Ctx, path: &str, interactive: bool) -> Result<SaveOutcome,
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "secret".into());
-    // From before the copy exists until it is wiped, a signal only marks
-    // the edit cancelled: Klavo lets the editor finish, wipes the copy
-    // (`copy` drops before `held`), and exits. Declared first, dropped last.
+    // From before the copy exists until it is wiped, Ctrl-C and Ctrl-\ only
+    // mark the edit cancelled: Klavo lets the editor finish, wipes the copy
+    // (`copy` drops before `held`), and exits. A hang-up or terminate makes
+    // the watcher wipe the copy and end Klavo at once. Declared first,
+    // dropped last.
     let held = signals::hold(Hold::Edit);
     let stop = || held.received();
     let copy = TempCopy::create(&name, &editing.plain)?;
+    // Dropped before `copy`: stops watching, then `copy` wipes itself.
+    #[cfg(unix)]
+    let _watcher = copy.watch()?;
     loop {
         if stop() {
             return Err(Error::Cancelled);

@@ -176,10 +176,70 @@ impl RawGuard {
         // their timing instead.
         let _ = crossterm::execute!(io::stderr(), EnableBracketedPaste);
         // Whatever was typed or pasted before the question is not an answer.
-        while event::poll(Duration::ZERO).map_err(io_err)? {
+        while wait_event(Duration::ZERO)? {
             event::read().map_err(io_err)?;
         }
         Ok(guard)
+    }
+}
+
+/// Waits up to `timeout` for the terminal to have input. `false` on timeout
+/// or when a signal interrupts the wait. A terminal that hung up (its window
+/// closed, the connection dropped) is [`Error::Cancelled`].
+///
+/// crossterm keeps reading a hung-up terminal forever, so it is only asked
+/// once the terminal itself has been checked.
+#[cfg(unix)]
+fn terminal_ready(timeout: Duration) -> Result<bool, Error> {
+    // SAFETY: isatty only inspects the descriptor.
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
+        // crossterm reads /dev/tty then; questions are only asked with
+        // stdin a terminal, so this is not expected.
+        return Ok(true);
+    }
+    let mut fd = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
+    // SAFETY: one valid pollfd, and its count.
+    let n = unsafe { libc::poll(&mut fd, 1, ms) };
+    if n < 0 {
+        let e = io::Error::last_os_error();
+        return if e.kind() == io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(io_err(e))
+        };
+    }
+    if fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        return Err(Error::Cancelled);
+    }
+    Ok(fd.revents & libc::POLLIN != 0)
+}
+
+/// Elsewhere crossterm's own wait is used.
+#[cfg(not(unix))]
+fn terminal_ready(_timeout: Duration) -> Result<bool, Error> {
+    Ok(true)
+}
+
+/// Whether an event can be read within `timeout`, checking the terminal
+/// before every call into crossterm. Events crossterm already holds come
+/// first, without waiting.
+fn wait_event(timeout: Duration) -> Result<bool, Error> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        terminal_ready(Duration::ZERO)?;
+        if event::poll(Duration::ZERO).map_err(io_err)? {
+            return Ok(true);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        terminal_ready(left)?;
     }
 }
 
@@ -190,13 +250,13 @@ impl Drop for RawGuard {
     }
 }
 
-/// How often a question with a stop condition checks it.
+/// How often a question checks its stop condition and the terminal.
 const STOP_CHECK: Duration = Duration::from_millis(100);
 
 /// Reads events until Enter. `None` means Ctrl-C. With `echo`, typed
 /// characters are shown. With `typed_only`, an Enter that arrives in a burst
-/// poisons the line (see [`settle`]). With `stop`, waiting is in short steps
-/// and ends with [`Error::Cancelled`] once `stop` says so (a hang-up).
+/// poisons the line (see [`settle`]). Waiting is in short steps; it ends
+/// with [`Error::Cancelled`] once `stop` says so or the terminal hangs up.
 fn collect(
     echo: bool,
     typed_only: bool,
@@ -206,18 +266,18 @@ fn collect(
     let mut events: Vec<(TermEvent, Duration)> = Vec::with_capacity(MAX_EVENTS);
     let mut last = Instant::now();
     loop {
-        if let Some(stop) = stop {
-            if stop() {
+        if stop.is_some_and(|stop| stop()) {
+            scrub_timed(&mut events);
+            return Err(Error::Cancelled);
+        }
+        // Wait in short steps, so `stop` is checked and a hung-up terminal
+        // is noticed; never block inside crossterm.
+        match wait_event(STOP_CHECK) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
                 scrub_timed(&mut events);
-                return Err(Error::Cancelled);
-            }
-            match event::poll(STOP_CHECK) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(e) => {
-                    scrub_timed(&mut events);
-                    return Err(io_err(e));
-                }
+                return Err(e);
             }
         }
         let read = match event::read() {
