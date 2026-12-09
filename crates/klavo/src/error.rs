@@ -195,6 +195,27 @@ pub enum Error {
         written: Vec<String>,
         reason: String,
     },
+    /// `set` and `edit` only touch files that match their group exactly.
+    #[error(
+        "`{path}` isn't encrypted for exactly the members of {group} yet: someone in {group} needs to run `klavo sync` first"
+    )]
+    NotInSync { path: String, group: String },
+    /// The file isn't in a group Klavo manages.
+    #[error(
+        "`{path}` isn't in one of Klavo's groups, so Klavo won't change it: Klavo only changes files in its groups (`klavo status` lists them); use sops for other files"
+    )]
+    NotKlavos { path: String },
+    /// The path has no format SOPS can store.
+    #[error(
+        "`{path}` isn't a format Klavo can edit: use a name ending in .yaml, .yml, .json or .env"
+    )]
+    UnsupportedFormat { path: String },
+    /// The text typed in the editor can't be stored. `reason` holds no content.
+    #[error("the edited text can't be saved: {reason}")]
+    EditedFileInvalid { reason: String },
+    /// A file Klavo can't open or change, with a fixed reason (never content).
+    #[error("can't use `{path}`: {reason}")]
+    CantUse { path: String, reason: String },
     /// Reading or writing a file failed.
     #[error("can't access {path}: {source}")]
     Io {

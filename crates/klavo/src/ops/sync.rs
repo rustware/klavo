@@ -183,14 +183,14 @@ fn load(ctx: &Ctx) -> Result<(SopsYaml, Klavo), Error> {
 }
 
 /// Why a file can't be opened, without anything from the file.
-enum Problem {
+pub(super) enum Problem {
     /// None of your keys is a recipient.
     NotMine,
     Broken(String),
 }
 
 /// Fixed text per error: klavo-sops's messages can quote the file.
-fn sops_reason(e: &klavo_sops::Error) -> &'static str {
+pub(super) fn sops_reason(e: &klavo_sops::Error) -> &'static str {
     use klavo_sops::Error as E;
     match e {
         E::NotARecipient => "none of your keys is one of its recipients",
@@ -222,7 +222,10 @@ fn read_sops(ws: &Workspace, path: &str) -> Result<SopsFile, String> {
 }
 
 /// Decrypts with the first of `ids` that is a recipient.
-fn open<'a>(file: &SopsFile, ids: &'a [Identity]) -> Result<(PlainDoc, &'a Identity), Problem> {
+pub(super) fn open<'a>(
+    file: &SopsFile,
+    ids: &'a [Identity],
+) -> Result<(PlainDoc, &'a Identity), Problem> {
     for id in ids {
         match file.decrypt(id) {
             Ok(doc) => return Ok((doc, id)),
