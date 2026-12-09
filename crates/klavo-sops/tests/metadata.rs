@@ -184,6 +184,13 @@ fn ini_keys_hidden_from_a_careless_reader_are_found() {
         "hidden-by-continuation.ini",
         // A second `[sops]` header with a comment after it.
         "hidden-by-header-comment.ini",
+        // An unclosed backtick value carries `[db2]` and the KMS lines.
+        "hidden-by-backtick.ini",
+        // A byte order mark before the real `[sops]`, and a fake one in a
+        // backtick value.
+        "hidden-by-bom.ini",
+        // The same, with a quoted key holding `=` opening a `"""` value.
+        "hidden-by-quoted-key.ini",
     ]
     .into_iter()
     .filter(|name| {
@@ -213,4 +220,34 @@ fn ini_sops_section_name_is_exact() {
         Metadata::read(Format::Ini, text),
         Err(Error::NoMetadata)
     ));
+}
+
+/// Values sops writes on one line in quotes, for text holding a backtick,
+/// `#` or `;`, read the same either way; a comment never goes on to the
+/// next line.
+#[test]
+fn ini_closed_quoted_values_are_plain_lines() {
+    let text =
+        fixture("sample.ini").replace("C = three", "C = \"\"\"a`b\"\"\"\nD = `a#b;c`\n; a note \\");
+    assert!(text.contains("D = `a#b;c`"));
+    assert!(Metadata::read(Format::Ini, &text).unwrap().age_only());
+}
+
+/// A file whose only problem is INI syntax Klavo can't check says so,
+/// apart from files that list other keys.
+#[test]
+fn ini_syntax_klavo_cant_check_is_told_apart() {
+    let unclear = fixture("sample.ini").replace("C = three", "C = `three\nlines`");
+    let meta = Metadata::read(Format::Ini, &unclear).unwrap();
+    assert!(!meta.age_only());
+    assert!(meta.unchecked_syntax_only());
+    let kms = fixture("sample.ini").replace(
+        "encrypted_regex ",
+        "kms__list_0__map_arn = arn:aws:kms:x\nencrypted_regex ",
+    );
+    assert!(
+        !Metadata::read(Format::Ini, &kms)
+            .unwrap()
+            .unchecked_syntax_only()
+    );
 }

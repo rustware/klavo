@@ -24,6 +24,10 @@ pub struct Metadata {
     /// Names of non-empty key sections other than age (kms, pgp, …). In an
     /// INI file, every non-empty field Klavo doesn't know is one.
     pub non_age: Vec<String>,
+    /// An INI file with a line Klavo can't be sure `sops` reads the same way
+    /// (a value that may span lines, a quoted key, a `sops` header with more
+    /// on its line): its key list can't be trusted.
+    pub unchecked_syntax: bool,
     /// Entries Klavo doesn't interpret.
     pub extra: Vec<(String, Node)>,
 }
@@ -97,19 +101,29 @@ impl Metadata {
             rules,
             version: version.unwrap_or_default(),
             non_age,
+            unchecked_syntax: false,
             extra,
         })
     }
 
     /// Whether only age recipients hold the data key: no other kind of key
-    /// is listed, and no section Klavo doesn't know holds anything, since it
-    /// may be a kind of key a newer sops reads.
+    /// is listed, no section Klavo doesn't know holds anything, since it may
+    /// be a kind of key a newer sops reads, and the key list can be trusted.
     pub fn age_only(&self) -> bool {
-        let holds_something = |node: &Node| match node {
+        self.non_age.is_empty() && !self.unchecked_syntax && !self.unknown_sections()
+    }
+
+    /// Whether the only reason the file isn't age-only is INI syntax Klavo
+    /// can't check.
+    pub fn unchecked_syntax_only(&self) -> bool {
+        self.unchecked_syntax && self.non_age.is_empty() && !self.unknown_sections()
+    }
+
+    fn unknown_sections(&self) -> bool {
+        self.extra.iter().any(|(_, value)| match value {
             Node::Map(entries) | Node::List(entries) => !entries.is_empty(),
             Node::Scalar(_) => false,
-        };
-        self.non_age.is_empty() && !self.extra.iter().any(|(_, value)| holds_something(value))
+        })
     }
 }
 
@@ -128,52 +142,47 @@ const INI_SCALARS: [&str; 10] = [
     "mac_only_encrypted",
 ];
 
-/// What stands in [`Metadata::non_age`] for an INI file that sops may read
-/// differently than Klavo: a value spanning lines, or a header Klavo can't
-/// place.
-const UNCLEAR_INI: &str = "an INI construct sops reads differently";
-
 /// The `[sops]` section of an INI file, where sops flattens the metadata into
 /// keys such as `age__list_0__map_recipient` and `encrypted_regex`.
 ///
-/// It is read the way sops reads it: only a section named exactly `sops`
-/// holds the metadata, a key ends at the first `=` or `:`, names match in
-/// any letter case, and the last of a repeated key counts. A key for another
+/// sops reads INI files with go-ini, and Klavo reads them the same way, line
+/// by line: a leading byte order mark is dropped, only a section named
+/// exactly `sops` holds the metadata, a key ends at the first `=` or `:`,
+/// names match in any letter case, and the last of a repeated key counts.
+/// Values are read as go-ini reads a value on one line. A key for another
 /// kind of key counts if any copy of it holds something, so an empty copy
-/// can't hide one. A file with a value that may span lines (`"""` or a
-/// trailing `\`), or a `sops` header with more on its line, isn't age-only.
+/// can't hide one.
+///
+/// Any line go-ini may read differently makes the syntax unchecked: a value
+/// that may go on to the next lines, a quoted key, a line go-ini refuses, or
+/// a `sops` header with more on its line.
 fn ini(text: &str) -> Result<Metadata, Error> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut found = false;
     let mut in_sops = false;
-    let mut unclear = false;
+    let mut unchecked = false;
     // Every copy of every key, in order.
     let mut copies: Vec<(String, &str)> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.ends_with('\\') {
-            unclear = true;
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
         }
         if line.starts_with('[') {
-            let name = line.rfind(']').map(|end| &line[1..end]);
-            in_sops = name.is_some_and(|name| name.trim() == "sops");
-            if in_sops && line != "[sops]" {
-                unclear = true;
+            match line.rfind(']').map(|end| &line[1..end]) {
+                Some(name) if !name.is_empty() => {
+                    in_sops = name.trim() == "sops";
+                    unchecked |= in_sops && line != "[sops]";
+                    found |= in_sops;
+                }
+                _ => unchecked = true,
             }
-            found |= in_sops;
             continue;
         }
-        if line.starts_with(['#', ';']) {
-            continue;
-        }
-        let Some(at) = line.find(['=', ':']) else {
-            continue;
-        };
-        let raw = line[at + 1..].trim();
-        if raw.starts_with("\"\"\"") {
-            unclear = true;
-        }
-        if in_sops {
-            copies.push((line[..at].trim().to_ascii_lowercase(), unquote(raw)));
+        match ini_line(line) {
+            Some((key, value)) if in_sops => copies.push((key.to_ascii_lowercase(), value)),
+            Some(_) => {}
+            None => unchecked = true,
         }
     }
     if !found {
@@ -205,9 +214,6 @@ fn ini(text: &str) -> Result<Metadata, Error> {
         if !non_age.iter().any(|s| s == section) {
             non_age.push(section.to_string());
         }
-    }
-    if unclear {
-        non_age.push(UNCLEAR_INI.to_string());
     }
 
     // `age__list_<n>__map_recipient` and `..._enc`, in list order.
@@ -266,22 +272,53 @@ fn ini(text: &str) -> Result<Metadata, Error> {
         rules,
         version: get("version").unwrap_or_default(),
         non_age,
+        unchecked_syntax: unchecked,
         extra: Vec::new(),
     })
 }
 
-/// An INI value without the quotes sops's INI writer adds around values that
-/// hold `#`, `;` or a backtick: `` `…` `` or `"""…"""`.
-fn unquote(value: &str) -> &str {
+/// The key and value of a trimmed INI line, read as go-ini reads them, or
+/// `None` if go-ini may read the line another way: a quoted key, which
+/// go-ini reads to its closing quote; a key go-ini refuses; or a value that
+/// may span lines.
+fn ini_line(line: &str) -> Option<(&str, &str)> {
+    if line.starts_with(['"', '`']) {
+        return None;
+    }
+    let at = line.find(['=', ':'])?;
+    let key = line[..at].trim();
+    // go-ini refuses an empty key, and numbers a `-` key itself.
+    if key.is_empty() || key == "-" {
+        return None;
+    }
+    Some((key, ini_value(line[at + 1..].trim())?))
+}
+
+/// A trimmed INI value as go-ini reads it, or `None` if it may span lines.
+///
+/// A value opened by `"""` or a backtick ends at the last such quote on its
+/// line, and goes on to the next lines if there is none. Any other value
+/// that ends in `\` goes on to the next line. Otherwise an inline comment
+/// (from `#` or `;`) is dropped, and then one pair of `"` or `'` quotes
+/// around the whole value. sops quotes values that hold a backtick, `#` or
+/// `;` this way.
+fn ini_value(value: &str) -> Option<&str> {
     for quote in ["\"\"\"", "`"] {
-        if let Some(inner) = value
-            .strip_prefix(quote)
-            .and_then(|v| v.strip_suffix(quote))
-        {
-            return inner;
+        if let Some(rest) = value.strip_prefix(quote) {
+            return rest.rfind(quote).map(|end| &rest[..end]);
         }
     }
-    value
+    if value.ends_with('\\') {
+        return None;
+    }
+    let value = value
+        .find(['#', ';'])
+        .map_or(value, |at| value[..at].trim());
+    let around = |quote: char| {
+        let inner = value.strip_prefix(quote)?.strip_suffix(quote)?;
+        (!inner.contains(quote)).then_some(inner)
+    };
+    Some(around('"').or_else(|| around('\'')).unwrap_or(value))
 }
 
 fn scalar_text(n: &Node) -> Option<String> {
@@ -409,11 +446,38 @@ mod tests {
     }
 
     #[test]
-    fn ini_values_are_unquoted() {
-        assert_eq!(unquote("`a#b`"), "a#b");
-        assert_eq!(unquote("\"\"\"a`b\"\"\""), "a`b");
-        assert_eq!(unquote("plain"), "plain");
-        assert_eq!(unquote("`"), "`");
+    fn ini_values_are_read_as_go_ini_reads_them() {
+        assert_eq!(ini_value("`a#b`"), Some("a#b"));
+        assert_eq!(ini_value("\"\"\"a`b\"\"\""), Some("a`b"));
+        assert_eq!(ini_value("`a` b ` c"), Some("a` b "));
+        assert_eq!(ini_value("plain"), Some("plain"));
+        assert_eq!(ini_value("x ; note"), Some("x"));
+        assert_eq!(ini_value("#x"), Some(""));
+        assert_eq!(ini_value("\" x \""), Some(" x "));
+        assert_eq!(ini_value("'x'"), Some("x"));
+        assert_eq!(ini_value("\"a\"b\""), Some("\"a\"b\""));
+        assert_eq!(ini_value(""), Some(""));
+        for spans in [
+            "`", "`a", "\"\"\"", "\"\"\"\"", "\"\"\"a", "a \\", "a # b \\",
+        ] {
+            assert_eq!(ini_value(spans), None, "{spans}");
+        }
+    }
+
+    #[test]
+    fn ini_keys_go_ini_reads_another_way_are_unchecked() {
+        for line in [
+            "\"a=b\" = c",
+            "`a` = c",
+            "= c",
+            ": c",
+            "- = c",
+            "no delimiter",
+        ] {
+            assert_eq!(ini_line(line), None, "{line}");
+        }
+        assert_eq!(ini_line("a\"b = c"), Some(("a\"b", "c")));
+        assert_eq!(ini_line("a : b = c"), Some(("a", "b = c")));
     }
 
     #[test]

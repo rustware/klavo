@@ -395,3 +395,32 @@ fn large_and_non_json_files_are_skipped_without_reading() {
     let listed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(listed, ["secrets/staging/ok.yaml"]);
 }
+
+/// sops writes a plaintext value holding a backtick as `"""…"""` on one
+/// line: such a file is still read as age-only.
+#[test]
+fn ini_with_a_quoted_plaintext_value_is_up_to_date() {
+    let (repo, t) = repo_with_config();
+    let rules = Rules {
+        encrypted_regex: Some("^A$".into()),
+        ..Rules::default()
+    };
+    let text = encrypt(
+        Format::Ini,
+        "[db]\nA = secret\nB = has`tick\n",
+        &rules,
+        &[&t.ana, &t.ci],
+    );
+    assert!(text.contains("B = \"\"\"has`tick\"\"\""), "{text}");
+    let meta = klavo_sops::Metadata::read(Format::Ini, &text).unwrap();
+    assert!(meta.age_only(), "{meta:?}");
+    repo.write("secrets/staging/app.ini", &text);
+    let files = scan_repo(&repo);
+    assert!(
+        matches!(
+            state_of(&files, "secrets/staging/app.ini"),
+            FileState::NeedsSync { .. } | FileState::UpToDate
+        ),
+        "{files:?}"
+    );
+}
