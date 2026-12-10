@@ -53,11 +53,16 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # Already in the tree; a console handler lets `run` and `edit` outlive Ctrl-C,
-# and a file's volume and index tell when two paths are the same file.
+# a file's volume and index tell when two paths are the same file, and the
+# agent pipe's owner tells who serves it.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
