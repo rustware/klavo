@@ -13,13 +13,7 @@ use super::signals::{self, Hold};
 use crate::Error;
 use crate::ops::{self, Ctx, Editing, SaveOutcome};
 use crate::term::clean_line;
-
-fn io(path: &Path, source: std::io::Error) -> Error {
-    Error::Io {
-        path: clean_line(&path.display().to_string()).into_owned(),
-        source,
-    }
-}
+use crate::workspace::io_error;
 
 /// The editor to run, split into words: `VISUAL`, else `EDITOR`, else `vi`
 /// (`notepad` on Windows).
@@ -78,12 +72,12 @@ impl TempCopy {
         let dir = tempfile::Builder::new()
             .prefix("klavo-")
             .tempdir()
-            .map_err(|e| io(&std::env::temp_dir(), e))?;
+            .map_err(|e| io_error(&std::env::temp_dir(), e))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
-                .map_err(|e| io(dir.path(), e))?;
+                .map_err(|e| io_error(dir.path(), e))?;
         }
         let file = dir.path().join(name);
         let copy = TempCopy {
@@ -97,10 +91,12 @@ impl TempCopy {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut f = options.open(&copy.file).map_err(|e| io(&copy.file, e))?;
+        let mut f = options
+            .open(&copy.file)
+            .map_err(|e| io_error(&copy.file, e))?;
         f.write_all(text.as_bytes())
             .and_then(|_| f.flush())
-            .map_err(|e| io(&copy.file, e))?;
+            .map_err(|e| io_error(&copy.file, e))?;
         Ok(copy)
     }
 
@@ -110,11 +106,12 @@ impl TempCopy {
 
     /// The file's text now, in a buffer that is wiped when dropped.
     pub fn read(&self) -> Result<Zeroizing<String>, Error> {
-        let mut f = File::open(&self.file).map_err(|e| io(&self.file, e))?;
-        let len = f.metadata().map_err(|e| io(&self.file, e))?.len() as usize;
+        let mut f = File::open(&self.file).map_err(|e| io_error(&self.file, e))?;
+        let len = f.metadata().map_err(|e| io_error(&self.file, e))?.len() as usize;
         // Sized once, so reading never leaves a copy behind in a freed buffer.
         let mut buf = Zeroizing::new(vec![0u8; len]);
-        f.read_exact(&mut buf).map_err(|e| io(&self.file, e))?;
+        f.read_exact(&mut buf)
+            .map_err(|e| io_error(&self.file, e))?;
         match String::from_utf8(std::mem::take(&mut *buf)) {
             Ok(text) => Ok(Zeroizing::new(text)),
             Err(e) => {

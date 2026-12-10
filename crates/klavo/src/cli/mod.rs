@@ -281,6 +281,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
     // Questions go to stderr and answers come from stdin: both must be a terminal.
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let labels = agent_labels(&unlock);
+    let mut terminal = prompt::TerminalPrompt::new(labels.clone());
     if interactive {
         unlock.on_sign(Box::new(move |i| {
             if let Some(label) = labels.get(i) {
@@ -288,7 +289,6 @@ fn run(cli: Cli) -> Result<i32, Error> {
             }
         }));
     }
-    let mut terminal = prompt::TerminalPrompt::new(agent_labels(&unlock));
     let mut none = NoPrompt;
     let prompt: &mut dyn Prompt = if interactive {
         &mut terminal
@@ -326,7 +326,7 @@ fn find_sops() -> Result<crate::sops::Sops, Error> {
 }
 
 /// What Klavo says before it downloads `sops`; `size` in bytes, 0 if unknown.
-pub(crate) fn download_line(version: &str, size: u64) -> String {
+fn download_line(version: &str, size: u64) -> String {
     if size == 0 {
         format!("Downloading sops {version} for Klavo (one time)…")
     } else {
@@ -552,9 +552,13 @@ pub(crate) fn you_line(ctx: &mut Ctx, st: &Status) -> String {
 fn you(ctx: &mut Ctx, st: &Status, via: bool) -> String {
     if let Some(me) = &st.me {
         let key = format!("ssh-ed25519 {}", me.key.key.fingerprint());
-        let agent = match agent_labels(ctx.unlock).get(me.key.agent) {
-            Some(label) if via => format!(" via {}", clean_line(label)),
-            _ => String::new(),
+        let agent = if via {
+            match agent_labels(ctx.unlock).get(me.key.agent) {
+                Some(label) => format!(" via {}", clean_line(label)),
+                None => String::new(),
+            }
+        } else {
+            String::new()
         };
         return match &me.name {
             Some(name) => format!("{} ({key}){agent}", clean_line(name)),

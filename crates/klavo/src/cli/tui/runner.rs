@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use super::app::Request;
+use crate::Error;
 use crate::cli::{dispatch, parse_command, render, set_value};
 use crate::ops::Ctx;
 use crate::term::clean_line;
@@ -40,13 +41,7 @@ pub fn perform(ctx: &mut Ctx, request: Request, cwd: &Path, pause: &mut dyn FnMu
         Request::Set { path, name, value } => {
             let args = ["set".to_string(), "--".into(), path.clone(), name.clone()];
             println!("$ {}", invocation_line(&args));
-            let code = match set_value(ctx, cwd, &path, &name, value) {
-                Ok(code) => code,
-                Err(e) => {
-                    eprintln!("{}", render::error(&e));
-                    1
-                }
-            };
+            let code = exit_code(set_value(ctx, cwd, &path, &name, value));
             println!();
             pause();
             vec![code]
@@ -62,13 +57,15 @@ fn run_one(ctx: &mut Ctx, list: &[String], cwd: &Path) -> i32 {
             return 2;
         }
     };
-    match dispatch(ctx, command, true, cwd) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("{}", render::error(&e));
-            1
-        }
-    }
+    exit_code(dispatch(ctx, command, true, cwd))
+}
+
+/// The exit code of a command, after printing its error if it failed.
+fn exit_code(result: Result<i32, Error>) -> i32 {
+    result.unwrap_or_else(|e| {
+        eprintln!("{}", render::error(&e));
+        1
+    })
 }
 
 #[cfg(test)]

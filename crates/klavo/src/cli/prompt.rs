@@ -3,6 +3,7 @@
 //! What counts as an answer is decided by pure functions over [`TermEvent`]s;
 //! the terminal code only turns key presses into events.
 
+use super::tui::screen::io_err;
 use crate::Error;
 use crate::key::FoundKey;
 use crate::prompt::Prompt;
@@ -157,13 +158,6 @@ pub(crate) fn scrub(events: &mut [TermEvent]) {
 pub(crate) fn scrub_timed(timed: &mut [(TermEvent, Duration)]) {
     for (e, _) in timed {
         scrub(std::slice::from_mut(e));
-    }
-}
-
-fn io_err(source: io::Error) -> Error {
-    Error::Io {
-        path: "the terminal".into(),
-        source,
     }
 }
 
