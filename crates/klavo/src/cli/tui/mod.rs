@@ -17,7 +17,7 @@ use ratatui::backend::CrosstermBackend;
 use self::app::{App, Input, Loaded, Request};
 use self::screen::{Crossterm, Guard, io_err};
 use super::signals::{self, Held, Hold};
-use super::{prompt, render, you_line};
+use super::{prompt, you_line};
 use crate::Error;
 use crate::ops::{self, Ctx};
 use crate::term::clean_line;
@@ -120,14 +120,15 @@ fn drop_typed_ahead() -> Result<(), Error> {
 fn look(ctx: &mut Ctx) -> (String, Loaded) {
     match ops::status(ctx) {
         Ok(st) => (you_line(ctx, &st), Loaded::Ready(st)),
-        Err(Error::NoSopsYaml) => (
-            "unknown: this repository has no .sops.yaml yet".into(),
-            Loaded::NoSopsYaml,
-        ),
-        Err(e) => (
-            "unknown: Klavo couldn't read the repository".into(),
-            Loaded::Failed(render::error(&e)),
-        ),
+        Err(e) => {
+            let loaded = Loaded::from_error(&e);
+            let you = match loaded {
+                Loaded::NoSopsYaml => "unknown: this repository has no .sops.yaml yet",
+                Loaded::NoKlavoSection => "unknown: this .sops.yaml isn't set up for Klavo yet",
+                _ => "unknown: Klavo couldn't read the repository",
+            };
+            (you.into(), loaded)
+        }
     }
 }
 

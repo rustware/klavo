@@ -10,11 +10,13 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use zeroize::Zeroizing;
 
+use crate::Error;
 use crate::cli::prompt::{
     MAX_EVENTS, MIN_ENTER_GAP, TermEvent, confirm_answer, read_secret_line, scrub, scrub_timed,
     settle,
 };
-use crate::cli::render::state_word;
+use crate::cli::render::{self, state_word};
+use crate::files::FileState;
 use crate::ops::Status;
 use crate::term::{clean_line, is_unsafe};
 
@@ -26,8 +28,21 @@ const TEXT_LIMIT: usize = 4096;
 pub enum Loaded {
     Ready(Status),
     NoSopsYaml,
+    /// A `.sops.yaml` that isn't set up for Klavo yet.
+    NoKlavoSection,
     /// An error, already rendered for the screen.
     Failed(String),
+}
+
+impl Loaded {
+    /// What the view shows when it couldn't read the repository's status.
+    pub fn from_error(e: &Error) -> Loaded {
+        match e {
+            Error::NoSopsYaml => Loaded::NoSopsYaml,
+            Error::NoKlavoSection => Loaded::NoKlavoSection,
+            e => Loaded::Failed(render::error(e)),
+        }
+    }
 }
 
 /// One thing the person did.
@@ -112,9 +127,11 @@ pub enum Dialog {
         items: Vec<(String, bool)>,
         cursor: usize,
     },
-    /// A question answered by a typed `y` and Enter.
+    /// A question answered by a typed `y` and Enter; `typed` is what was
+    /// typed so far (pasted text is not shown).
     Confirm {
         text: String,
+        typed: String,
     },
     /// A hidden value; `len` is how many characters to draw as dots.
     Secret {
@@ -351,6 +368,32 @@ impl App {
         })
     }
 
+    /// Whether nothing needs attention: no file, and no person who has to
+    /// onboard.
+    pub fn up_to_date(&self) -> bool {
+        self.status().is_none_or(|s| !s.needs_attention())
+    }
+
+    /// The people who have to run `klavo onboard` before `sync` encrypts
+    /// anything, safe to print.
+    pub fn needs_onboard(&self) -> Vec<String> {
+        self.status()
+            .map(|s| s.unproven.iter().map(|n| safe(n)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether some file is one `sync` re-encrypts.
+    pub fn sync_helps(&self) -> bool {
+        self.status().is_some_and(|s| {
+            s.files.iter().any(|f| {
+                matches!(
+                    f.state,
+                    FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. }
+                )
+            })
+        })
+    }
+
     fn clamp(&mut self) {
         let (m, f) = (self.member_names().len(), self.file_paths().len());
         self.member_sel = self.member_sel.min(m.saturating_sub(1));
@@ -479,7 +522,7 @@ impl App {
             _ => {}
         }
         match &self.loaded {
-            Loaded::NoSopsYaml => {
+            Loaded::NoSopsYaml | Loaded::NoKlavoSection => {
                 return (code == KeyCode::Char('i'))
                     .then(|| run(&["init"]))
                     .flatten();
@@ -526,9 +569,10 @@ impl App {
                     self.dialog = Some(Dialog::Confirm {
                         text: format!(
                             "Remove {} from every group and from .sops.yaml? Klavo commits the \
-                             change on a new branch. Type y, then Enter.",
+                             change on a new branch and pushes it. Type y, then Enter.",
                             safe(&name)
                         ),
+                        typed: String::new(),
                     });
                     self.events = Vec::with_capacity(MAX_EVENTS);
                     self.flow = Flow::Remove { name };
@@ -636,16 +680,22 @@ impl App {
                     None
                 }
             },
-            Dialog::Confirm { text } => {
+            Dialog::Confirm { text, mut typed } => {
                 let event = match code {
                     KeyCode::Enter => {
                         return self.confirm_done(gap);
                     }
-                    KeyCode::Char(c) if typed(mods) => TermEvent::Key(c),
-                    KeyCode::Backspace => TermEvent::Backspace,
+                    KeyCode::Char(c) if self::typed(mods) => {
+                        add_text(&mut typed, c.encode_utf8(&mut [0; 4]));
+                        TermEvent::Key(c)
+                    }
+                    KeyCode::Backspace => {
+                        typed.pop();
+                        TermEvent::Backspace
+                    }
                     _ => TermEvent::Other,
                 };
-                self.dialog = Some(Dialog::Confirm { text });
+                self.dialog = Some(Dialog::Confirm { text, typed });
                 self.push_event(event, gap);
                 None
             }
@@ -815,6 +865,14 @@ impl App {
         match flow {
             Flow::Remove { name } if yes => {
                 Some(Request::Commands(vec![args(&["remove", "--", &name])]))
+            }
+            Flow::Remove { name } => {
+                self.message(&format!(
+                    "Not removed: {} stays. Only y, typed and followed by Enter, confirms; \
+                     press d to try again.",
+                    safe(&name)
+                ));
+                None
             }
             _ => None,
         }

@@ -135,15 +135,29 @@ fn header_shows_repo_you_and_attention() {
     assert!(t.contains("Klavo · repo"), "{t}");
     assert!(t.contains("You: ana (ssh-ed25519 SHA256:x)"), "{t}");
     assert!(t.contains("1 file needs attention: press s to sync"), "{t}");
+    let needs_sync = FileState::NeedsSync {
+        rules_differ: false,
+    };
     let many = status_with(
+        &["ana"],
+        vec![
+            file("a", "default", FileState::Plaintext),
+            file("b", "default", needs_sync),
+        ],
+    );
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(many), false);
+    assert!(text(&a, 100, 30).contains("2 files need attention: press s to sync"));
+    // `sync` refuses a file that isn't encrypted: it isn't offered.
+    let plain = status_with(
         &["ana"],
         vec![
             file("a", "default", FileState::Plaintext),
             file("b", "default", FileState::Plaintext),
         ],
     );
-    let a = App::new("r".into(), "y".into(), Loaded::Ready(many), false);
-    assert!(text(&a, 100, 30).contains("2 files need attention: press s to sync"));
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(plain), false);
+    let line = render(&a, 100, 30)[2].clone();
+    assert!(line.starts_with("2 files need attention "), "{line}");
     let ok = status_with(&["ana"], Vec::new());
     let a = App::new("r".into(), "y".into(), Loaded::Ready(ok), false);
     assert!(text(&a, 100, 30).contains("Everything is up to date."));
@@ -452,4 +466,68 @@ fn states_are_shown_whole_when_there_is_room() {
     let t = text(&a, 160, 30);
     assert!(t.contains("has recipients Klavo doesn't know"), "{t}");
     assert!(t.contains("secrets/a.yaml"), "{t}");
+}
+
+#[test]
+fn people_who_need_to_onboard_are_named() {
+    let mut s = status_with(
+        &["ana", "bob"],
+        vec![file("secrets/a.yaml", "default", FileState::UpToDate)],
+    );
+    s.unproven = vec!["b\x1bob".into()];
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    let lines = render(&a, 120, 30);
+    let line = &lines[2];
+    assert!(!line.contains("Everything is up to date."), "{line}");
+    assert!(line.contains("b\\u{1B}ob"), "{line}");
+    assert!(line.contains("klavo onboard"), "{line}");
+    assert!(!line.contains("press s"), "{line}");
+
+    // `sync` refuses until they have onboarded.
+    let mut s = status_with(&["ana", "bob"], two_files());
+    s.unproven = vec!["bob".into(), "ana".into()];
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    let line = render(&a, 160, 30)[2].clone();
+    assert!(
+        line.starts_with(
+            "bob, ana need to run klavo onboard; 1 file needs attention: press s to sync once they have"
+        ),
+        "{line}"
+    );
+}
+
+#[test]
+fn sync_is_offered_only_for_what_it_fixes() {
+    let unreadable = FileState::Unreadable {
+        reason: "bad".into(),
+    };
+    let s = status_with(
+        &["ana"],
+        vec![file("secrets/a.yaml", "default", unreadable)],
+    );
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    let line = render(&a, 120, 30)[2].clone();
+    assert!(line.contains("1 file needs attention"), "{line}");
+    assert!(!line.contains("press s to sync"), "{line}");
+}
+
+#[test]
+fn a_sops_yaml_without_klavo_offers_init_on_screen() {
+    let a = App::new("r".into(), "y".into(), Loaded::NoKlavoSection, false);
+    let t = text(&a, 120, 20);
+    assert!(
+        t.contains("This .sops.yaml isn't set up for Klavo yet. Press i to set up Klavo here (klavo init), or q to quit."),
+        "{t}"
+    );
+    assert!(t.contains("i init"), "{t}");
+}
+
+#[test]
+fn removal_dialog_shows_what_is_typed() {
+    let mut a = app();
+    a.key(key('d'));
+    type_all(&mut a, "ye");
+    let t = text(&a, 100, 30);
+    assert!(t.contains("pushes it"), "{t}");
+    assert!(t.contains("> ye"), "{t}");
 }

@@ -22,6 +22,9 @@ const KEYS: &str = "o onboard  w whoami  a add  g groups  d remove  s sync  e ed
 const NO_SOPS_YAML: &str = "This repository has no .sops.yaml yet. Press i to set up Klavo here \
                             (klavo init), or q to quit.";
 
+const NO_KLAVO_SECTION: &str = "This .sops.yaml isn't set up for Klavo yet. Press i to set up Klavo \
+                                here (klavo init), or q to quit.";
+
 const DIALOG_WIDTH: u16 = 72;
 
 /// What each key does, as the command it runs.
@@ -37,7 +40,7 @@ const HELP: &[(&str, &str)] = &[
     ("v", "set: klavo set"),
     ("n", "new group: klavo group add"),
     ("r", "reload: look at the repository again"),
-    ("i", "init: klavo init, when there is no .sops.yaml"),
+    ("i", "init: klavo init, when Klavo isn't set up here yet"),
     ("q", "quit"),
     ("Tab", "switch panes; ↑/↓ or j/k move"),
 ];
@@ -118,7 +121,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let look = Look { color: app.color() };
     let keys = match app.loaded() {
         Loaded::Ready(_) => KEYS,
-        Loaded::NoSopsYaml => "i init  ? help  q quit",
+        Loaded::NoSopsYaml | Loaded::NoKlavoSection => "i init  ? help  q quit",
         Loaded::Failed(_) => "r reload  w whoami  ? help  q quit",
     };
     let keys_height = width(keys).div_ceil(usize::from(area.width)).clamp(1, 3) as u16;
@@ -149,6 +152,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let text = Paragraph::new(NO_SOPS_YAML).wrap(Wrap { trim: false });
             frame.render_widget(text, body);
         }
+        Loaded::NoKlavoSection => {
+            let text = Paragraph::new(NO_KLAVO_SECTION).wrap(Wrap { trim: false });
+            frame.render_widget(text, body);
+        }
         Loaded::Failed(text) => {
             let mut lines: Vec<Line> = text.lines().map(|l| Line::from(safe(l))).collect();
             lines.push(Line::default());
@@ -166,17 +173,30 @@ fn attention_line<'a>(app: &App, look: &Look) -> Line<'a> {
     if !matches!(app.loaded(), Loaded::Ready(_)) {
         return Line::default();
     }
-    match app.attention() {
-        0 => Line::styled("Everything is up to date.", look.fg(Color::Green)),
-        1 => Line::styled(
-            "1 file needs attention: press s to sync",
-            look.fg(Color::Yellow),
-        ),
-        n => Line::styled(
-            format!("{n} files need attention: press s to sync"),
-            look.fg(Color::Yellow),
-        ),
+    if app.up_to_date() {
+        return Line::styled("Everything is up to date.", look.fg(Color::Green));
     }
+    let people = app.needs_onboard();
+    let mut parts = Vec::new();
+    match people.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("{one} needs to run klavo onboard")),
+        many => parts.push(format!("{} need to run klavo onboard", many.join(", "))),
+    }
+    let files = match app.attention() {
+        0 => None,
+        1 => Some("1 file needs attention".to_string()),
+        n => Some(format!("{n} files need attention")),
+    };
+    if let Some(files) = files {
+        parts.push(match (app.sync_helps(), people.is_empty()) {
+            (true, true) => format!("{files}: press s to sync"),
+            // `sync` refuses until everyone has onboarded.
+            (true, false) => format!("{files}: press s to sync once they have"),
+            (false, _) => files,
+        });
+    }
+    Line::styled(parts.join("; "), look.fg(Color::Yellow))
 }
 
 /// The first row to show so the selected one is in view and, where there is
@@ -439,9 +459,12 @@ fn draw_dialog(frame: &mut Frame, body: Rect, dialog: &Dialog) {
             hint("Space ticks, Enter accepts, Esc cancels"),
             Some(*cursor),
         ),
-        Dialog::Confirm { text } => (
+        Dialog::Confirm { text, typed } => (
             "Are you sure?".into(),
-            text.lines().map(|l| Line::from(safe(l))).collect(),
+            text.lines()
+                .map(|l| Line::from(safe(l)))
+                .chain([Line::from(format!("> {}▌", safe(typed)))])
+                .collect(),
             hint("Esc cancels"),
             None,
         ),

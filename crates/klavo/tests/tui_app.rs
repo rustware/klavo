@@ -286,17 +286,25 @@ fn remove_needs_a_typed_y() {
     a.key(code(KeyCode::Down));
     a.key(key('d'));
     match a.dialog() {
-        Some(Dialog::Confirm { text }) => assert!(text.contains("Remove bob")),
+        Some(Dialog::Confirm { text, .. }) => {
+            assert!(text.contains("Remove bob"), "{text}");
+            assert!(
+                text.contains("commits the change on a new branch and pushes it"),
+                "{text}"
+            );
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(a.key(Input::Paste("y\n".into())), None);
     assert_eq!(a.key(code(KeyCode::Enter)), None);
-    assert!(a.dialog().is_none());
+    assert!(matches!(a.dialog(), Some(Dialog::Message(_))));
+    a.key(code(KeyCode::Esc));
 
     a.key(key('d'));
     a.key(key('y'));
     assert_eq!(a.key(fast(KeyCode::Enter)), None);
-    assert!(a.dialog().is_none());
+    assert!(matches!(a.dialog(), Some(Dialog::Message(_))));
+    a.key(code(KeyCode::Esc));
 
     a.key(key('d'));
     a.key(key('y'));
@@ -304,6 +312,30 @@ fn remove_needs_a_typed_y() {
         a.key(code(KeyCode::Enter)),
         cmds(&[&["remove", "--", "bob"]])
     );
+}
+
+#[test]
+fn remove_echoes_the_answer_and_says_when_nothing_was_removed() {
+    let mut a = app();
+    a.key(code(KeyCode::Down));
+    a.key(key('d'));
+    type_all(&mut a, "yez");
+    a.key(code(KeyCode::Backspace));
+    a.key(key('s'));
+    match a.dialog() {
+        Some(Dialog::Confirm { typed, .. }) => assert_eq!(typed, "yes"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(a.key(code(KeyCode::Enter)), None);
+    match a.dialog() {
+        Some(Dialog::Message(m)) => assert!(m.contains("Not removed"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    // Esc cancels without a word.
+    a.key(code(KeyCode::Esc));
+    a.key(key('d'));
+    a.key(code(KeyCode::Esc));
+    assert!(a.dialog().is_none());
 }
 
 #[test]
@@ -519,4 +551,25 @@ fn burst_text_is_kept_but_its_enter_waits() {
         a.key(code(KeyCode::Enter)),
         cmds(&[&["edit", "--", "secrets/x.yaml"]])
     );
+}
+
+#[test]
+fn a_sops_yaml_without_klavo_offers_init() {
+    use klavo::Error;
+    assert!(matches!(
+        Loaded::from_error(&Error::NoKlavoSection),
+        Loaded::NoKlavoSection
+    ));
+    assert!(matches!(
+        Loaded::from_error(&Error::NoSopsYaml),
+        Loaded::NoSopsYaml
+    ));
+    assert!(matches!(
+        Loaded::from_error(&Error::Cancelled),
+        Loaded::Failed(_)
+    ));
+    let mut a = App::new("repo".into(), "ana".into(), Loaded::NoKlavoSection, false);
+    assert_eq!(a.key(key('s')), None);
+    assert_eq!(a.key(key('i')), cmds(&[&["init"]]));
+    assert_eq!(a.key(key('q')), Some(Request::Quit));
 }

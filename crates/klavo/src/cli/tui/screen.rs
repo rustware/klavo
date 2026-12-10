@@ -85,13 +85,12 @@ impl Term for Crossterm {
         // Marked first, so a failure or panic part way is still undone.
         ACTIVE.store(true, Ordering::SeqCst);
         enable_raw_mode().map_err(io_err)?;
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableBracketedPaste,
-            Hide
-        )
-        .map_err(io_err)
+        let mut out = io::stdout();
+        execute!(out, EnterAlternateScreen).map_err(io_err)?;
+        // Without bracketed paste (a legacy console) pastes are caught by
+        // their timing instead.
+        let _ = execute!(out, EnableBracketedPaste);
+        execute!(out, Hide).map_err(io_err)
     }
 
     fn leave(&mut self) -> Result<(), Error> {
@@ -106,9 +105,12 @@ fn restore() -> Result<(), Error> {
         return Ok(());
     }
     let mut out = io::stdout();
+    let show = execute!(out, Show);
+    // Bracketed paste may never have been on (a legacy console): failing to
+    // turn it off is not a failure.
+    let _ = execute!(out, DisableBracketedPaste);
     let steps = [
-        execute!(out, Show),
-        execute!(out, DisableBracketedPaste),
+        show,
         execute!(out, LeaveAlternateScreen),
         disable_raw_mode(),
     ];
