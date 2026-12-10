@@ -7,18 +7,18 @@
 //! key (decrypt, then encrypt). Paths in the plan are as git lists them:
 //! clean them before showing them.
 
-use age::x25519::Identity;
 use klavo_sops::{Entry, Format, Metadata, Node, PlainDoc, Rules};
 
 use super::Ctx;
 use super::config_change::{SOPS_YAML, ensure_clean, publish};
 use super::crypt::{self, Plain, Refused, Rekey};
+use super::mine::Mine;
 use crate::Error;
 use crate::agent::AgentKey;
 use crate::config::{Klavo, SopsYaml};
 use crate::files::{self, FileState, effective_rules};
 use crate::git::{Change, FormerMember, Git, Published};
-use crate::sops::{AgeKeys, SopsFailure};
+use crate::sops::SopsFailure;
 use crate::term::clean_line;
 use crate::workspace::Workspace;
 
@@ -348,22 +348,8 @@ struct Prepared {
     /// The group's member keys, in member order.
     members: Vec<String>,
     rules: Rules,
-}
-
-/// Your keys, once a file needs them.
-struct Mine {
-    /// Your age public keys.
-    public: Vec<String>,
-    keys: AgeKeys,
-}
-
-impl Mine {
-    fn of(ids: &[Identity]) -> Mine {
-        Mine {
-            public: ids.iter().map(|i| i.to_public().to_string()).collect(),
-            keys: AgeKeys::from_identities(ids),
-        }
-    }
+    /// The file's age recipients now.
+    have: Vec<String>,
 }
 
 /// Refuses to encrypt for anyone while a person's entry has no salt, or no
@@ -391,6 +377,8 @@ struct Survey {
     plan: SyncPlan,
     /// Per planned file (same order), what re-encrypting it needs.
     prepared: Vec<Prepared>,
+    /// Who committed versions of `.sops.yaml` listed.
+    former: Vec<FormerMember>,
 }
 
 /// The up-to-date files of Klavo's groups that git reports as changed and
@@ -548,19 +536,19 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         }
         let mine = match &mut mine {
             Some(mine) => mine,
-            none => none.insert(Mine::of(&ctx.unlock.identities(
-                &roster.klavo.people,
-                ctx.key,
-                &mut *ctx.prompt,
-            )?)),
+            none => none.insert(Mine::new(
+                ctx.unlock
+                    .identities(&roster.klavo.people, ctx.key, &mut *ctx.prompt)?,
+                Some(roster.former.clone()),
+            )),
         };
-        if !have.iter().any(|k| mine.public.contains(k)) {
+        if !mine.can_read(ctx, &roster.klavo.people, &have)? {
             out.unreadable.push(path);
             continue;
         }
         if rules_change {
             let sops = ctx.sops.get()?;
-            let plain = match crypt::decrypt(sops, format, &text, &mine.keys) {
+            let plain = match crypt::decrypt(sops, format, &text, mine.keys()) {
                 Ok(plain) => plain,
                 Err(Refused::Sops(SopsFailure::NotARecipient)) => {
                     out.unreadable.push(path);
@@ -605,6 +593,7 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
                 text,
                 members: t.members,
                 rules: t.rules,
+                have,
             },
         ));
     }
@@ -616,6 +605,7 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
     Ok(Survey {
         plan: out,
         prepared,
+        former: roster.former,
     })
 }
 
@@ -712,6 +702,7 @@ pub fn apply(
     let Survey {
         plan: now,
         prepared,
+        former,
     } = survey(ctx, no_commit)?;
     if now != *plan {
         return Err(Error::PlanChanged);
@@ -719,22 +710,27 @@ pub fn apply(
 
     // Everything is encrypted before anything is written.
     let people = load(ctx)?.1.people;
-    let mut keys: Option<AgeKeys> = None;
+    let mut mine: Option<Mine> = None;
     let mut texts: Vec<(&str, String)> = Vec::with_capacity(paths.len());
     for (f, job) in now.files.iter().zip(&prepared) {
         let Some(rotate) = writes(f, drop_unknown) else {
             continue;
         };
         let fail = |reason: String| failed(&[], &f.path, reason);
-        let sops = ctx.sops.get()?;
-        let keys = match &mut keys {
-            Some(keys) => keys,
-            none => none.insert(AgeKeys::from_identities(&ctx.unlock.identities(
-                &people,
-                ctx.key,
-                &mut *ctx.prompt,
-            )?)),
+        // `sops` may have to be downloaded: that comes before any approval.
+        ctx.sops.get()?;
+        let mine = match &mut mine {
+            Some(mine) => mine,
+            none => none.insert(Mine::new(
+                ctx.unlock.identities(&people, ctx.key, &mut *ctx.prompt)?,
+                Some(former.clone()),
+            )),
         };
+        // The plan holds only files one of your keys can read; this adds
+        // your previous key for a file that needs it.
+        mine.can_read(ctx, &people, &job.have)?;
+        let keys = mine.keys();
+        let sops = ctx.sops.get()?;
         let mut recipients = job.members.clone();
         if !drop_unknown {
             recipients.extend(f.unknown.iter().cloned());

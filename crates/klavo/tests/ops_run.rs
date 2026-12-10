@@ -620,3 +620,40 @@ fn run_resolves_sops_before_asking_for_keys() {
     assert!(err.to_string().contains("sops was asked for"), "{err}");
     assert_eq!(calls.lock().unwrap().sign, 0);
 }
+
+/// After `klavo onboard` listed a new age key for ana, `run` still reads
+/// the files only her previous key is a recipient of (until a sync), with
+/// that key from git's history.
+#[test]
+fn run_reads_with_your_previous_key_after_a_new_key() {
+    let fx = Fx::new();
+    fx.put(
+        "secrets/ops/a.yaml",
+        Format::Yaml,
+        "S: ops\n",
+        &["ana", "ci"],
+    );
+    fx.repo.git(&["add", "-A"]);
+    fx.repo.git(&["commit", "-m", "files"]);
+    let ws = Workspace::find(fx.repo.path()).unwrap();
+    let (a, _) = agent_with(vec![seeded_key(1)]);
+    let mut unlock = Unlock::new(vec![a], vec![], vec![], false);
+    let mut ctx = Ctx {
+        ws: &ws,
+        unlock: &mut unlock,
+        prompt: &mut NoPrompt,
+        key: None,
+        now: time::OffsetDateTime::UNIX_EPOCH,
+        sops: &mut LazySops::ready(common::sops()),
+    };
+    klavo::ops::onboard(&mut ctx, &[], None, false, true).unwrap();
+
+    let env = fx.env(&["ops"]).unwrap();
+    assert_eq!(var(&env, "S"), Some("ops"));
+    let note = env
+        .notes
+        .iter()
+        .find(|n| n.contains("secrets/ops/a.yaml"))
+        .expect("a note names the file");
+    assert!(note.contains("klavo sync"), "{note}");
+}

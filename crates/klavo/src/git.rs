@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 
 use crate::Error;
 use crate::config::SopsYaml;
+use crate::key::Salt;
 use crate::term;
 use crate::workspace::Workspace;
 
@@ -112,6 +113,8 @@ pub struct FormerMember {
     pub age: String,
     /// A person's SSH key (`ssh-ed25519 AAAA…`); `None` for a machine.
     pub ssh: Option<String>,
+    /// The salt of a person's entry, if it had one.
+    pub salt: Option<Salt>,
 }
 
 pub struct Git<'a> {
@@ -205,7 +208,7 @@ impl<'a> Git<'a> {
 
     /// Every age key listed for a person or machine in any committed
     /// version of `.sops.yaml` reachable from HEAD, newest version first,
-    /// once per key. Versions that don't parse or have no `klavo:` section
+    /// once per key, as the newest version that lists it has it. Versions that don't parse or have no `klavo:` section
     /// are skipped. Empty before the first commit.
     pub fn former_members(&self) -> Result<Vec<FormerMember>, Error> {
         let mut former: Vec<FormerMember> = Vec::new();
@@ -231,14 +234,15 @@ impl<'a> Git<'a> {
             let listed = klavo
                 .people
                 .iter()
-                .map(|p| (&p.name, &p.age, Some(&p.ssh)))
-                .chain(klavo.machines.iter().map(|m| (&m.name, &m.age, None)));
-            for (name, age, ssh) in listed {
+                .map(|p| (&p.name, &p.age, Some(&p.ssh), p.salt.as_ref()))
+                .chain(klavo.machines.iter().map(|m| (&m.name, &m.age, None, None)));
+            for (name, age, ssh, salt) in listed {
                 if !former.iter().any(|f| &f.age == age) {
                     former.push(FormerMember {
                         name: name.clone(),
                         age: age.clone(),
                         ssh: ssh.cloned(),
+                        salt: salt.cloned(),
                     });
                 }
             }

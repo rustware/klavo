@@ -12,9 +12,10 @@ use zeroize::Zeroizing;
 
 use super::Ctx;
 use super::crypt::{self, Refused};
+use super::mine::Mine;
 use crate::Error;
 use crate::files::{self, FileState};
-use crate::sops::{AgeKeys, SopsFailure};
+use crate::sops::SopsFailure;
 use crate::suggest;
 use crate::term::clean_line;
 
@@ -299,8 +300,8 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
     let ids = ctx
         .unlock
         .identities(&klavo.people, ctx.key, &mut *ctx.prompt)?;
-    let mine: Vec<String> = ids.iter().map(|i| i.to_public().to_string()).collect();
-    let keys = AgeKeys::from_identities(&ids);
+    let mut keys = Mine::new(ids, None);
+    let mine: Vec<String> = keys.public().to_vec();
     let is_mine = |group: &str| klavo.recipients(group).iter().any(|r| mine.contains(r));
     let you = klavo
         .people
@@ -389,11 +390,14 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             )
         })?;
         let format = file.format;
+        // A file still encrypted only for your previous age key (after
+        // `klavo onboard` listed a new one) is read with that key.
+        keys.can_read(ctx, &klavo.people, &file.recipients)?;
         let sops = match &sops {
             Some(sops) => sops,
             None => ctx.sops.get()?,
         };
-        let plain = match crypt::decrypt(sops, format, &text, &keys) {
+        let plain = match crypt::decrypt(sops, format, &text, keys.keys()) {
             Ok(plain) => plain,
             // The file changed since it was looked at.
             Err(Refused::NonAge { unchecked_syntax }) => {
