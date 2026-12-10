@@ -23,7 +23,15 @@ Delete the exported file when you're done: as long as it exists, the key is on y
 
 ## Switching password managers
 
-Move the same SSH key to the new password manager (export it from the old one, import it into the new one) and you keep the same age key, because the salt stays in the repository. If you create a new key instead, onboard again with it: run `klavo onboard --key <new key's fingerprint> --name <your listed name>`, which replaces your keys in `.sops.yaml`, and have a teammate run `klavo sync` on your branch. `klavo key list` shows the fingerprint (`SHA256:…`). Klavo finds your entry by your SSH key, so with a new key it needs the name. While the old key is still in an agent that Klavo can reach, it picks the old key, the one `.sops.yaml` lists, unless `--key` names the new one; you can also remove the old key from your agents first. (If you're the only person in a group, add a teammate to it first: nobody else can re-encrypt that group's files for your new key.)
+Move the same SSH key to the new password manager (export it from the old one, import it into the new one) and you keep the same age key, because the salt stays in the repository.
+
+If you create a new key instead, onboard again with it:
+
+1. Find the new key's fingerprint (`SHA256:…`) with `klavo key list`.
+2. Run `klavo onboard --key <fingerprint> --name <your listed name>`. It replaces your keys in `.sops.yaml` on a new branch.
+3. A teammate runs `klavo sync` on that branch.
+
+Both options matter. Klavo finds your entry by your SSH key, so with a new key it needs your name. And while an agent still holds the old key, Klavo picks that one, because `.sops.yaml` lists it, unless `--key` names the new one. (Removing the old key from your agents first works too.) If you're the only person in a group, add a teammate to it first: nobody else can re-encrypt that group's files for your new key.
 
 ## A lost SSH key
 
@@ -52,7 +60,7 @@ It picks a new salt, so you get a new age key from the same SSH key. In the same
 
 Someone may have your SSH key. With it and your salt, which isn't secret, they can derive your age key. If you're the only person in a group, add a teammate to it first (see [Working as a team](team.md#onboarding-a-teammate-in-one-pull-request)), or nobody can re-encrypt its files for your new key.
 
-1. Create a new SSH key, find its fingerprint with `klavo key list`, and run `klavo onboard --key <fingerprint> --name <your listed name>`. Without `--key`, Klavo picks the old key while an agent still holds it, because `.sops.yaml` lists that one, and `onboard` changes nothing. It replaces your keys in `.sops.yaml` on a new branch.
+1. Create a new SSH key, find its fingerprint with `klavo key list`, and run `klavo onboard --key <fingerprint> --name <your listed name>`. It replaces your keys in `.sops.yaml` on a new branch. (Without `--key`, Klavo would pick the old key, which an agent still holds and `.sops.yaml` lists, and change nothing.)
 2. A teammate runs `klavo sync` on that branch and checks the new fingerprint with you. Your old key loses access and the files get new data keys.
 3. Merge the pull request.
 
