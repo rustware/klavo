@@ -4,6 +4,7 @@ use age::x25519::Identity;
 use std::path::Path;
 
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
+use klavo::key::Salt;
 use klavo::sops::{AgeKeys, SopsFailure};
 use klavo_sops::{Format, Rules};
 
@@ -44,6 +45,7 @@ pub fn team() -> Team {
     let mut klavo = Klavo::new();
     klavo
         .add_person(Person {
+            salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
             name: "ana".into(),
             ssh,
             age: Team::pub_of(&ana),

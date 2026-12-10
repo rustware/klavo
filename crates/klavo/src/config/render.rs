@@ -45,6 +45,9 @@ pub fn klavo_lines(k: &Klavo) -> Vec<String> {
             out.push(format!("    {}:", p.name));
             out.push(format!("      ssh: {}", p.ssh));
             out.push(format!("      age: {}", p.age));
+            if let Some(salt) = &p.salt {
+                out.push(format!("      salt: {salt}"));
+            }
             if let Some(proof) = &p.proof {
                 out.push(format!("      proof: {}", scalar(proof)));
             }

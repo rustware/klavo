@@ -4,6 +4,7 @@
 mod choose;
 mod derive;
 mod env;
+mod salt;
 
 pub use choose::{Choice, FoundKey, choose, verify};
 
@@ -13,3 +14,4 @@ pub use derive::{
     verify_proof,
 };
 pub use env::{env_identities, user_config_dir};
+pub use salt::Salt;

@@ -191,13 +191,18 @@ fn whoami_and_key_commands() {
     let ana = Person::new(repo.path(), 1);
     let who = ana.klavo_ok(&["whoami", "--name", "ana"], "");
     assert!(who.stdout.starts_with("ana ssh-ed25519 "), "{}", who.stdout);
-    // name, ssh-ed25519, key, age key, proof: one line to paste.
+    // name, ssh-ed25519, key, age key, salt, proof: one line to paste.
     assert_eq!(who.stdout.lines().count(), 1, "{}", who.stdout);
     let parts: Vec<&str> = who.stdout.split_whitespace().collect();
-    assert_eq!(parts.len(), 5, "{}", who.stdout);
+    assert_eq!(parts.len(), 6, "{}", who.stdout);
     assert!(parts[3].starts_with("age1"), "{}", who.stdout);
+    assert!(
+        klavo::key::Salt::parse(parts[4]).is_some(),
+        "{}",
+        who.stdout
+    );
     // The base64 of an OpenSSH signature (`SSHSIG…`).
-    assert!(parts[4].starts_with("U1NIU0lH"), "{}", who.stdout);
+    assert!(parts[5].starts_with("U1NIU0lH"), "{}", who.stdout);
     let list = ana.klavo_ok(&["key", "list"], "");
     assert!(list.stdout.contains("SHA256:"), "{}", list.stdout);
     assert!(list.stdout.contains("key-1"), "{}", list.stdout);

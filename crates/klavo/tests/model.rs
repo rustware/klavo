@@ -4,6 +4,7 @@ use common::fake_agent::seeded_key;
 use klavo::Error;
 use klavo::agent::AgentKey;
 use klavo::config::{Group, Klavo, Machine, Person};
+use klavo::key::Salt;
 
 fn ssh(seed: u8) -> String {
     let k = seeded_key(seed);
@@ -20,11 +21,26 @@ fn age_key() -> String {
 
 fn person(name: &str, seed: u8) -> Person {
     Person {
+        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         ssh: ssh(seed),
         age: age_key(),
         proof: None,
     }
+}
+
+#[test]
+fn proven_needs_a_salt() {
+    let key = seeded_key(1);
+    let age = age_key();
+    let mut p = person("ana", 1);
+    p.ssh = ssh(1);
+    p.age = age.clone();
+    p.proof = Some(common::fake_agent::proof(&key, &age));
+    p.salt = None;
+    assert!(!p.proven());
+    p.salt = Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap());
+    assert!(p.proven());
 }
 
 fn group(name: &str, paths: &[&str], members: &[&str]) -> Group {

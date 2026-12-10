@@ -133,3 +133,52 @@ fn not_yaml_is_error() {
         Err(Error::SopsYaml { .. })
     ));
 }
+
+fn with_salt(line: &str) -> String {
+    let text = fixture("managed.yaml");
+    let at = text.find("      age:").expect("an entry with an age line");
+    let end = at + text[at..].find('\n').unwrap() + 1;
+    let mut out = text.clone();
+    out.insert_str(end, &format!("{line}\n"));
+    out
+}
+
+#[test]
+fn salt_is_read() {
+    let k = SopsYaml::parse(&with_salt("      salt: AAECAwQFBgcICQoLDA0ODw"))
+        .unwrap()
+        .klavo()
+        .unwrap()
+        .clone();
+    let salts: Vec<_> = k.people.iter().map(|p| p.salt.clone()).collect();
+    assert_eq!(
+        salts[0].as_ref().map(|s| s.as_str()),
+        Some("AAECAwQFBgcICQoLDA0ODw")
+    );
+    // The other entries have none.
+    assert!(salts[1..].iter().all(Option::is_none), "{salts:?}");
+    let plain = SopsYaml::parse(&fixture("managed.yaml")).unwrap();
+    assert!(
+        plain
+            .klavo()
+            .unwrap()
+            .people
+            .iter()
+            .all(|p| p.salt.is_none())
+    );
+}
+
+#[test]
+fn malformed_salt_is_refused_by_name() {
+    let text = with_salt("      salt: abc");
+    let name = SopsYaml::parse(&fixture("managed.yaml"))
+        .unwrap()
+        .klavo()
+        .unwrap()
+        .people[0]
+        .name
+        .clone();
+    let err = SopsYaml::parse(&text).unwrap_err().to_string();
+    assert!(err.contains(&name), "{err}");
+    assert!(err.contains("isn't a Klavo salt"), "{err}");
+}

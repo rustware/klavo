@@ -7,7 +7,7 @@ use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Person, SopsYaml};
 use klavo::files::FileState;
-use klavo::key::derive;
+use klavo::key::{Salt, derive};
 use klavo::ops::{self, Ctx};
 use klavo::prompt::NoPrompt;
 use klavo::unlock::Unlock;
@@ -37,6 +37,7 @@ fn person(name: &str, seed: u8) -> Person {
     let (mut a, _) = agent_with(vec![key.clone()]);
     let derived = derive(&mut a, &agent_key(&key)).unwrap();
     Person {
+        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,

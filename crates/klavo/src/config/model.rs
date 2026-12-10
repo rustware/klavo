@@ -16,14 +16,19 @@ pub struct Person {
     /// The SSH key's signature of the age key, as one line of base64 (see
     /// [`crate::key::sign_proof`]). `None` when the entry has none.
     pub proof: Option<String>,
+    /// The random salt of the entry. `None` when the entry has none.
+    pub salt: Option<crate::key::Salt>,
 }
 
 impl Person {
-    /// Whether the entry's proof is the SSH key's signature of its age key.
+    /// Whether the entry has a salt and its proof is the SSH key's
+    /// signature of its age key.
     pub fn proven(&self) -> bool {
-        self.proof
-            .as_deref()
-            .is_some_and(|proof| crate::key::verify_proof(&self.ssh, &self.age, proof))
+        self.salt.is_some()
+            && self
+                .proof
+                .as_deref()
+                .is_some_and(|proof| crate::key::verify_proof(&self.ssh, &self.age, proof))
     }
 }
 
@@ -310,6 +315,7 @@ impl Klavo {
         name: &str,
         ssh: String,
         age: String,
+        salt: crate::key::Salt,
         proof: Option<String>,
     ) -> Result<(), Error> {
         self.update(|k| {
@@ -322,6 +328,7 @@ impl Klavo {
             };
             k.people[i].ssh = ssh;
             k.people[i].age = age;
+            k.people[i].salt = Some(salt);
             k.people[i].proof = proof;
             Ok(())
         })

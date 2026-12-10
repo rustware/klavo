@@ -8,7 +8,7 @@ use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::cli::tui::app::Request;
 use klavo::cli::tui::runner::{invocation_line, perform};
 use klavo::config::{Group, Klavo, Person, SopsYaml};
-use klavo::key::derive;
+use klavo::key::{Salt, derive};
 use klavo::ops::Ctx;
 use klavo::prompt::NoPrompt;
 use klavo::sops::LazySops;
@@ -33,6 +33,7 @@ fn person(name: &str, seed: u8) -> (Person, Identity) {
     let derived = derive(&mut agent, &agent_key(&key)).unwrap();
     (
         Person {
+            salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
             name: name.into(),
             proof: Some(proof(&key, &derived.recipient)),
             ssh: derived.ssh,

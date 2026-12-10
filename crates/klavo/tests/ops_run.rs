@@ -8,7 +8,7 @@ use common::secrets::{encrypt_for_keys, sops_yaml};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person};
-use klavo::key::derive;
+use klavo::key::{Salt, derive};
 use klavo::ops::Ctx;
 use klavo::ops::run::{self, Env};
 use klavo::prompt::NoPrompt;
@@ -47,6 +47,7 @@ fn person(name: &str, seed: u8) -> (Person, Identity) {
     let derived = derive(&mut a, &agent_key(&key)).unwrap();
     (
         Person {
+            salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
             name: name.into(),
             proof: Some(proof(&key, &derived.recipient)),
             ssh: derived.ssh,

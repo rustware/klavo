@@ -1,5 +1,6 @@
 use klavo::Error;
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
+use klavo::key::Salt;
 use similar::{ChangeTag, TextDiff};
 
 const ANA_SSH: &str =
@@ -21,6 +22,7 @@ fn fixture(name: &str) -> String {
 fn ana_default() -> Klavo {
     let mut k = Klavo::new();
     k.add_person(Person {
+        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: "ana".into(),
         ssh: ANA_SSH.into(),
         age: ANA.into(),
@@ -291,4 +293,20 @@ fn numeric_member_in_klavo_section_refused() {
     let text = fixture("managed.yaml").replace("        - ci\n", "        - 007\n");
     let r = SopsYaml::parse(&text);
     assert!(matches!(r, Err(Error::SopsYaml { .. })), "{r:?}");
+}
+
+#[test]
+fn salt_is_written_between_age_and_proof() {
+    let mut k = ana_default();
+    k.people[0].proof = Some("U1NIU0lHAAAA".into());
+    let text = SopsYaml::new_file(&k).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("age: age1"))
+        .unwrap();
+    assert_eq!(lines[at + 1], "      salt: AAECAwQFBgcICQoLDA0ODw");
+    assert_eq!(lines[at + 2], "      proof: U1NIU0lHAAAA");
+    let back = SopsYaml::parse(&text).unwrap();
+    assert_eq!(back.klavo().unwrap(), &k);
 }

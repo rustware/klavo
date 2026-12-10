@@ -4,7 +4,7 @@ use common::fake_agent::{FakeAgent, fixture_key, seeded_key};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind, wire};
 use klavo::config::Person;
-use klavo::key::{Choice, FoundKey, choose, derive, verify};
+use klavo::key::{Choice, FoundKey, Salt, choose, derive, verify};
 
 fn key(k: &ssh_key::PrivateKey) -> AgentKey {
     AgentKey {
@@ -19,6 +19,7 @@ fn found(agent: usize, k: &ssh_key::PrivateKey) -> FoundKey {
 
 fn person(name: &str, k: &ssh_key::PrivateKey) -> Person {
     Person {
+        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         ssh: key(k).public_line(),
         age: "age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw".into(),

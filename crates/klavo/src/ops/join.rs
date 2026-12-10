@@ -11,7 +11,7 @@ use crate::agent::AgentKind;
 use crate::agent::discover::Unreachable;
 use crate::config::{Group, Klavo, Person, SopsYaml};
 use crate::config::{check_age, check_ssh, valid_name};
-use crate::key::{FoundKey, verify_proof};
+use crate::key::{FoundKey, Salt, verify_proof};
 use crate::term::clean_line;
 use crate::unlock::Me;
 
@@ -77,7 +77,7 @@ pub(crate) fn resolve_me(ctx: &mut Ctx, people: &[Person]) -> Result<Me, Error> 
     found.ok_or_else(|| ctx.unlock.no_key())
 }
 
-/// What a person's key line says: their name, SSH key, age key, and the
+/// What a person's key line says: their name, SSH key, age key, salt, and the
 /// proof that the SSH key vouches for the age key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhoAmI {
@@ -86,26 +86,32 @@ pub struct WhoAmI {
     pub ssh: String,
     /// `age1…`
     pub age: String,
+    /// The salt of the person's entry.
+    pub salt: Salt,
     /// One line of base64 (see [`crate::key::sign_proof`]).
     pub proof: String,
 }
 
 impl fmt::Display for WhoAmI {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {} {}", self.name, self.ssh, self.age, self.proof)
+        write!(
+            f,
+            "{} {} {} {} {}",
+            self.name, self.ssh, self.age, self.salt, self.proof
+        )
     }
 }
 
 /// Reads what `klavo whoami` prints: the name, `ssh-ed25519`, the key, the
-/// age key and the proof, separated by white space.
+/// age key, the salt and the proof, separated by white space.
 pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
     let bad = |reason: &str| Error::BadWhoami {
         reason: reason.into(),
     };
     let parts: Vec<&str> = line.split_whitespace().collect();
-    let [name, algorithm, key, age, proof] = parts.as_slice() else {
+    let [name, algorithm, key, age, salt, proof] = parts.as_slice() else {
         return Err(bad(
-            "it should have five parts: name, ssh-ed25519, key, age key, proof",
+            "it should have six parts: name, ssh-ed25519, key, age key, salt, proof",
         ));
     };
     if *algorithm != "ssh-ed25519" {
@@ -119,6 +125,11 @@ pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
     let ssh = format!("{algorithm} {key}");
     check_ssh(name, &ssh)?;
     check_age(name, age)?;
+    let Some(salt) = Salt::parse(salt) else {
+        return Err(bad(
+            "the fifth part should be a salt (22 characters of base64url)",
+        ));
+    };
     if !verify_proof(&ssh, age, proof) {
         return Err(bad(
             "its proof isn't the SSH key's signature of the age key, so the line was changed or cut short",
@@ -128,8 +139,18 @@ pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
         name: (*name).into(),
         ssh,
         age: (*age).into(),
+        salt,
         proof: (*proof).into(),
     })
+}
+
+/// The salt for your entry: the listed one when it is yours, proven and
+/// the key is not new, otherwise a fresh one.
+pub(crate) fn chosen_salt(listed: Option<&Person>, ssh: &str, new_key: bool) -> Salt {
+    listed
+        .filter(|p| p.ssh == ssh && p.proven() && !new_key)
+        .and_then(|p| p.salt.clone())
+        .unwrap_or_else(Salt::generate)
 }
 
 /// Who you are: your listed name (or one made from your user name), keys
@@ -140,11 +161,14 @@ pub fn whoami(ctx: &mut Ctx, name: Option<&str>) -> Result<WhoAmI, Error> {
     let derived = ctx.unlock.derive(&me, &people, false)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
     let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
+    let listed = people.iter().find(|p| p.name == name);
+    let salt = chosen_salt(listed, &ssh, false);
     let proof = ctx.unlock.proof(&me, &age)?;
     Ok(WhoAmI {
         name,
         ssh,
         age,
+        salt,
         proof,
     })
 }
@@ -199,6 +223,7 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
         name: name.clone(),
         ssh,
         age,
+        salt: Some(Salt::generate()),
         proof: Some(proof),
     })?;
     let mut files = Vec::new();
@@ -255,6 +280,7 @@ pub fn onboard(
     };
     change_config(ctx, meta, |klavo| {
         let listed = klavo.people.iter().find(|p| p.name == name).cloned();
+        let salt = chosen_salt(listed.as_ref(), &ssh, false);
         let what = match listed {
             Some(p) if p.ssh == ssh && p.age == age && p.proven() => {
                 if groups.is_empty() {
@@ -268,11 +294,23 @@ pub fn onboard(
             }
             // Same keys, but no valid proof: the entry is signed again.
             Some(p) if p.ssh == ssh && p.age == age => {
-                klavo.set_person_keys(&name, ssh.clone(), age.clone(), Some(proof.clone()))?;
+                klavo.set_person_keys(
+                    &name,
+                    ssh.clone(),
+                    age.clone(),
+                    salt.clone(),
+                    Some(proof.clone()),
+                )?;
                 format!("signed {name}'s entry again")
             }
             Some(_) => {
-                klavo.set_person_keys(&name, ssh.clone(), age.clone(), Some(proof.clone()))?;
+                klavo.set_person_keys(
+                    &name,
+                    ssh.clone(),
+                    age.clone(),
+                    salt.clone(),
+                    Some(proof.clone()),
+                )?;
                 format!("replaced {name}'s keys")
             }
             None => {
@@ -280,6 +318,7 @@ pub fn onboard(
                     name: name.clone(),
                     ssh: ssh.clone(),
                     age: age.clone(),
+                    salt: Some(salt.clone()),
                     proof: Some(proof.clone()),
                 })?;
                 format!("added {name}")
@@ -309,6 +348,7 @@ pub fn add(
             name: who.name.clone(),
             ssh: who.ssh.clone(),
             age: who.age.clone(),
+            salt: Some(who.salt.clone()),
             proof: Some(who.proof.clone()),
         })?;
         grant_all(klavo, &who.name, groups)?;

@@ -5,7 +5,7 @@ use klavo::Error;
 use klavo::agent::discover::Unreachable;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::Person;
-use klavo::key::derive;
+use klavo::key::{Salt, derive};
 use klavo::prompt::{Answer, NoPrompt, Prompt, Scripted};
 use klavo::unlock::Unlock;
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,7 @@ fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, Arc<Mutex<Calls>>) {
 
 fn listed(name: &str, k: &ssh_key::PrivateKey, age: &str) -> Person {
     Person {
+        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         ssh: agent_key(k).public_line(),
         age: age.into(),

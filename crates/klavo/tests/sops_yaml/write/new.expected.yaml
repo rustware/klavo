@@ -5,6 +5,7 @@ klavo:
     ana:
       ssh: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE5FILRuF53fJ5yBd4DN7ciXXw4OT2o8RxxfpB9bjOJM
       age: age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw
+      salt: AAECAwQFBgcICQoLDA0ODw
   machines: {}
   groups:
     default:

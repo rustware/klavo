@@ -4,11 +4,13 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use klavo::cli::tui::app::{App, Dialog, Focus, Input, Loaded, Request};
 use klavo::config::{Group, Klavo, Machine, Person};
 use klavo::files::{FileState, SecretFile};
+use klavo::key::Salt;
 use klavo::ops::Status;
 use klavo_sops::Format;
 
 fn person(name: &str) -> Person {
     Person {
+        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         ssh: format!("ssh-ed25519 AAAA{name}"),
         age: format!("age1{name}"),

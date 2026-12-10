@@ -10,7 +10,7 @@ use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo::files::FileState;
-use klavo::key::derive;
+use klavo::key::{Salt, derive};
 use klavo::ops::{self, Access, Ctx, MemberKind, SyncPlan};
 use klavo::prompt::NoPrompt;
 #[cfg(unix)]
@@ -47,6 +47,7 @@ fn person(name: &str, seed: u8) -> (Person, Identity) {
     let (mut a, _) = agent_with(vec![key.clone()]);
     let derived = derive(&mut a, &agent_key(&key)).unwrap();
     let person = Person {
+        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,
@@ -904,6 +905,7 @@ fn replaced_key_is_a_loss() {
         "ben",
         new_ben.ssh.clone(),
         new_ben.age.clone(),
+        new_ben.salt.clone().unwrap(),
         new_ben.proof.clone(),
     )
     .unwrap();
@@ -1136,6 +1138,7 @@ fn someone_elses_ssh_key_with_another_age_key_is_refused() {
         let mut k = sops.klavo().unwrap().clone();
         k.people.retain(|p| p.name != "dave");
         k.add_person(Person {
+            salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
             name: "dave".into(),
             ssh: dave_ssh.clone(),
             age: theirs.clone(),

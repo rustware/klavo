@@ -161,7 +161,7 @@ fn every_error() -> Vec<Error> {
         },
         Error::NoName,
         Error::BadWhoami {
-            reason: s("it should have five parts"),
+            reason: s("it should have six parts"),
         },
         Error::Unproven {
             names: vec![s("ben")],

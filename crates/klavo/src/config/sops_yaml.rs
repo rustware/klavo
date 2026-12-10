@@ -206,7 +206,7 @@ fn klavo_section(node: &Node) -> Result<Klavo, Error> {
     };
     for (name, p) in named(get(node, "people"), "people")? {
         let what = format!("klavo.people.{name}");
-        only_fields(p, &["ssh", "age", "proof"], &what)?;
+        only_fields(p, &["ssh", "age", "salt", "proof"], &what)?;
         let field = |f: &str| {
             opt_string(p, f, &format!("{what}.{f}"))?
                 .ok_or_else(|| err(format!("{what} has no `{f}`")))
@@ -215,6 +215,15 @@ fn klavo_section(node: &Node) -> Result<Klavo, Error> {
             name: name.into(),
             ssh: field("ssh")?,
             age: field("age")?,
+            salt: match opt_string(p, "salt", &format!("{what}.salt"))?.filter(|v| !v.is_empty())
+            {
+                None => None,
+                Some(text) => Some(crate::key::Salt::parse(&text).ok_or_else(|| {
+                    err(format!(
+                        "{what}.salt isn't a Klavo salt (22 characters of base64url): run `klavo onboard` to list a new one"
+                    ))
+                })?),
+            },
             // Checked where it matters (`sync`, `status`), so that a
             // missing or broken one can be named and put right.
             proof: opt_string(p, "proof", &format!("{what}.proof"))?.filter(|v| !v.is_empty()),
