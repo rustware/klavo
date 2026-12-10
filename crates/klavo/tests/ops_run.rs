@@ -229,6 +229,14 @@ fn denied_names() {
         "PROMPT_COMMAND",
         "KUBECONFIG",
         "DOCKER_CONFIG",
+        "AWS_CONFIG_FILE",
+        "MAKEFILES",
+        "MAKEFLAGS",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC",
+        "NPM_CONFIG_NODE_OPTIONS",
+        "YARN_YARN_PATH",
+        "BUNDLE_GEMFILE",
     ] {
         assert!(run::denied(name), "{name}");
     }
