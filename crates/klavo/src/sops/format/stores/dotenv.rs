@@ -1,5 +1,6 @@
 //! dotenv (`KEY=value` lines), written the way sops writes it.
 
+use super::yaml::MAX_DEPTH;
 use crate::sops::format::Error;
 use crate::sops::format::tree::{Comment, Entry, Node, Scalar};
 
@@ -82,6 +83,9 @@ fn insert_flat(root: &mut Node, flat: &str, value: String) -> Result<(), String>
         .filter(|p| !p.is_empty())
         .ok_or("empty sops key")?;
     let rest: Vec<&str> = parts.collect();
+    if rest.len() > MAX_DEPTH {
+        return Err("a sops key nested too deep".into());
+    }
     let Node::Map(entries) = root else {
         return Err("metadata root isn't a map".into());
     };
@@ -178,5 +182,11 @@ mod tests {
     fn list_indexes_must_follow_each_other() {
         let src = "A=1\nsops_age__list_20000000__map_enc=x\nsops_version=3.13.3\n";
         assert!(parse(src).is_err());
+    }
+
+    #[test]
+    fn deep_metadata_keys_are_refused() {
+        let src = format!("sops_a{}=x\n", "__map_a".repeat(300));
+        assert!(matches!(parse(&src), Err(Error::Parse { .. })));
     }
 }

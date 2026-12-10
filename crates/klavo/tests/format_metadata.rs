@@ -251,3 +251,84 @@ fn ini_syntax_klavo_cant_check_is_told_apart() {
             .unchecked_syntax_only()
     );
 }
+
+/// sops matches the fields of an age entry in any letter case.
+#[test]
+fn age_fields_match_in_any_letter_case() {
+    let variants = [
+        (
+            Format::Yaml,
+            fixture("sample.yaml").replacen("recipient:", "Recipient:", 1),
+        ),
+        (
+            Format::Yaml,
+            fixture("sample.yaml").replacen("- enc:", "- ENC:", 1),
+        ),
+        (
+            Format::Json,
+            fixture("sample.json").replacen("\"recipient\"", "\"Recipient\"", 1),
+        ),
+        (
+            Format::Dotenv,
+            fixture("sample.env").replace("map_recipient=", "map_RECIPIENT="),
+        ),
+    ];
+    for (format, text) in variants {
+        let meta = Metadata::read(format, &text).unwrap();
+        let recipients: Vec<&str> = meta.age.iter().map(|a| a.recipient.as_str()).collect();
+        assert_eq!(recipients, [KEY_ONE, KEY_TWO], "{format:?}");
+        assert!(meta.age_only(), "{format:?}");
+    }
+}
+
+/// An age entry that lacks a field is never skipped: sops would still read it.
+#[test]
+fn incomplete_age_entry_fails_closed() {
+    let yaml: String = fixture("sample.yaml")
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| *i != 13)
+        .map(|(_, l)| format!("{l}\n"))
+        .collect();
+    assert!(Metadata::read(Format::Yaml, &yaml).is_err());
+
+    let env: String = fixture("sample.env")
+        .lines()
+        .filter(|l| !l.starts_with("sops_age__list_0__map_recipient="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(Metadata::read(Format::Dotenv, &env).is_err());
+
+    let ini: String = fixture("sample.ini")
+        .lines()
+        .filter(|l| !l.starts_with("age__list_1__map_recipient"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let meta = Metadata::read(Format::Ini, &ini).unwrap();
+    assert!(!meta.age_only());
+}
+
+/// sops reads U+0085, U+2028 and U+2029 as line breaks, so a comment can
+/// hide a key from a reader that doesn't.
+#[test]
+fn yaml_line_breaks_sops_reads_are_refused() {
+    for c in ['\u{85}', '\u{2028}', '\u{2029}'] {
+        let hidden =
+            format!("    # note{c}    hc_vault:{c}        - vault_address: http://127.0.0.1:1/\n");
+        let text = fixture("sample.yaml").replace("sops:\n", &format!("sops:\n{hidden}"));
+        match Metadata::read(Format::Yaml, &text) {
+            Err(Error::Parse { message, .. }) => {
+                assert!(
+                    message.contains(&format!("U+{:04X}", c as u32)),
+                    "{message}"
+                )
+            }
+            other => panic!("{c:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn decrypted_yaml_may_hold_line_separators() {
+    assert!(klavo::sops::format::PlainDoc::parse(Format::Yaml, "a: \"x\u{2028}y\"\n").is_ok());
+}

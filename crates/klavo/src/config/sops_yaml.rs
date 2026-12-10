@@ -269,6 +269,15 @@ pub fn generated_rules(klavo: &Klavo) -> Vec<CreationRule> {
 
 impl SopsYaml {
     pub fn parse(text: &str) -> Result<SopsYaml, Error> {
+        if let Some((line, c)) = crate::sops::format::stores::yaml::sops_line_break(text) {
+            return Err(Error::SopsYaml {
+                line: Some(line),
+                reason: format!(
+                    "it holds a U+{:04X} character, which sops reads as a line break and Klavo doesn't: remove it",
+                    c as u32
+                ),
+            });
+        }
         let blank = split_lines(text).iter().all(|(l, _)| {
             let l = l.trim_start_matches('\u{feff}').trim();
             l.is_empty() || l.starts_with('#') || l == "---"

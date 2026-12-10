@@ -49,7 +49,18 @@ impl Metadata {
     /// just another file, so it is never a parse error.
     pub fn read(format: Format, text: &str) -> Result<Metadata, Error> {
         let node = match format {
-            Format::Yaml => yaml::parse(text)?.1,
+            Format::Yaml => {
+                if let Some((line, c)) = yaml::sops_line_break(text) {
+                    return Err(Error::Parse {
+                        line,
+                        message: format!(
+                            "a U+{:04X} character, which sops reads as a line break",
+                            c as u32
+                        ),
+                    });
+                }
+                yaml::parse(text)?.1
+            }
             Format::Json => json::parse(text)?.1,
             Format::Dotenv => dotenv::parse(text)?.1,
             Format::Binary => json::parse(text).ok().and_then(|(_, meta)| meta),
@@ -245,16 +256,18 @@ fn ini(text: &str) -> Result<Metadata, Error> {
         }
     }
     stanzas.sort_by_key(|s| s.0);
-    let age = stanzas
-        .into_iter()
-        .filter_map(|(_, recipient, enc)| {
-            Some(AgeStanza {
-                recipient: recipient?.to_string(),
+    let mut age = Vec::new();
+    for (_, recipient, enc) in stanzas {
+        match (recipient, enc) {
+            (Some(recipient), Some(enc)) => age.push(AgeStanza {
+                recipient: recipient.to_string(),
                 // The key's lines are joined with a literal `\n`.
-                enc: enc?.replace("\\n", "\n"),
-            })
-        })
-        .collect();
+                enc: enc.replace("\\n", "\n"),
+            }),
+            // An entry with one field only: sops would still read it.
+            _ => unchecked = true,
+        }
+    }
 
     let rules = Rules {
         unencrypted_suffix: get("unencrypted_suffix"),
@@ -344,23 +357,34 @@ fn age_stanzas(n: &Node) -> Result<Vec<AgeStanza>, Error> {
     let Node::List(items) = n else {
         return Ok(Vec::new());
     };
+    let incomplete = || {
+        Error::Unsupported(
+            "an age entry in the sops metadata without both a recipient and an enc".into(),
+        )
+    };
     let mut out = Vec::new();
     for item in items {
-        let Entry::Item(Node::Map(fields)) = item else {
+        let Entry::Item(node) = item else {
             continue;
         };
+        let Node::Map(fields) = node else {
+            return Err(incomplete());
+        };
+        // Like sops: field names match in any letter case, the last copy
+        // counts, and other fields are ignored.
         let (mut recipient, mut enc) = (None, None);
         for f in fields {
             if let Entry::Pair(k, v) = f {
-                match k.as_str() {
-                    "recipient" => recipient = scalar_text(v),
-                    "enc" => enc = scalar_text(v),
-                    _ => {}
+                if k.eq_ignore_ascii_case("recipient") {
+                    recipient = Some(scalar_text(v));
+                } else if k.eq_ignore_ascii_case("enc") {
+                    enc = Some(scalar_text(v));
                 }
             }
         }
-        if let (Some(recipient), Some(enc)) = (recipient, enc) {
-            out.push(AgeStanza { recipient, enc });
+        match (recipient.flatten(), enc.flatten()) {
+            (Some(recipient), Some(enc)) => out.push(AgeStanza { recipient, enc }),
+            _ => return Err(incomplete()),
         }
     }
     Ok(out)

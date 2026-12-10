@@ -205,3 +205,27 @@ fn deleting_a_malformed_salt_line_loads_the_entry_unproven() {
     assert!(!person.proven(), "{person:?}");
     assert!(k.unproven().contains(&person.name), "{:?}", k.unproven());
 }
+
+#[test]
+fn line_breaks_sops_reads_are_refused() {
+    let original = fixture("managed.yaml");
+    let text = original.replace(
+        "  # everything else\n",
+        "  # everything else\u{2028}  - path_regex: .*\n",
+    );
+    let line = text
+        .lines()
+        .position(|l| l.contains("# everything else"))
+        .unwrap()
+        + 1;
+    match SopsYaml::parse(&text) {
+        Err(Error::SopsYaml {
+            line: Some(n),
+            reason,
+        }) => {
+            assert_eq!(n, line);
+            assert!(reason.contains("U+2028"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
