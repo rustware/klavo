@@ -229,7 +229,12 @@ Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doe
 
 Before anything else, `sync` checks every person's proof. If an entry's salt or proof is missing or doesn't match its keys, it refuses, naming the person; what they do then is in [Proofs](concepts.md#proofs).
 
-Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, is an INI file with syntax Klavo can't check, or is an INI file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand.
+Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, is an INI file with syntax Klavo can't check, or is an INI file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand. A file whose first matching creation rule in `.sops.yaml` isn't its group's is listed under `Won't re-encrypt these files:` too, because `sops` would not encrypt it the way the group says.
+
+The plan has more than who gains and loses access:
+
+- When a file's encryption rules change, it shows them old to new: ``Encryption rules change from `…` to `…` ``, with the files it covers.
+- It flags files that people who already read the rest of their group gain access to, because such a file may have been copied from another group or repository. Check where it came from. This is information: it doesn't stop the sync, and `--yes` works as before. It can't flag a file when the only person gaining access is new to the group. The `gains access` block still shows them.
 
 `sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
 
@@ -247,9 +252,11 @@ Approvals: 1.
 klavo status
 ```
 
-Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *up to date*, *not managed by Klavo*, or *no group*.
+Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *linked or duplicated*, *up to date*, *not managed by Klavo*, or *no group*.
 
 Exits with 3 when something needs attention: a person whose entry has no valid salt or proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
+
+Klavo refuses symbolic links, and two paths that are the same file on disk: such files are shown as *linked or duplicated*, and no command reads or changes them. Put the file itself in the repository, and keep one path for it. `status` also names creation rules in `.sops.yaml` that were edited by hand. They don't list their group's keys and paths, so plain `sops` would encrypt new files differently. Check who changed them. Klavo writes them again with its next change to `.sops.yaml`.
 
 Approvals: 0.
 
@@ -286,6 +293,10 @@ Decrypts the file to a temporary copy, opens your editor, and encrypts it again 
 The editor is `$VISUAL`, else `$EDITOR`, else `vi` (`notepad` on Windows). A value with arguments, such as `code -w`, works.
 
 - The temporary copy lives in a private directory only you can read. It's overwritten and deleted on every way out: saving, an error, Ctrl-C, or a closed terminal.
+- When the editor is vim or neovim, Klavo starts it with `-n -i NONE` and turns off undo and backup files, so it keeps no swap, viminfo, undo or backup copy of the text. A neovim plugin that turns undo files back on after startup can still write undo history: check your config.
+- Other editors may keep copies. VS Code's Local History keeps every file you save, so turn it off for the temporary folder, or use another editor.
+- A copy left behind by a crash is removed by a later `klavo` command once it's more than a day old. Only files and folders Klavo itself made, with names that start `klavo-`, are removed, and only your own, never links or files with other links to them. So an `edit` left open for more than a day may have its temporary file removed by another `klavo` command: save within a day.
+- When you save a new file, Klavo says who it is encrypted for. `edit` refuses to save when the group's encryption rules would leave every value of the file in plain text, and tells you to check the rule in `.sops.yaml`.
 - If you change nothing, nothing is written.
 - If the text no longer parses, Klavo asks whether to edit again; if you say no, the change is discarded.
 - If the file changed on disk since Klavo opened it, for example after a `git pull`, Klavo refuses to save and asks you to run `klavo edit` again, so nobody's change is overwritten.
@@ -337,8 +348,8 @@ Commands that need no decryption or encryption never download: `status`, the acc
 |---|---|
 | `KLAVO_AGE_KEY` | An `AGE-SECRET-KEY-1…` line to use instead of a password manager, for machines. When it's set, Klavo uses only that key and asks no SSH agent. |
 | `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` | Extra keys to decrypt with, next to the key from your password manager, for compatibility with `sops`. Without an SSH agent, they stand in for you as a machine key does. |
-| `KLAVO_HOME` | The folder Klavo keeps its downloads in, instead of `~/.klavo` (`%USERPROFILE%\.klavo` on Windows). |
-| `KLAVO_SOPS` | The path of your own `sops`, version 3.13.2 or newer. Klavo uses it and never downloads one. Point it at the real binary, not at a version manager's shim (asdf, mise): Klavo runs `sops` with a cleared environment, in which such a shim fails. |
+| `KLAVO_HOME` | The folder Klavo keeps its downloads in, instead of `~/.klavo` (`%USERPROFILE%\.klavo` on Windows). Use a folder only you can write to: in a shared one, another user could swap the `sops` program between Klavo's check and its use. |
+| `KLAVO_SOPS` | The full path of your own `sops`, version 3.13.2 or newer. Klavo uses it and never downloads one. A relative path or a bare name is refused. Point it at the real binary, not at a version manager's shim (asdf, mise): Klavo runs `sops` with a cleared environment, in which such a shim fails. |
 | `KLAVO_SOPS_MIRROR` | Where to get `sops` instead of GitHub's releases: a base URL (Klavo fetches `<URL>/v3.13.3/<file>`), or the full path of a folder that holds the release file under its own name, such as `sops-v3.13.3.linux.amd64`. Either way the file is checked against the SHA-256 pinned in Klavo before it's installed. |
 | `HTTPS_PROXY`, `ALL_PROXY` | The proxy to download `sops` through. |
 | `SSH_AUTH_SOCK` | The first SSH agent Klavo asks. |

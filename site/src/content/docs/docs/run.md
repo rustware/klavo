@@ -46,28 +46,31 @@ The exit code of `klavo run` is the exit code of your command. If a signal ended
 
 Values nested deeper are skipped, with a one-line note naming the file and key.
 
+Only names made of letters, digits and `_`, and that don't start with a digit, become variables. Any other name, such as `tls.crt` or `my-key`, is skipped with a note naming the file and key. Set those in another way, or rename the key.
+
 If two files define the same name, `run` stops and names both files (never the value). Rename one of them, or narrow the run with `-g`.
 
 ## Denied names
 
-Some names never pass, because a secret file setting them could change what your command runs, which libraries it loads or whom it trusts. If a file contains one, `run` stops and explains. Matching ignores case. The names are:
+Some names never pass, because a secret file setting them could change what your command runs, which libraries it loads, whom it trusts or where it connects. If a file contains one, `run` stops and explains. Matching ignores case. The names are:
 
-- `PATH`, `HOME`, `ENV`, `BASH_ENV`, `SHELL`, `IFS`, `PS4`, `PROMPT_COMMAND`
-- `LD_*` and `DYLD_*` (which libraries load)
-- `NODE_*`, which includes `NODE_OPTIONS` and `NODE_EXTRA_CA_CERTS`
-- `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`
-- `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB`
-- `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`
-- `GIT_*` and `SSH_*`
-- `*_PROXY`
-- `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`
-- `GNUPGHOME`
-- `SOPS_*` and `KLAVO_*`
-- `EDITOR`, `VISUAL`, `PAGER`, `TMPDIR`, `XDG_CONFIG_HOME`
+- **Shell and startup:** `PATH`, `HOME`, `ENV`, `BASH_ENV`, `BASH_*`, `BASHOPTS`, `SHELLOPTS`, `SHELL`, `IFS`, `PS0` to `PS4`, `PROMPT`, `PROMPT_COMMAND`, `ZDOTDIR`, `CDPATH`, `INPUTRC`
+- **Libraries and locale:** `LD_*`, `DYLD_*`, `GCONV_PATH`, `LOCPATH`
+- **Node:** `NODE_*` (which includes `NODE_OPTIONS`), `NPM_CONFIG_SCRIPT_SHELL`, `NPM_CONFIG_USERCONFIG`, `NPM_CONFIG_GLOBALCONFIG`
+- **Other languages and build tools:** `PYTHON*`, `LUA_INIT*`, `RUBYOPT`, `RUBYLIB`, `PERLLIB`, `PERL5*`, `JAVA_TOOL_OPTIONS`, `*JAVA_OPTIONS`, `CLASSPATH`, `MAVEN_OPTS`, `GRADLE_OPTS`, `DOTNET_STARTUP_HOOKS`, `CORECLR_*`, `COMPLUS_*`, `PHPRC`, `PHP_INI_SCAN_DIR`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `GOFLAGS`, `ERL_AFLAGS`, `ERL_ZFLAGS`, `ELIXIR_ERL_OPTIONS`
+- **Programs your command may start:** `BROWSER`, `LESSOPEN`, `LESSCLOSE`, `PAGER`, `MANPAGER`, `EDITOR`, `VISUAL`, `TERMINFO*`
+- **Where tools connect and what they trust:** `KUBECONFIG`, `DOCKER_CONFIG`, `GIT_*`, `SSH_*`, `*_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GNUPGHOME`
+- **Klavo and `sops`:** `SOPS_*` and `KLAVO_*`
+- **Folders:** `TMPDIR`, `XDG_*`
+- **Windows:** `COMSPEC`, `PATHEXT`, `PSMODULEPATH`
 
-A name that is empty or contains `=`, and a value that contains a null character, stop the run too.
+The list is best effort. It can't know every program, and a broad prefix such as `AWS_*` would block real secrets, so a program Klavo doesn't know may read a name that isn't listed. A value that contains a null character stops the run too.
 
 If a tool really needs one of these, set it outside Klavo, in your shell or your tool's own configuration.
+
+## Who can add variables
+
+Anyone who can push a branch can add a file to a group's paths, and so add variables to that group's `run`, using only the group's public keys, which are in `.sops.yaml`. They need no private key. Once the branch is merged, `klavo run` passes those variables to your command. Review new key names in secret files like code. Names are plain text in diffs, even though values are encrypted.
 
 ## What the command doesn't get
 
