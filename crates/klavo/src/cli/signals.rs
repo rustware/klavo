@@ -8,7 +8,8 @@
 pub enum Hold {
     /// `run`: Ctrl-C and Ctrl-\, which the child also gets.
     Run,
-    /// `edit`: also hang-up and terminate, so the temp file is always wiped.
+    /// `edit` and the full-screen view: also hang-up and terminate, so the
+    /// temp file is always wiped.
     Edit,
 }
 

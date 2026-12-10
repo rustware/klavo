@@ -1,18 +1,18 @@
 //! Klavo's key derivation (version 2). The agent signs `klavo age key
 //! v2\n<salt>` in OpenSSH's signature format (PROTOCOL.sshsig, as
-//! `ssh-keygen -Y sign -n klavo.dev/age-key`), where the salt is the random one in the
-//! person's entry in `.sops.yaml`; HKDF-SHA256 (no HKDF salt, info `klavo
-//! age key v2`) turns the 64-byte Ed25519 signature into the 32 bytes of an
-//! age X25519 identity. Ed25519 signatures are deterministic, so the same SSH
-//! key and salt give the same age key through any agent. Another salt gives
-//! another age key, so there is no one message whose signature unlocks a
+//! `ssh-keygen -Y sign -n klavo.dev/age-key`), where the salt is the random
+//! one in the person's entry in `.sops.yaml`; HKDF-SHA256 (no HKDF salt, info
+//! `klavo age key v2`) turns the 64-byte Ed25519 signature into the 32 bytes
+//! of an age X25519 identity. Ed25519 signatures are deterministic, so the
+//! same SSH key and salt give the same age key through any agent. Another salt
+//! gives another age key, so there is no one message whose signature unlocks a
 //! person everywhere.
 //!
 //! A person's entry in `.sops.yaml` also carries a proof: their SSH key's
 //! signature (as `ssh-keygen -Y sign -n klavo.dev/age-binding`) of a public
-//! message that names their age key and their salt. Anyone can check it with the SSH key
-//! listed next to it; it reveals nothing about the derivation's signature,
-//! which signs another message in another namespace.
+//! message that names their age key and their salt. Anyone can check it with
+//! the SSH key listed next to it; it reveals nothing about the derivation's
+//! signature, which signs another message in another namespace.
 
 use super::Salt;
 use crate::Error;

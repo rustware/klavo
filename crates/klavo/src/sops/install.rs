@@ -356,6 +356,7 @@ pub fn from_override(path: &Path) -> Result<PathBuf, Error> {
     }
     let mut command = Command::new(path);
     command
+        // The flag stops sops checking online for a newer release.
         .args(["--version", "--disable-version-check"])
         .env_clear()
         .stdin(Stdio::null())
