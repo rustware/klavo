@@ -268,10 +268,18 @@ fn onboard_new_key_for_yourself_reencrypts_your_files() {
     let ana = solo_with_a_file(&repo);
     let before = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
 
-    // Without a terminal, the question is refused as soon as it is sure.
+    // Without a terminal, the question is refused as soon as it is sure,
+    // saying what `--yes` agrees to.
     let asked = ana.run(ana.command(&["onboard", "--new-key"]), "");
     assert_ne!(asked.code, 0, "{}{}", asked.stdout, asked.stderr);
     assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
+    assert!(
+        asked
+            .stderr
+            .contains("would list a new age key for ana and re-encrypt 1 file"),
+        "{}",
+        asked.stderr
+    );
     assert_eq!(
         std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
         before
@@ -329,6 +337,11 @@ fn onboard_without_your_current_key_warns_when_youre_alone() {
     let asked = ana.run(ana.command(&["onboard"]), "");
     assert_ne!(asked.code, 0, "{}{}", asked.stdout, asked.stderr);
     assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
+    assert!(
+        asked.stderr.contains("only person in default"),
+        "{}",
+        asked.stderr
+    );
     assert_eq!(
         std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
         edited

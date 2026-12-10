@@ -177,6 +177,12 @@ fn every_error() -> Vec<Error> {
             failed: s("secrets/a.yaml"),
             reason: s("permission denied"),
         },
+        Error::OnboardNeedsYes {
+            name: s("ana"),
+            reencrypt: 2,
+            alone: vec![s("default")],
+            outside: vec![s("other/b.yaml")],
+        },
         Error::SyncLeftovers {
             files: vec![s("secrets/a.yaml")],
         },

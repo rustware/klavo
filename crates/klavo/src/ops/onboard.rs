@@ -188,9 +188,13 @@ pub fn onboard_plan(
     // Without a terminal and without `--yes`, a question that is sure to
     // come is refused as soon as it is known, before more approvals.
     let unasked = !yes && !ctx.prompt.interactive();
-    let needs_yes = || Error::NeedsFlag {
-        flag: "--yes".into(),
-    };
+    let needs_yes =
+        |reencrypt: usize, alone: &[String], outside: Vec<String>| Error::OnboardNeedsYes {
+            name: clean_line(&name).into_owned(),
+            reencrypt,
+            alone: alone.iter().map(|g| clean_line(g).into_owned()).collect(),
+            outside: outside.iter().map(|p| clean_line(p).into_owned()).collect(),
+        };
     let scanned = match yours {
         Some(_) => files::scan(ctx.ws, &sops)?,
         None => Vec::new(),
@@ -200,11 +204,10 @@ pub fn onboard_plan(
         _ => None,
     };
     if unasked
-        && not_held
-            .as_ref()
-            .is_some_and(|(alone, _)| !alone.is_empty())
+        && let Some((alone, _)) = &not_held
+        && !alone.is_empty()
     {
-        return Err(needs_yes());
+        return Err(needs_yes(0, alone, Vec::new()));
     }
 
     // Your age key now, derived with your entry's salt: used only if it is
@@ -222,13 +225,31 @@ pub fn onboard_plan(
     }
     // A file that lists your current key is re-encrypted, or asked about
     // when it is outside Klavo's groups.
-    let asks = match (&old, &not_held) {
-        (Some((_, old_age)), _) => scanned.iter().any(|f| f.recipients.contains(old_age)),
-        (None, Some((alone, _))) => !alone.is_empty(),
-        (None, None) => false,
-    };
-    if unasked && asks {
-        return Err(needs_yes());
+    if unasked {
+        match (&old, &not_held) {
+            (Some((_, old_age)), _) => {
+                let reads = |f: &&files::SecretFile| f.recipients.contains(old_age);
+                let reencrypt = scanned
+                    .iter()
+                    .filter(reads)
+                    .filter(|f| f.group.is_some())
+                    .count();
+                let mut outside: Vec<String> = scanned
+                    .iter()
+                    .filter(reads)
+                    .filter(|f| f.group.is_none())
+                    .map(|f| f.path.clone())
+                    .collect();
+                outside.sort();
+                if reencrypt > 0 || !outside.is_empty() {
+                    return Err(needs_yes(reencrypt, &[], outside));
+                }
+            }
+            (None, Some((alone, _))) if !alone.is_empty() => {
+                return Err(needs_yes(0, alone, Vec::new()));
+            }
+            _ => {}
+        }
     }
     // An earlier sync's uncommitted files are `sync`'s to commit; said
     // before a new key is asked for.

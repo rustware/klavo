@@ -543,7 +543,8 @@ fn the_question_names_who_else_gains_access() {
 
 /// Without a terminal and without `--yes`, a question that is sure to
 /// come is refused as soon as it is known: after deriving your current key
-/// when you hold it, before any approval when your entry has no salt.
+/// when you hold it, before any approval when your entry has no salt. The
+/// refusal says what `--yes` would agree to.
 #[test]
 fn without_yes_a_sure_question_is_refused_early() {
     let fx = Fx::new(false);
@@ -555,10 +556,25 @@ fn without_yes_a_sure_question_is_refused_early() {
             ops::onboard_plan(ctx, &[], None, false, true, false)
         })
         .unwrap_err();
+    match &err {
+        Error::OnboardNeedsYes {
+            name,
+            reencrypt,
+            alone,
+            outside,
+        } => {
+            assert_eq!(name, "ana");
+            assert_eq!(*reencrypt, 1);
+            assert!(alone.is_empty() && outside.is_empty());
+        }
+        other => panic!("expected OnboardNeedsYes, got {other:?}"),
+    }
+    let text = err.to_string();
     assert!(
-        matches!(&err, Error::NeedsFlag { flag } if flag == "--yes"),
-        "{err}"
+        text.contains("would list a new age key for ana and re-encrypt 1 file"),
+        "{text}"
     );
+    assert!(text.contains("--yes"), "{text}");
     assert_eq!(calls.lock().unwrap().sign, 1);
 
     fx.edit_ana(|ana| ana.salt = None);
@@ -568,10 +584,18 @@ fn without_yes_a_sure_question_is_refused_early() {
             ops::onboard_plan(ctx, &[], None, false, false, false)
         })
         .unwrap_err();
-    assert!(
-        matches!(&err, Error::NeedsFlag { flag } if flag == "--yes"),
-        "{err}"
-    );
+    match &err {
+        Error::OnboardNeedsYes {
+            reencrypt, alone, ..
+        } => {
+            assert_eq!(*reencrypt, 0);
+            assert_eq!(alone, &["default"]);
+        }
+        other => panic!("expected OnboardNeedsYes, got {other:?}"),
+    }
+    let text = err.to_string();
+    assert!(text.contains("only person in default"), "{text}");
+    assert!(text.contains("unreadable"), "{text}");
     assert_eq!(calls.lock().unwrap().sign, 0);
     assert_eq!(fx.branch(), "main");
 }
@@ -602,7 +626,13 @@ fn files_outside_the_groups_that_list_your_key_are_named() {
             ops::onboard_plan(ctx, &[], None, false, true, false)
         })
         .unwrap_err();
-    assert!(matches!(&err, Error::NeedsFlag { .. }), "{err}");
+    match &err {
+        Error::OnboardNeedsYes { outside, .. } => assert_eq!(outside, &["other/b.yaml"]),
+        other => panic!("expected OnboardNeedsYes, got {other:?}"),
+    }
+    let text = err.to_string();
+    assert!(text.contains("1 file outside Klavo's groups"), "{text}");
+    assert!(text.contains("other/b.yaml"), "{text}");
     assert_eq!(calls.lock().unwrap().sign, 1);
 }
 
@@ -627,10 +657,7 @@ fn leftovers_of_an_earlier_sync_stop_onboard() {
         Error::SyncLeftovers { files } => assert_eq!(files, &["secrets/a.yaml"]),
         other => panic!("expected SyncLeftovers, got {other:?}"),
     }
-    assert!(
-        err.to_string().contains("Run `klavo sync` to commit them"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("git commit"), "{err}");
     assert_eq!(fx.read("secrets/a.yaml"), left);
     assert_eq!(fx.branch(), "main");
 }

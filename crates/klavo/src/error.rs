@@ -56,9 +56,21 @@ pub enum Error {
         "the age key your SSH key gives with the salt in {name}'s entry isn't the age key it lists, though the entry's proof is valid, so something other than Klavo made that proof: run `klavo onboard --new-key` to list a new salt and age key"
     )]
     ProvenKeyMismatch { name: String },
+    /// `onboard` would ask before going on, and can't here: what `--yes`
+    /// would agree to. `reencrypt`: files in Klavo's groups your current
+    /// age key reads; `alone`: groups with files where you're the only
+    /// person, when Klavo can't derive your current age key; `outside`:
+    /// files outside Klavo's groups that list your current age key.
+    #[error("{}", onboard_needs_yes_text(.name, *.reencrypt, .alone, .outside))]
+    OnboardNeedsYes {
+        name: String,
+        reencrypt: usize,
+        alone: Vec<String>,
+        outside: Vec<String>,
+    },
     /// Files an earlier `sync` re-encrypted and didn't commit.
     #[error(
-        "an earlier `klavo sync` re-encrypted these files and didn't commit them: {}. Run `klavo sync` to commit them, then run the command again",
+        "an earlier `klavo sync` re-encrypted these files and didn't commit them: {}. Commit them (`git commit`) or discard them (`git restore`), then run the command again",
         files.join(", ")
     )]
     SyncLeftovers { files: Vec<String> },
@@ -445,6 +457,50 @@ fn unproven_text(names: &[String]) -> String {
     format!(
         "{whose} in .sops.yaml {has} no salt, or no valid proof that the SSH key vouches for the age key and salt, so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
     )
+}
+
+fn onboard_needs_yes_text(
+    name: &str,
+    reencrypt: usize,
+    alone: &[String],
+    outside: &[String],
+) -> String {
+    let files = |n: usize| {
+        if n == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{n} files")
+        }
+    };
+    let mut out = format!(
+        "Klavo can't ask you this here (no terminal). `klavo onboard` would list a new age key for {name}"
+    );
+    if reencrypt > 0 {
+        out.push_str(&format!(
+            " and re-encrypt {} your current age key reads for it",
+            files(reencrypt)
+        ));
+    }
+    out.push('.');
+    if !alone.is_empty() {
+        out.push_str(&format!(
+            "\nKlavo can't derive the age key your entry lists now, and you're the only person in {}: the files there would become unreadable to everyone.",
+            alone.join(", ")
+        ));
+    }
+    if !outside.is_empty() {
+        out.push_str(&format!(
+            "\n{} outside Klavo's groups {} your current age key and wouldn't be re-encrypted, so {} be left unreadable: {}.",
+            files(outside.len()),
+            if outside.len() == 1 { "lists" } else { "list" },
+            if outside.len() == 1 { "it would" } else { "they would" },
+            outside.join(", ")
+        ));
+    }
+    out.push_str(
+        "\nRun it in a terminal to see the plan and answer, or again with --yes to go ahead.",
+    );
+    out
 }
 
 fn would_strand_text(files: &[(String, String)]) -> String {
