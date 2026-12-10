@@ -17,7 +17,7 @@ Ed25519 signatures are the same through any agent, so the same key and the same 
 2. Load it into OpenSSH's agent: `ssh-add ~/.ssh/klavo`.
 3. Run `klavo key show`. It prints the same age public key as before.
 
-To see what Klavo has the agent sign, put your salt (the `salt:` line of your entry) in the message yourself: `printf 'klavo age key v2\n<salt>' > msg`, then `ssh-keygen -Y sign -f ~/.ssh/klavo -n klavo msg`. Klavo asks the agent to sign that same message and calculates your age key from the signature, so use `klavo key show` rather than doing it by hand.
+To see what Klavo has the agent sign, put your salt (the `salt:` line of your entry) in the message yourself: `printf 'klavo age key v2\n<salt>' > msg`, then `ssh-keygen -Y sign -f ~/.ssh/klavo -n klavo.dev/age-key msg`. Klavo asks the agent to sign that same message and calculates your age key from the signature, so use `klavo key show` rather than doing it by hand.
 
 Delete the exported file when you're done: as long as it exists, the key is on your disk without your password manager's protection.
 

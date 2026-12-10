@@ -1,6 +1,6 @@
 //! Klavo's key derivation (version 2). The agent signs `klavo age key
 //! v2\n<salt>` in OpenSSH's signature format (PROTOCOL.sshsig, as
-//! `ssh-keygen -Y sign -n klavo`), where the salt is the random one in the
+//! `ssh-keygen -Y sign -n klavo.dev/age-key`), where the salt is the random one in the
 //! person's entry in `.sops.yaml`; HKDF-SHA256 (no HKDF salt, info `klavo
 //! age key v2`) turns the 64-byte Ed25519 signature into the 32 bytes of an
 //! age X25519 identity. Ed25519 signatures are deterministic, so the same SSH
@@ -27,7 +27,7 @@ use std::str::FromStr;
 use zeroize::Zeroizing;
 
 /// The sshsig namespace.
-pub const NAMESPACE: &str = "klavo";
+pub const NAMESPACE: &str = "klavo.dev/age-key";
 /// What the signed message starts with; the salt follows.
 pub const MESSAGE_PREFIX: &[u8] = b"klavo age key v2\n";
 /// HKDF's info string.

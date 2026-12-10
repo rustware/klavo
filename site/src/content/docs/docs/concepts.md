@@ -30,7 +30,7 @@ Each file has its own random **data key** that encrypts its values. The data key
 Every person has an age key, but nobody has an age key *file*. Instead:
 
 1. Your password manager holds a dedicated Ed25519 SSH key.
-2. Klavo asks your password manager's SSH agent to sign a message: `klavo age key v2`, a new line, and your **salt** from `.sops.yaml`. Your password manager asks you to approve it.
+2. Klavo asks your password manager's SSH agent to sign a message: `klavo age key v2`, a new line, and your **salt** from `.sops.yaml`, as an OpenSSH signature in the namespace `klavo.dev/age-key`. Your password manager asks you to approve it.
 3. Klavo turns the signature into your age key, uses it, and wipes it from memory.
 
 Ed25519 signatures are deterministic: the same key signing the same message always gives the same signature. So the same SSH key gives you the same age key on every computer, through any agent, without anything being stored, as long as the salt is the same. When you onboard, Klavo signs twice and compares the results (`klavo key check`), because an agent that signs differently each time can't hold an age key.

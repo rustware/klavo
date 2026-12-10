@@ -19,15 +19,15 @@ const SALT: &str = "AAECAwQFBgcICQoLDA0ODw";
 ///
 /// ```text
 /// printf 'klavo age key v2\nAAECAwQFBgcICQoLDA0ODw' \
-///   | ssh-keygen -Y sign -f crates/klavo/tests/fixtures/test-ed25519 -n klavo
+///   | ssh-keygen -Y sign -f <a mode-600 copy of crates/klavo/tests/fixtures/test-ed25519> -n klavo.dev/age-key
 /// ```
 ///
 /// (the last 64 bytes of the armored blob), in hex.
-const SIG_HEX: &str = "ae94868dde4fbdb1a88b2a56dd07b886f37fa6ec5506e18343e0934801caa88301cb4017d9d49c13fbf4fb86f71ca712450009f51e1be89f1c319ef8db0de10f";
+const SIG_HEX: &str = "48974f829c80bd342d5de3a1cd749379fe82144711479771da622ed8dfcb6fc21c8f4c23e6680c523bcabfb7e2b3d099051f3248a02303775f12b62d62763f0a";
 /// HKDF-SHA256 of that signature (empty salt, info `klavo age key v2`), as
 /// an age identity, and its public key (`age-keygen -y` agrees).
-const RECIPIENT: &str = "age10l6l8dxldvvvrmgnx72j4f8jz97x2u98rwp6dhes68zr4wh60cvqapy3qs";
-const SECRET: &str = "AGE-SECRET-KEY-1RSZ9ZZ8HWQ93RJ9W3LHHKXH3LXED5TR58G7TW43YGGVC6UD7PWHQHP9XNY";
+const RECIPIENT: &str = "age16yuzxfkhtr57fs78xgen8y2ymw522lufmf4374pe9mn9lzpwsdfshumhda";
+const SECRET: &str = "AGE-SECRET-KEY-14WDPYAKUV9CLA4ZVAY390FQMFPXNQFSVMX4UHF5FYTJDG26H3N4SUU5UCL";
 
 fn salt() -> Salt {
     Salt::parse(SALT).unwrap()
@@ -54,14 +54,14 @@ fn sig_bytes() -> [u8; 64] {
 
 #[test]
 fn signed_data_matches_sshsig() {
-    // SHA-256 of `SSHSIG`, the namespace `klavo`, no reserved data,
+    // SHA-256 of `SSHSIG`, the namespace `klavo.dev/age-key`, no reserved data,
     // `sha512`, and the SHA-512 of `klavo age key v2\n<salt>`, each as an
     // SSH string: the bytes `ssh-keygen -Y sign` signs.
     let digest = Sha256::digest(signed_data(&salt()));
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         hex,
-        "41df60a4817afd036321c0e7096e75b949d4b29dc9c6cad5500282e17496c7dd"
+        "ee48889447f1e87d432078068077e81009bfb15d0b2b631c1b1f00474076667c"
     );
 }
 

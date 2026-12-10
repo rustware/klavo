@@ -22,7 +22,7 @@ fn person(name: &str, k: &ssh_key::PrivateKey) -> Person {
         salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         ssh: key(k).public_line(),
-        age: "age10l6l8dxldvvvrmgnx72j4f8jz97x2u98rwp6dhes68zr4wh60cvqapy3qs".into(),
+        age: "age16yuzxfkhtr57fs78xgen8y2ymw522lufmf4374pe9mn9lzpwsdfshumhda".into(),
         proof: None,
     }
 }
