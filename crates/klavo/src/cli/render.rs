@@ -233,15 +233,17 @@ pub fn state_word(f: &SecretFile) -> &'static str {
         } => "uses INI syntax Klavo can't check (not managed by Klavo)",
         FileState::NotManaged => "not managed by Klavo",
         FileState::NoGroup => "no group",
+        FileState::Refused { .. } => "linked or duplicated",
     }
 }
 
 /// The order of the states in `status`: what needs attention first.
-const STATE_ORDER: [&str; 9] = [
+const STATE_ORDER: [&str; 10] = [
     "needs sync",
     "has recipients Klavo doesn't know",
     "not encrypted",
     "can't be read",
+    "linked or duplicated",
     "uses keys other than age (not managed by Klavo)",
     "uses INI syntax Klavo can't check (not managed by Klavo)",
     "up to date",
@@ -262,7 +264,7 @@ fn file_line(f: &SecretFile) -> String {
             let keys: Vec<String> = keys.iter().map(|k| clean_line(k).into_owned()).collect();
             let _ = write!(line, ": {}", keys.join(", "));
         }
-        FileState::Unreadable { reason } => {
+        FileState::Unreadable { reason } | FileState::Refused { reason } => {
             let _ = write!(line, ": {}", clean_line(reason));
         }
         _ => {}
@@ -422,8 +424,11 @@ fn blocks<'a>(items: impl Iterator<Item = (String, &'a FilePlan)>) -> Vec<String
         .collect()
 }
 
+const MAY_BE_COPIED: &str = "These files may have been copied from another group or repository: people who can already read the rest of their group gain access to them. Check where they came from.";
+
 /// What `sync` would do, as in `docs/team.md`: one block per person or
-/// machine, then keys Klavo doesn't know, then the files it can't touch.
+/// machine, then keys Klavo doesn't know, rules changes, files that may
+/// have been copied, then the files it can't touch.
 pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.extend(blocks(plan.files.iter().flat_map(|f| {
@@ -455,6 +460,12 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
             f,
         ))
     })));
+    parts.extend(blocks(
+        plan.files
+            .iter()
+            .filter(|f| f.may_be_copied)
+            .map(|f| (MAY_BE_COPIED.to_string(), f)),
+    ));
     if !plan.unreadable.is_empty() {
         let mut text = "Can't re-encrypt these files: you're not a recipient\n".to_string();
         for p in &plan.unreadable {

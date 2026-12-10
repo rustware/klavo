@@ -420,6 +420,10 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
                 continue;
             }
             FileState::NotManaged | FileState::NoGroup => continue,
+            FileState::Refused { reason } => {
+                notes.push(format!("`{shown}` was skipped: {reason}"));
+                continue;
+            }
             FileState::Plaintext => {
                 return Err(Error::PlaintextInGroup { path: shown });
             }

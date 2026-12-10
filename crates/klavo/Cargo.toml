@@ -52,8 +52,13 @@ signal-hook = "0.3"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Already in the tree; a console handler lets `run` and `edit` outlive Ctrl-C.
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+# Already in the tree; a console handler lets `run` and `edit` outlive Ctrl-C,
+# and a file's volume and index tell when two paths are the same file.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+] }
 
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["hazmat"] }

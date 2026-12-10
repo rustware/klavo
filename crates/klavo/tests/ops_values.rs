@@ -1191,3 +1191,19 @@ fn edit_of_ini_with_a_sops_section_says_to_remove_it() {
     assert!(!shown.contains("leaks-a-value"), "{shown}");
     assert_eq!(fx.read(path), before);
 }
+
+#[cfg(unix)]
+#[test]
+fn set_refuses_a_new_file_through_a_linked_directory() {
+    let fx = Fx::new();
+    let outside = tempfile::tempdir().unwrap();
+    let staging = fx.repo.path().join("secrets/staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::os::unix::fs::symlink(outside.path(), staging.join("ext")).unwrap();
+
+    let err = fx
+        .set("secrets/staging/ext/new.yaml", "token", "x")
+        .unwrap_err();
+    assert!(matches!(err, Error::Linked { .. }), "{err}");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}

@@ -57,6 +57,10 @@ pub struct FilePlan {
     pub new_data_key: bool,
     /// The file's encryption rules and its group's, when they differ.
     pub rules_change: Option<RulesChange>,
+    /// Whether someone who gains access already reads another file of the
+    /// group: the file may have been copied from another group or
+    /// repository.
+    pub may_be_copied: bool,
 }
 
 /// A file's encryption rules changing to its group's.
@@ -449,6 +453,20 @@ pub(super) fn leftovers(
     Ok((left, other))
 }
 
+/// Who can read a scanned file of a group.
+struct Readers {
+    group: String,
+    path: String,
+    keys: Vec<String>,
+}
+
+/// Whether `key` already reads a file of `group` other than `path`.
+fn reads_elsewhere(readers: &[Readers], group: &str, path: &str, key: &str) -> bool {
+    readers
+        .iter()
+        .any(|r| r.group == group && r.path != path && r.keys.iter().any(|k| k == key))
+}
+
 /// The plan and what re-encrypting each planned file needs.
 fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
     let (cfg, klavo) = load(ctx)?;
@@ -492,6 +510,16 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
         return Err(dirty());
     }
     let roster = Roster { klavo, former };
+    let readers: Vec<Readers> = scanned
+        .iter()
+        .filter_map(|f| {
+            Some(Readers {
+                group: f.group.clone()?,
+                path: f.path.clone(),
+                keys: f.recipients.clone(),
+            })
+        })
+        .collect();
     let mut out = SyncPlan {
         leftovers,
         ..SyncPlan::default()
@@ -522,6 +550,10 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
             }
             FileState::NonAge { unchecked_syntax } if f.group.is_some() => {
                 out.blocked.push((path, non_age(unchecked_syntax)));
+                continue;
+            }
+            FileState::Refused { reason } => {
+                out.blocked.push((path, again(&reason)));
                 continue;
             }
             FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. } => {}
@@ -645,6 +677,9 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
                 continue;
             }
         }
+        let may_be_copied = gains
+            .iter()
+            .any(|a| reads_elsewhere(&readers, &t.group, &path, &a.key));
         prepared.push((
             FilePlan {
                 path,
@@ -654,6 +689,7 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
                 loses,
                 unknown: t.unknown,
                 rules_change,
+                may_be_copied,
             },
             Prepared {
                 format,

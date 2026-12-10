@@ -2034,3 +2034,67 @@ fn ini_with_syntax_klavo_cant_check_is_blocked_for_that_reason() {
     assert!(!reason.contains("KMS"), "{reason}");
     assert_eq!(asked.get(), 0, "sops was asked for");
 }
+
+#[test]
+fn copied_file_is_flagged_in_the_plan() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ben"]);
+    fx.secret("secrets/prod/db.yaml", &["ana"]);
+    let root = fx.repo.path();
+    std::fs::copy(
+        root.join("secrets/prod/db.yaml"),
+        root.join("secrets/staging/new.yaml"),
+    )
+    .unwrap();
+    fx.commit("files");
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert!(p.blocked.is_empty(), "{p:?}");
+    let paths: Vec<&str> = p.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["secrets/staging/new.yaml"]);
+    let f = &p.files[0];
+    let gains: Vec<&str> = f.gains.iter().map(|a| a.who.as_str()).collect();
+    assert_eq!(gains, ["ben"]);
+    assert!(f.may_be_copied);
+}
+
+#[test]
+fn new_member_is_not_flagged_as_a_copy() {
+    let fx = Fx::new(&["ana"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    fx.secret("secrets/staging/b.yaml", &["ana"]);
+    fx.commit("files");
+    fx.set_members(&["ana", "ben"], &[]);
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 2, "{p:?}");
+    for f in &p.files {
+        let gains: Vec<&str> = f.gains.iter().map(|a| a.who.as_str()).collect();
+        assert_eq!(gains, ["ben"], "{}", f.path);
+        assert!(!f.may_be_copied, "{}", f.path);
+    }
+}
+
+#[test]
+fn duplicate_paths_are_blocked() {
+    let fx = Fx::new(&["ana"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    let staging = fx.repo.path().join("secrets/staging");
+    std::fs::hard_link(staging.join("a.yaml"), staging.join("b.yaml")).unwrap();
+    fx.commit("files");
+    fx.set_members(&["ana", "ben"], &[]);
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert!(p.files.is_empty(), "{p:?}");
+    let blocked: Vec<&str> = p.blocked.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(
+        blocked,
+        ["secrets/staging/a.yaml", "secrets/staging/b.yaml"]
+    );
+    for (path, reason) in &p.blocked {
+        assert!(reason.contains("same file on disk"), "{path}: {reason}");
+    }
+}

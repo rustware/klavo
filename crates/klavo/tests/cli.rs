@@ -502,6 +502,7 @@ fn sync_plan_layout() {
         loses,
         unknown: vec![],
         rules_change: None,
+        may_be_copied: false,
     };
     let plan = SyncPlan {
         files: vec![
@@ -541,6 +542,7 @@ fn sync_plan_shows_old_and_new_rules() {
                     ..Rules::default()
                 },
             }),
+            may_be_copied: false,
         }],
         ..SyncPlan::default()
     };
@@ -550,6 +552,29 @@ fn sync_plan_shows_old_and_new_rules() {
     );
     let text = render::sync_plan(&plan_to("a\nb"), &t.klavo);
     assert!(text.contains("`encrypted_regex: a\\u{A}b`"), "{text}");
+}
+
+#[test]
+fn sync_plan_flags_files_that_may_be_copied() {
+    let t = team();
+    let plan = SyncPlan {
+        files: vec![FilePlan {
+            path: "secrets/staging/new.yaml".into(),
+            group: "staging".into(),
+            gains: vec![person("ben", "SHA256:full", "age1ben")],
+            loses: vec![],
+            unknown: vec![],
+            new_data_key: false,
+            rules_change: None,
+            may_be_copied: true,
+        }],
+        ..SyncPlan::default()
+    };
+    let text = render::sync_plan(&plan, &t.klavo);
+    assert!(
+        text.contains("These files may have been copied from another group or repository: people who can already read the rest of their group gain access to them. Check where they came from.\n  staging  secrets/staging/new.yaml\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -581,6 +606,7 @@ fn sync_plan_names_former_members_and_unknown_keys() {
             unknown: vec!["age1stranger".into()],
             new_data_key: true,
             rules_change: None,
+            may_be_copied: false,
         }],
         unreadable: vec!["secrets/staging/x.env".into()],
         blocked: vec![("secrets/staging/y.env".into(), "it is broken".into())],
@@ -618,6 +644,7 @@ fn file_count_follows_what_apply_writes() {
         },
         new_data_key: rotate,
         rules_change: None,
+        may_be_copied: false,
     };
     // Only unknown keys: written only when they are dropped.
     assert!(!plan_file(0, false, true).is_written(false));
@@ -788,6 +815,7 @@ fn sync_plan_tells_a_replaced_key_from_a_former_member() {
             unknown: vec![],
             new_data_key: true,
             rules_change: None,
+            may_be_copied: false,
         }],
         unreadable: vec![],
         blocked: vec![],
@@ -1021,6 +1049,27 @@ fn edit_again_in_a_terminal_reopens_the_editor() {
     assert!(gone_within(klavo, std::time::Duration::from_secs(10)));
     assert_eq!(fx.decrypted("secrets/staging/a.env", "X"), "fixed");
     assert!(!pty.temp_dir_exists());
+}
+
+#[test]
+fn status_names_linked_and_duplicate_files() {
+    let fx = Fx::new();
+    let staging = fx.repo.path().join("secrets/staging");
+    std::fs::hard_link(staging.join("a.env"), staging.join("b.env")).unwrap();
+    let out = fx.klavo(&["status"]);
+    assert_eq!(out.code, 3, "{}", out.all());
+    assert!(
+        out.stdout.contains("  linked or duplicated\n"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(
+            "secrets/staging/b.env  (staging): it is the same file on disk as `secrets/staging/a.env`"
+        ),
+        "{}",
+        out.stdout
+    );
 }
 
 #[test]

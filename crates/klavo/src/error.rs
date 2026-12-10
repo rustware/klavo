@@ -343,6 +343,12 @@ pub enum Error {
         "`{path}` wasn't saved: {group}'s encryption rules in .sops.yaml would store every value in it in plain text. Nothing was written: check that rule in .sops.yaml, then run `klavo edit {path}` again"
     )]
     RulesEncryptNothing { path: String, group: String },
+    /// A path that is a symbolic link or goes through one: Klavo never
+    /// reads or writes through a link.
+    #[error(
+        "`{path}` is a symbolic link, or inside a linked directory, and Klavo doesn't follow links: put the file itself there, or move it out of the repository"
+    )]
+    Linked { path: String },
     /// `run` found a variable that would change how programs start.
     #[error(
         "`{file}` sets `{name}`, which `klavo run` won't pass on because it changes how programs start or where they connect: rename it in the file with `klavo edit {file}`, or set it in your shell instead"

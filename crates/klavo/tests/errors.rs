@@ -243,6 +243,9 @@ fn every_error() -> Vec<Error> {
             path: s("secrets/a.yaml"),
             group: s("staging"),
         },
+        Error::Linked {
+            path: s("secrets/staging/link.yaml"),
+        },
         Error::DeniedName {
             file: s("secrets/a.env"),
             name: s("PATH"),

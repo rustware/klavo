@@ -696,3 +696,27 @@ fn run_resolves_sops_before_asking_for_keys() {
     assert!(err.to_string().contains("sops was asked for"), "{err}");
     assert_eq!(calls.lock().unwrap().sign, 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_file_is_skipped_with_a_note() {
+    let fx = Fx::new();
+    fx.yaml("elsewhere/a.yaml", "TOKEN: linked\n");
+    fx.yaml("secrets/staging/ok.yaml", "OK: v\n");
+    std::os::unix::fs::symlink(
+        "../../elsewhere/a.yaml",
+        fx.repo.path().join("secrets/staging/link.yaml"),
+    )
+    .unwrap();
+
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "OK"), Some("v"));
+    assert_eq!(var(&env, "TOKEN"), None);
+    assert!(
+        env.notes.iter().any(
+            |n| n.starts_with("`secrets/staging/link.yaml` was skipped: it is a symbolic link")
+        ),
+        "{:?}",
+        env.notes
+    );
+}

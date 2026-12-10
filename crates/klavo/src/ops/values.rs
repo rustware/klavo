@@ -141,6 +141,7 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
                     "it isn't a file Klavo can read: restore it with git",
                 ));
             }
+            FileState::Refused { reason } => return Err(cant_use(path, &reason)),
             FileState::NonAge { .. } | FileState::NotManaged | FileState::NoGroup => {
                 return Err(not_klavos());
             }
