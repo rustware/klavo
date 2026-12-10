@@ -330,6 +330,19 @@ pub enum Error {
         "Klavo stopped before writing `{path}`: what sops encrypted {reason}. Nothing was written. This is a bug in Klavo: please report it at https://github.com/rustware/klavo/issues, and change the file with sops itself meanwhile"
     )]
     SopsOutput { path: String, reason: String },
+    /// With the group's new rules, `sops` left a value or comment in plain
+    /// text that the file encrypts now; nothing was written. `what` names
+    /// it, never its content.
+    #[error(
+        "Klavo stopped before writing `{path}`: with its group's encryption rules, sops would store {what} in plain text, though it is encrypted now. Nothing was written. sops reads some regexes differently from Klavo (`\\w`, `\\d`, `\\s` and `\\b` match only ASCII in sops): check the group's rule in .sops.yaml, then run the command again"
+    )]
+    WouldExpose { path: String, what: String },
+    /// The group's rules leave every value of an edited file in plain text;
+    /// nothing was written.
+    #[error(
+        "`{path}` wasn't saved: {group}'s encryption rules in .sops.yaml would store every value in it in plain text. Nothing was written: check that rule in .sops.yaml, then run `klavo edit {path}` again"
+    )]
+    RulesEncryptNothing { path: String, group: String },
     /// `run` found a variable that would change how programs start.
     #[error(
         "`{file}` sets `{name}`, which `klavo run` won't pass on because it changes how programs start or where they connect: rename it in the file with `klavo edit {file}`, or set it in your shell instead"

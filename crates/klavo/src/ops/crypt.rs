@@ -12,7 +12,8 @@ use std::io::Write;
 use zeroize::Zeroizing;
 
 use crate::Error;
-use crate::sops::format::{Format, Metadata, Rules};
+use crate::sops::format::stores::is_enc;
+use crate::sops::format::{Entry, Format, Metadata, Node, PlainDoc, Rules, Scalar, SopsFile};
 use crate::sops::{AgeKeys, Sops, SopsFailure, type_name};
 use crate::term::clean_line;
 
@@ -192,6 +193,153 @@ fn check_output(
     Ok(())
 }
 
+/// Where in a document a value or comment is: the keys leading to it.
+#[derive(Debug, PartialEq)]
+pub(super) enum Spot {
+    Value(Vec<String>),
+    Comment(Vec<String>),
+}
+
+/// How messages name a spot: `` `db.password` ``, `` a comment under `db` ``.
+pub(super) fn spot_text(spot: &Spot) -> String {
+    match spot {
+        Spot::Value(path) => format!("`{}`", clean_line(&path.join("."))),
+        Spot::Comment(path) if path.is_empty() => "a comment at the top of the file".to_string(),
+        Spot::Comment(path) => format!("a comment under `{}`", clean_line(&path.join("."))),
+    }
+}
+
+/// The first value or comment encrypted in `before` that `after`, the same
+/// document encrypted again, stores in plain text. `Err` when either isn't
+/// a sops file Klavo can read, or they don't hold the same document. INI
+/// and binary files aren't looked into.
+fn newly_plain(format: Format, before: &str, after: &str) -> Result<Option<Spot>, ()> {
+    if matches!(format, Format::Ini | Format::Binary) {
+        return Ok(None);
+    }
+    let before = SopsFile::parse(format, before).map_err(|_| ())?;
+    let after = SopsFile::parse(format, after).map_err(|_| ())?;
+    newly_plain_in(&before.tree, &after.tree, &mut Vec::new())
+}
+
+fn newly_plain_in(before: &Node, after: &Node, path: &mut Vec<String>) -> Result<Option<Spot>, ()> {
+    let encrypted = |s: &Scalar| matches!(s, Scalar::Str(v) if is_enc(v));
+    match (before, after) {
+        (Node::Scalar(b), Node::Scalar(a)) => {
+            Ok((encrypted(b) && !encrypted(a)).then(|| Spot::Value(path.clone())))
+        }
+        (Node::Map(b), Node::Map(a)) | (Node::List(b), Node::List(a)) if b.len() == a.len() => {
+            for pair in b.iter().zip(a) {
+                let found = match pair {
+                    (Entry::Pair(kb, vb), Entry::Pair(ka, va)) if kb == ka => {
+                        path.push(kb.clone());
+                        let found = newly_plain_in(vb, va, path);
+                        path.pop();
+                        found?
+                    }
+                    (Entry::Item(vb), Entry::Item(va)) => newly_plain_in(vb, va, path)?,
+                    (Entry::Comment(cb), Entry::Comment(ca)) => {
+                        (is_enc(&cb.text) && !is_enc(&ca.text)).then(|| Spot::Comment(path.clone()))
+                    }
+                    _ => return Err(()),
+                };
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+            Ok(None)
+        }
+        _ => Err(()),
+    }
+}
+
+/// Checks that `after`, what `sops` made of `before` under new rules,
+/// leaves nothing in plain text that `before` encrypts: Klavo predicts
+/// what rules encrypt, but `sops` reads some regexes differently. `path`
+/// only names the file in errors.
+pub(super) fn check_still_encrypted(
+    path: &str,
+    format: Format,
+    before: &str,
+    after: &str,
+) -> Result<(), Error> {
+    match newly_plain(format, before, after) {
+        Ok(None) => Ok(()),
+        Ok(Some(spot)) => Err(Error::WouldExpose {
+            path: clean_line(path).into_owned(),
+            what: spot_text(&spot),
+        }),
+        Err(()) => Err(output_error(
+            path,
+            "doesn't hold the same document as the file it replaces",
+        )),
+    }
+}
+
+/// Whether `plain` holds a value but `out`, what `sops` encrypted it to,
+/// stores none of them encrypted. `path` only names the file in errors.
+pub(super) fn encrypts_nothing(
+    path: &str,
+    format: Format,
+    plain: &str,
+    out: &str,
+) -> Result<bool, Error> {
+    match format {
+        Format::Yaml | Format::Json | Format::Dotenv => {
+            let out = SopsFile::parse(format, out)
+                .map_err(|_| output_error(path, "can't be read back"))?;
+            // Text that can't be read is taken to hold a value.
+            let has_value = match PlainDoc::parse(format, plain) {
+                Ok(doc) => holds(&doc.tree, &|s| !s.sops_bytes().is_empty()),
+                Err(_) => true,
+            };
+            Ok(has_value && !holds(&out.tree, &|s| matches!(s, Scalar::Str(v) if is_enc(v))))
+        }
+        Format::Ini => {
+            Ok(ini_has_value(plain) && !before_sops_section(out).contains("ENC[AES256_GCM,"))
+        }
+        Format::Binary => Ok(false),
+    }
+}
+
+/// Whether a value in `node` (not a comment) is `wanted`.
+fn holds(node: &Node, wanted: &dyn Fn(&Scalar) -> bool) -> bool {
+    match node {
+        Node::Scalar(s) => wanted(s),
+        Node::Map(entries) | Node::List(entries) => entries.iter().any(|e| match e {
+            Entry::Pair(_, v) | Entry::Item(v) => holds(v, wanted),
+            Entry::Comment(_) => false,
+        }),
+    }
+}
+
+/// Whether an INI text has a key with a non-empty value.
+fn ini_has_value(plain: &str) -> bool {
+    plain.lines().any(|line| {
+        let line = line.trim();
+        if line.is_empty()
+            || line.starts_with(['#', ';'])
+            || (line.starts_with('[') && line.ends_with(']'))
+        {
+            return false;
+        }
+        line.find(['=', ':'])
+            .is_some_and(|at| !matches!(line[at + 1..].trim(), "" | "\"\"" | "''"))
+    })
+}
+
+/// An INI text up to its `[sops]` line.
+fn before_sops_section(text: &str) -> &str {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim() == "[sops]" {
+            return &text[..at];
+        }
+        at += line.len();
+    }
+    text
+}
+
 /// What to tell someone none of whose keys is a recipient of the file.
 pub(super) const NOT_A_RECIPIENT: &str = "none of your keys is one of its recipients, so you aren't in its group: ask a member to add you with `klavo grant` and run `klavo sync`";
 
@@ -251,6 +399,83 @@ mod tests {
     }
 
     const DEFAULT_RULES: &str = "    unencrypted_suffix: _unencrypted\n";
+
+    /// `body`, followed by the metadata [`yaml`] writes.
+    fn with_body(body: &str) -> String {
+        let meta = yaml(&[&key()], "", DEFAULT_RULES);
+        let at = meta.find("sops:\n").unwrap();
+        format!("{body}{}", &meta[at..])
+    }
+
+    const E: &str = "ENC[AES256_GCM,data:eg==,iv:x,tag:y,type:str]";
+    const C: &str = "ENC[AES256_GCM,data:eg==,iv:x,tag:y,type:comment]";
+
+    fn plain_between(before: &str, after: &str) -> Result<Option<Spot>, ()> {
+        newly_plain(Format::Yaml, &with_body(before), &with_body(after))
+    }
+
+    #[test]
+    fn newly_plain_finds_a_value_left_plain() {
+        assert_eq!(
+            plain_between(&format!("a: {E}\nb: {E}\n"), &format!("a: {E}\nb: x\n")),
+            Ok(Some(Spot::Value(vec!["b".to_string()])))
+        );
+    }
+
+    #[test]
+    fn newly_plain_ignores_what_was_plain() {
+        let body = format!("a: {E}\nb: x\n");
+        assert_eq!(plain_between(&body, &body), Ok(None));
+    }
+
+    #[test]
+    fn newly_plain_finds_a_comment_left_plain() {
+        assert_eq!(
+            plain_between(&format!("#{C}\na: {E}\n"), &format!("# note\na: {E}\n")),
+            Ok(Some(Spot::Comment(Vec::new())))
+        );
+    }
+
+    #[test]
+    fn newly_plain_refuses_another_document() {
+        assert_eq!(
+            plain_between(&format!("a: {E}\n"), &format!("a: {E}\nc: {E}\n")),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn encrypts_nothing_cases() {
+        let yaml_case = |plain: &str, out: &str| {
+            encrypts_nothing("s/a.yaml", Format::Yaml, plain, &with_body(out)).unwrap()
+        };
+        assert!(yaml_case("a: x\n", "a: x\n"));
+        assert!(!yaml_case("a: x\n", &format!("a: {E}\n")));
+        assert!(!yaml_case("a: ''\n", "a: ''\n"));
+
+        let ini = |out: &str| encrypts_nothing("s/a.ini", Format::Ini, "[s]\nA = 1\n", out);
+        let meta = "\n[sops]\nmac = E\nlastmodified = x\nversion = 3.13.3\n";
+        assert!(ini(&format!("[s]\nA = 1\n{meta}")).unwrap());
+        assert!(!ini(&format!("[s]\nA = {E}\n{meta}")).unwrap());
+    }
+
+    #[test]
+    fn spots_are_named_by_their_path() {
+        let path = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            spot_text(&Spot::Value(path(&["db", "password"]))),
+            "`db.password`"
+        );
+        assert_eq!(
+            spot_text(&Spot::Comment(path(&["db"]))),
+            "a comment under `db`"
+        );
+        assert_eq!(
+            spot_text(&Spot::Comment(Vec::new())),
+            "a comment at the top of the file"
+        );
+        assert_eq!(spot_text(&Spot::Value(path(&["a\nb"]))), "`a\\u{A}b`");
+    }
 
     #[test]
     fn output_for_exactly_the_asked_recipients_and_rules_passes() {

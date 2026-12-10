@@ -16,7 +16,7 @@ use klavo::cli::editor::editor_words_for;
 use klavo::cli::{ValueSource, render, value_source};
 use klavo::config::{Klavo, Machine};
 use klavo::ops::run::values_of;
-use klavo::ops::{Access, FilePlan, MemberKind, SyncPlan};
+use klavo::ops::{Access, FilePlan, MemberKind, RulesChange, SyncPlan};
 use klavo::sops::format::{Format, PlainDoc, Rules};
 
 /// The test binary re-invoked by `run_passes_values_and_exit_code`.
@@ -501,7 +501,7 @@ fn sync_plan_layout() {
         gains,
         loses,
         unknown: vec![],
-        rules_change: false,
+        rules_change: None,
     };
     let plan = SyncPlan {
         files: vec![
@@ -524,6 +524,50 @@ fn sync_plan_layout() {
 }
 
 #[test]
+fn sync_plan_shows_old_and_new_rules() {
+    let t = team();
+    let plan_to = |regex: &str| SyncPlan {
+        files: vec![FilePlan {
+            path: "secrets/staging/a.yaml".into(),
+            group: "staging".into(),
+            gains: vec![],
+            loses: vec![],
+            unknown: vec![],
+            new_data_key: true,
+            rules_change: Some(RulesChange {
+                from: Rules::sops_default(),
+                to: Rules {
+                    encrypted_regex: Some(regex.into()),
+                    ..Rules::default()
+                },
+            }),
+        }],
+        ..SyncPlan::default()
+    };
+    assert_eq!(
+        render::sync_plan(&plan_to("^[p&&[p]]assword$"), &t.klavo),
+        "Encryption rules change from `unencrypted_suffix: _unencrypted` to `encrypted_regex: ^[p&&[p]]assword$`\n  staging  secrets/staging/a.yaml\n"
+    );
+    let text = render::sync_plan(&plan_to("a\nb"), &t.klavo);
+    assert!(text.contains("`encrypted_regex: a\\u{A}b`"), "{text}");
+}
+
+#[test]
+fn rules_text_lists_every_set_selector() {
+    assert_eq!(render::rules_text(&Rules::default()), "none");
+    let r = Rules {
+        unencrypted_comment_regex: Some("plain".into()),
+        unencrypted_suffix: Some("_u".into()),
+        mac_only_encrypted: true,
+        ..Rules::default()
+    };
+    assert_eq!(
+        render::rules_text(&r),
+        "unencrypted_suffix: _u, unencrypted_comment_regex: plain, mac_only_encrypted: true"
+    );
+}
+
+#[test]
 fn sync_plan_names_former_members_and_unknown_keys() {
     let t = team();
     let mut gone = person("dan", "SHA256:dan", "age1dan");
@@ -536,7 +580,7 @@ fn sync_plan_names_former_members_and_unknown_keys() {
             loses: vec![gone],
             unknown: vec!["age1stranger".into()],
             new_data_key: true,
-            rules_change: false,
+            rules_change: None,
         }],
         unreadable: vec!["secrets/staging/x.env".into()],
         blocked: vec![("secrets/staging/y.env".into(), "it is broken".into())],
@@ -573,7 +617,7 @@ fn file_count_follows_what_apply_writes() {
             vec![]
         },
         new_data_key: rotate,
-        rules_change: false,
+        rules_change: None,
     };
     // Only unknown keys: written only when they are dropped.
     assert!(!plan_file(0, false, true).is_written(false));
@@ -743,7 +787,7 @@ fn sync_plan_tells_a_replaced_key_from_a_former_member() {
             loses: vec![old, gone],
             unknown: vec![],
             new_data_key: true,
-            rules_change: false,
+            rules_change: None,
         }],
         unreadable: vec![],
         blocked: vec![],

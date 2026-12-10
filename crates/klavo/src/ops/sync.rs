@@ -11,13 +11,13 @@ use age::x25519::Identity;
 
 use super::Ctx;
 use super::config_change::{SOPS_YAML, ensure_clean, publish};
-use super::crypt::{self, Plain, Refused, Rekey};
+use super::crypt::{self, Plain, Refused, Rekey, Spot};
 use crate::Error;
 use crate::agent::AgentKey;
 use crate::config::{Klavo, SopsYaml};
 use crate::files::{self, FileState, effective_rules};
 use crate::git::{Change, FormerMember, Git, Published};
-use crate::sops::format::{Entry, Format, Metadata, Node, PlainDoc, Rules};
+use crate::sops::format::{CompiledRules, Entry, Format, Metadata, Node, PlainDoc, Rules};
 use crate::sops::{AgeKeys, SopsFailure};
 use crate::term::clean_line;
 use crate::workspace::Workspace;
@@ -55,8 +55,17 @@ pub struct FilePlan {
     pub unknown: Vec<String>,
     /// Whether the file gets a new data key (without dropping unknown keys).
     pub new_data_key: bool,
-    /// Whether the file's encryption rules change to its group's.
-    pub rules_change: bool,
+    /// The file's encryption rules and its group's, when they differ.
+    pub rules_change: Option<RulesChange>,
+}
+
+/// A file's encryption rules changing to its group's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RulesChange {
+    /// The rules the file's metadata lists.
+    pub from: Rules,
+    /// The group's rules.
+    pub to: Rules,
 }
 
 /// What `sync` would do.
@@ -233,26 +242,25 @@ fn refused_reason(path: &str, action: &str, refused: Refused) -> String {
     }
 }
 
-/// Where in a document a value or comment is.
-#[derive(Debug, PartialEq)]
-enum Spot {
-    Value(Vec<String>),
-    Comment(Vec<String>),
-}
-
 /// The first value or comment `old` encrypts that `new` would leave in
 /// plain text. Walks the tree the way sops does when it encrypts, with the
 /// same comments stack, so both rule sets see what encryption would see.
 fn exposed(tree: &Node, old: &Rules, new: &Rules) -> Option<Spot> {
-    find_exposed(tree, &mut Vec::new(), &mut Vec::new(), old, new)
+    find_exposed(
+        tree,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &old.compile(),
+        &new.compile(),
+    )
 }
 
 fn find_exposed(
     node: &Node,
     path: &mut Vec<String>,
     comments: &mut Vec<Vec<String>>,
-    old: &Rules,
-    new: &Rules,
+    old: &CompiledRules,
+    new: &CompiledRules,
 ) -> Option<Spot> {
     match node {
         Node::Scalar(s) => {
@@ -322,17 +330,14 @@ fn visit_order(entries: &[Entry]) -> Vec<usize> {
 }
 
 fn exposed_reason(spot: &Spot) -> String {
-    match spot {
-        Spot::Value(path) => format!(
-            "`{}` is encrypted now, but its group's rules would store it in plain text: rename the key or move it to another file, then run `klavo sync` again",
-            clean_line(&path.join("."))
-        ),
-        Spot::Comment(path) if path.is_empty() => "a comment at the top of the file is encrypted now, but its group's rules would store it in plain text: remove or move the comment, then run `klavo sync` again".to_string(),
-        Spot::Comment(path) => format!(
-            "a comment under `{}` is encrypted now, but its group's rules would store it in plain text: remove or move the comment, then run `klavo sync` again",
-            clean_line(&path.join("."))
-        ),
-    }
+    let fix = match spot {
+        Spot::Value(_) => "rename the key or move it to another file",
+        Spot::Comment(_) => "remove or move the comment",
+    };
+    format!(
+        "{} is encrypted now, but its group's rules would store it in plain text: {fix}, then run `klavo sync` again",
+        crypt::spot_text(spot)
+    )
 }
 
 fn again(reason: &str) -> String {
@@ -557,8 +562,12 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
             }
         }
         // sops keeps no rules in a file it stores whole.
-        let rules_change = format != Format::Binary && meta.rules != t.rules;
-        if gains.is_empty() && loses.is_empty() && !rules_change && t.unknown.is_empty() {
+        let rules_change =
+            (format != Format::Binary && meta.rules != t.rules).then(|| RulesChange {
+                from: meta.rules.clone(),
+                to: t.rules.clone(),
+            });
+        if gains.is_empty() && loses.is_empty() && rules_change.is_none() && t.unknown.is_empty() {
             continue;
         }
         // sops would refuse such a key while re-encrypting, after other
@@ -571,7 +580,8 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
             continue;
         }
         // Only a parsed document shows what new rules would expose.
-        if rules_change && !matches!(format, Format::Yaml | Format::Json | Format::Dotenv) {
+        if rules_change.is_some() && !matches!(format, Format::Yaml | Format::Json | Format::Dotenv)
+        {
             out.blocked.push((path, RULES_UNCHECKABLE.to_string()));
             continue;
         }
@@ -603,7 +613,7 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
             out.unreadable.push(path);
             continue;
         }
-        if rules_change {
+        if rules_change.is_some() {
             let sops = ctx.sops.get()?;
             let plain = match crypt::decrypt(sops, format, &text, &mine.keys) {
                 Ok(plain) => plain,
@@ -639,7 +649,7 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
             FilePlan {
                 path,
                 group: t.group,
-                new_data_key: rules_change || !loses.is_empty(),
+                new_data_key: rules_change.is_some() || !loses.is_empty(),
                 gains,
                 loses,
                 unknown: t.unknown,
@@ -848,7 +858,7 @@ pub(super) fn reencrypt(
         let plain = crypt::decrypt(sops, job.format, &job.text, keys)
             .map_err(|r| fail(refused_reason(&f.path, "decrypt it", r)))?;
         let new = if rotate {
-            crypt::encrypt(
+            let new = crypt::encrypt(
                 sops,
                 &f.path,
                 job.format,
@@ -861,7 +871,12 @@ pub(super) fn reencrypt(
                 Error::CantUse { reason, .. } => fail(reason),
                 // What sops encrypted is wrong: a bug, said as such.
                 other => other,
-            })?
+            })?;
+            // sops, not Klavo's prediction, decides what new rules encrypt.
+            if f.rules_change.is_some() {
+                crypt::check_still_encrypted(&f.path, job.format, &job.text, &new)?;
+            }
+            new
         } else {
             drop(plain);
             crypt::updatekeys(
@@ -942,6 +957,20 @@ mod tests {
         assert_eq!(
             exposed(&tree(src), &marked, &user_only),
             Some(Spot::Value(path(&["password"])))
+        );
+    }
+
+    #[test]
+    fn exposed_compiles_each_rule_set_once() {
+        let src: String = (0..2000).map(|i| format!("k{i}: v\n")).collect();
+        let doc = tree(&src);
+        let old = rules(|r| r.encrypted_regex = Some("\\pL{200}".into()));
+        let started = std::time::Instant::now();
+        assert_eq!(exposed(&doc, &old, &Rules::sops_default()), None);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
         );
     }
 }

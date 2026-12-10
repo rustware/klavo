@@ -52,6 +52,7 @@ pub enum SaveOutcome {
 struct Target {
     path: String,
     format: Format,
+    group: String,
     rules: Rules,
     recipients: Vec<String>,
     people: Vec<Person>,
@@ -169,6 +170,7 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
         recipients: klavo.recipients(&group),
         people: klavo.people,
         existing: ctx.ws.read(path)?,
+        group,
     })
 }
 
@@ -403,6 +405,14 @@ pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome,
         ));
     }
     let encrypted = encrypt(ctx, &t, &plain, Plain::Edited)?;
+    // Rules that leave every value in plain text would publish what was
+    // typed as secrets.
+    if crypt::encrypts_nothing(&t.path, t.format, &plain, &encrypted)? {
+        return Err(Error::RulesEncryptNothing {
+            path: clean_line(&t.path).into_owned(),
+            group: clean_line(&t.group).into_owned(),
+        });
+    }
     ctx.ws.write(&t.path, &encrypted)?;
     Ok(SaveOutcome::Saved)
 }

@@ -235,6 +235,14 @@ fn every_error() -> Vec<Error> {
             path: s("secrets/a.yaml"),
             reason: s("is for other recipients than the group's members"),
         },
+        Error::WouldExpose {
+            path: s("secrets/a.yaml"),
+            what: s("`password`"),
+        },
+        Error::RulesEncryptNothing {
+            path: s("secrets/a.yaml"),
+            group: s("staging"),
+        },
         Error::DeniedName {
             file: s("secrets/a.env"),
             name: s("PATH"),

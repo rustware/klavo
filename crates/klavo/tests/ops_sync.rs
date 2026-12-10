@@ -11,7 +11,7 @@ use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo::files::FileState;
 use klavo::key::{Salt, derive};
-use klavo::ops::{self, Access, Ctx, MemberKind, SyncPlan};
+use klavo::ops::{self, Access, Ctx, MemberKind, RulesChange, SyncPlan};
 use klavo::prompt::NoPrompt;
 #[cfg(unix)]
 use klavo::sops::Sops;
@@ -391,7 +391,7 @@ fn plan_gains_and_losses() {
         );
         assert!(f.unknown.is_empty());
         assert!(f.new_data_key);
-        assert!(!f.rules_change);
+        assert!(f.rules_change.is_none());
     }
     // One derivation, to check the files can be read.
     assert_eq!(calls.lock().unwrap().sign, 1);
@@ -587,7 +587,7 @@ fn rules_change_that_exposes_is_blocked() {
     assert_eq!(p.files.len(), 1);
     let f = &p.files[0];
     assert_eq!(f.path, "secrets/staging/suffix.yaml");
-    assert!(f.rules_change && f.new_data_key);
+    assert!(f.rules_change.is_some() && f.new_data_key);
     assert!(f.gains.is_empty() && f.loses.is_empty());
 
     assert_eq!(p.blocked.len(), 1);
@@ -610,6 +610,98 @@ fn rules_change_that_exposes_is_blocked() {
             .contains("password: ENC[")
     );
     assert_eq!(fx.read("secrets/staging/regex.yaml"), regex_before);
+}
+
+/// Adds a selector line to the staging group's rule in `.sops.yaml` and
+/// commits.
+fn add_rule_selector(fx: &Fx, line: &str) {
+    fx.repo.write(
+        ".sops.yaml",
+        &fx.read(".sops.yaml").replace(
+            "    klavo_group: staging\n",
+            &format!("    klavo_group: staging\n    {line}\n"),
+        ),
+    );
+    fx.commit("rules");
+}
+
+/// A staging file holding `src` under sops's default rules, then the
+/// group's rule given `selector`.
+fn rules_changed_to(src: &str, selector: &str) -> Fx {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret_with(
+        "secrets/staging/a.yaml",
+        src,
+        &Rules::sops_default(),
+        &["ana", "ci"],
+    );
+    fx.commit("files");
+    add_rule_selector(&fx, selector);
+    fx
+}
+
+#[test]
+fn rules_change_shows_old_and_new_rules() {
+    let fx = rules_changed_to("password: hunter2\n", "encrypted_regex: '^password$'");
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 1, "{p:?}");
+    assert_eq!(
+        p.files[0].rules_change,
+        Some(RulesChange {
+            from: Rules::sops_default(),
+            to: Rules {
+                encrypted_regex: Some("^password$".into()),
+                ..Rules::default()
+            },
+        })
+    );
+}
+
+/// Applying `p` stops with what sops would leave in plain text, before
+/// anything is written or committed.
+fn expect_exposed(fx: &Fx, what: &str) {
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(fx, &mut unlock);
+    let paths: Vec<&str> = p.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["secrets/staging/a.yaml"], "{p:?}");
+    let before = fx.read("secrets/staging/a.yaml");
+    let head = fx.head();
+    let err = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap_err();
+    match &err {
+        Error::WouldExpose { path, what: shown } => {
+            assert_eq!(path, "secrets/staging/a.yaml");
+            assert_eq!(shown, what);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!err.to_string().contains("hunter2"), "{err}");
+    assert!(!err.to_string().contains("s3cret"), "{err}");
+    assert_eq!(fx.read("secrets/staging/a.yaml"), before);
+    assert_eq!(fx.head(), head);
+}
+
+#[test]
+fn rules_sops_reads_differently_are_caught_before_writing() {
+    // Klavo's regex reads `[p&&[p]]` as `p`; sops's as a class of `p`, `&`
+    // and `[`, followed by `]`.
+    let fx = rules_changed_to(
+        "password: hunter2\n",
+        "encrypted_regex: '^[p&&[p]]assword$'",
+    );
+    expect_exposed(&fx, "`password`");
+}
+
+#[test]
+fn ascii_only_classes_in_sops_are_caught_before_writing() {
+    let fx = rules_changed_to(
+        "password: hunter2\ncontraseña: s3cret\n",
+        "encrypted_regex: '^\\w+$'",
+    );
+    expect_exposed(&fx, "`contraseña`");
 }
 
 #[test]
@@ -1632,7 +1724,7 @@ fn plan_needs_no_decryption_for_recipient_changes() {
     assert!(
         p.files
             .iter()
-            .all(|f| !f.gains.is_empty() && !f.loses.is_empty() && !f.rules_change),
+            .all(|f| !f.gains.is_empty() && !f.loses.is_empty() && f.rules_change.is_none()),
         "{p:?}"
     );
     // Whether a file can be read comes from its recipients.

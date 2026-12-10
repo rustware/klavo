@@ -558,6 +558,54 @@ fn add_selector(fx: &Fx, line: &str) {
     fx.repo.git(&["commit", "-m", "rules"]);
 }
 
+/// Saves `text` as the new file `path`.
+fn save_new(fx: &Fx, path: &str, text: &str) -> Result<SaveOutcome, Error> {
+    let editing = fx.with(|ctx| ops::open(ctx, path)).unwrap();
+    assert!(editing.is_new);
+    fx.with(|ctx| ops::save(ctx, &editing, text))
+}
+
+#[test]
+fn edit_refuses_rules_that_encrypt_nothing() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_regex: \"^.*$\"");
+    let err = save_new(&fx, "secrets/staging/new.yaml", "password: hunter2-typed\n").unwrap_err();
+    match &err {
+        Error::RulesEncryptNothing { path, group } => {
+            assert_eq!(path, "secrets/staging/new.yaml");
+            assert_eq!(group, "staging");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!err.to_string().contains("hunter2-typed"), "{err}");
+    assert!(!fx.repo.path().join("secrets/staging/new.yaml").exists());
+}
+
+#[test]
+fn edit_saves_a_kubernetes_secret_under_data_only_rules() {
+    let fx = Fx::new();
+    add_selector(&fx, "encrypted_regex: \"^(data|stringData)$\"");
+    let out = save_new(
+        &fx,
+        "secrets/staging/k8s.yaml",
+        "apiVersion: v1\nkind: Secret\ndata:\n    A: eA==\n",
+    )
+    .unwrap();
+    assert_eq!(out, SaveOutcome::Saved);
+    let text = fx.read("secrets/staging/k8s.yaml");
+    assert!(text.contains("kind: Secret"), "{text}");
+    let body = &text[..text.find("sops:").unwrap()];
+    assert_eq!(body.matches("ENC[").count(), 1, "{text}");
+}
+
+#[test]
+fn edit_with_only_empty_values_saves() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_regex: \"^.*$\"");
+    let out = save_new(&fx, "secrets/staging/empty.yaml", "a: ''\n").unwrap();
+    assert_eq!(out, SaveOutcome::Saved);
+}
+
 #[test]
 fn set_checks_comments_the_way_encryption_does() {
     // A matching comment above the key keeps its value in plain text.

@@ -13,6 +13,7 @@ use crate::ops::{
     Access, Changed, FilePlan, KeyList, MemberKind, Onboarded, Onboarding, Removed, Status,
     SyncPlan,
 };
+use crate::sops::format::Rules;
 use crate::term::{clean, clean_line};
 
 /// What to call an agent by where it was found.
@@ -443,14 +444,17 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
             )
         })
     })));
-    parts.extend(blocks(plan.files.iter().filter(|f| f.rules_change).map(
-        |f| {
-            (
-                "These files change to their group's encryption rules".to_string(),
-                f,
-            )
-        },
-    )));
+    parts.extend(blocks(plan.files.iter().filter_map(|f| {
+        let c = f.rules_change.as_ref()?;
+        Some((
+            format!(
+                "Encryption rules change from `{}` to `{}`",
+                rules_text(&c.from),
+                rules_text(&c.to)
+            ),
+            f,
+        ))
+    })));
     if !plan.unreadable.is_empty() {
         let mut text = "Can't re-encrypt these files: you're not a recipient\n".to_string();
         for p in &plan.unreadable {
@@ -466,6 +470,31 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
         parts.push(text);
     }
     parts.join("\n")
+}
+
+/// Encryption rules as `.sops.yaml` sets them: `encrypted_regex: ^data$`,
+/// each selector that is set in turn, or `none`.
+pub fn rules_text(r: &Rules) -> String {
+    let selectors = [
+        ("unencrypted_suffix", &r.unencrypted_suffix),
+        ("encrypted_suffix", &r.encrypted_suffix),
+        ("unencrypted_regex", &r.unencrypted_regex),
+        ("encrypted_regex", &r.encrypted_regex),
+        ("unencrypted_comment_regex", &r.unencrypted_comment_regex),
+        ("encrypted_comment_regex", &r.encrypted_comment_regex),
+    ];
+    let mut parts: Vec<String> = selectors
+        .into_iter()
+        .filter_map(|(name, value)| Some(format!("{name}: {}", clean_line(value.as_deref()?))))
+        .collect();
+    if r.mac_only_encrypted {
+        parts.push("mac_only_encrypted: true".to_string());
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
 /// The files an earlier sync re-encrypted but didn't commit, which this
