@@ -89,6 +89,23 @@ fn bad_member_is_error() {
 }
 
 #[test]
+fn parse_history_skips_only_the_overlap_check() {
+    let text = fixture("managed.yaml").replacen(
+        "  groups:\n",
+        "  groups:\n    wide:\n      paths:\n        - \"**\"\n      members:\n        - ana\n",
+        1,
+    );
+    assert!(text.contains("    wide:\n"));
+    assert!(matches!(
+        SopsYaml::parse(&text),
+        Err(Error::GroupsOverlap { .. })
+    ));
+    let s = SopsYaml::parse_history(&text).unwrap();
+    assert_eq!(s.klavo().unwrap().machines[0].name, "ci");
+    assert!(SopsYaml::parse_history(&fixture("bad-member.yaml")).is_err());
+}
+
+#[test]
 fn empty_file_no_rules() {
     let s = load("empty.yaml");
     assert!(s.rules().is_empty());

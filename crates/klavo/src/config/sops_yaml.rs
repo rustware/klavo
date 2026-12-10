@@ -192,7 +192,9 @@ fn names(node: Option<&Node>, what: &str) -> Result<Vec<String>, Error> {
     }
 }
 
-fn klavo_section(node: &Node) -> Result<Klavo, Error> {
+/// The `klavo:` section, checked whole, or without the overlap check when
+/// `overlaps` is false.
+fn klavo_section(node: &Node, overlaps: bool) -> Result<Klavo, Error> {
     only_fields(node, &["version", "people", "machines", "groups"], "klavo")?;
     let version = match get(node, "version") {
         Some(Node::Scalar(Scalar::Int(v))) if *v > 0 => u32::try_from(*v).unwrap_or(u32::MAX),
@@ -246,7 +248,11 @@ fn klavo_section(node: &Node) -> Result<Klavo, Error> {
             members: names(get(g, "members"), &format!("{what}.members"))?,
         });
     }
-    k.validate()?;
+    if overlaps {
+        k.validate()?;
+    } else {
+        k.validate_entries()?;
+    }
     Ok(k)
 }
 
@@ -269,6 +275,17 @@ pub fn generated_rules(klavo: &Klavo) -> Vec<CreationRule> {
 
 impl SopsYaml {
     pub fn parse(text: &str) -> Result<SopsYaml, Error> {
+        SopsYaml::read(text, true)
+    }
+
+    /// Like [`SopsYaml::parse`], for a version from git's history: whether
+    /// groups' paths overlap isn't checked, so an old version that can't
+    /// be loaded today still lists who it held.
+    pub fn parse_history(text: &str) -> Result<SopsYaml, Error> {
+        SopsYaml::read(text, false)
+    }
+
+    fn read(text: &str, overlaps: bool) -> Result<SopsYaml, Error> {
         if let Some((line, c)) = crate::sops::format::stores::yaml::sops_line_break(text) {
             return Err(Error::SopsYaml {
                 line: Some(line),
@@ -297,7 +314,7 @@ impl SopsYaml {
         };
         let klavo = match get(&tree, "klavo") {
             None => None,
-            Some(node) => Some(klavo_section(node)?),
+            Some(node) => Some(klavo_section(node, overlaps)?),
         };
         let rules = match get(&tree, "creation_rules") {
             None | Some(Node::Scalar(Scalar::Null)) => Vec::new(),

@@ -222,7 +222,7 @@ impl<'a> Git<'a> {
             if !show.ok {
                 continue;
             }
-            let Ok(cfg) = SopsYaml::parse(&String::from_utf8_lossy(&show.stdout)) else {
+            let Ok(cfg) = SopsYaml::parse_history(&String::from_utf8_lossy(&show.stdout)) else {
                 continue;
             };
             let Some(klavo) = cfg.klavo() else {

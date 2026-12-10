@@ -1257,7 +1257,6 @@ dependencies = [
  "rand",
  "ratatui",
  "regex",
- "regex-automata",
  "rustls",
  "saphyr-parser",
  "serde_json",

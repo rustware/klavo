@@ -219,6 +219,43 @@ fn former_members_are_not_unknown() {
 }
 
 #[test]
+fn former_members_come_from_versions_with_overlapping_groups() {
+    let (repo, mut t) = repo_with_config();
+    let old = age::x25519::Identity::generate();
+    t.klavo
+        .add_machine(klavo::config::Machine {
+            name: "old".into(),
+            age: Team::pub_of(&old),
+        })
+        .unwrap();
+    let overlapping = sops_yaml(&t.klavo, &[]).replacen(
+        "  groups:\n",
+        "  groups:\n    wide:\n      paths:\n        - \"**\"\n      members:\n        - ana\n",
+        1,
+    );
+    assert!(overlapping.contains("    wide:\n"));
+    repo.write(".sops.yaml", &overlapping);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "old machine"]);
+    t.klavo.remove_member("old").unwrap();
+    repo.write(".sops.yaml", &sops_yaml(&t.klavo, &[]));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "remove old"]);
+
+    repo.write(
+        "secrets/staging/former.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci, &old]),
+    );
+    let files = scan_repo(&repo);
+    assert_eq!(
+        state_of(&files, "secrets/staging/former.yaml"),
+        &FileState::NeedsSync {
+            rules_differ: false
+        }
+    );
+}
+
+#[test]
 fn recipients_are_reported_even_when_unknown() {
     let (repo, t) = repo_with_config();
     let stray = Team::pub_of(&t.stranger);

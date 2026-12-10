@@ -72,3 +72,31 @@ fn overlap_is_exact() {
     assert!(!globs_overlap("a/*.yaml", "a/x/*.yaml").unwrap());
     assert!(!globs_overlap("a/?", "a/??").unwrap());
 }
+
+#[test]
+fn overlap_cases() {
+    for (a, b, overlap) in [
+        ("a/**/b", "a/b", true),
+        ("a/**", "a", false),
+        ("**", "x", true),
+        ("a/**/b", "a/x/y/b", true),
+        ("*.yaml", "a/b.yaml", false),
+        ("a/*", "a/**", true),
+        ("a/?", "a/**", true),
+        ("é/*", "?/x", true),
+        ("a/b*", "a/c*", false),
+    ] {
+        assert_eq!(globs_overlap(a, b).unwrap(), overlap, "{a} {b}");
+        assert_eq!(globs_overlap(b, a).unwrap(), overlap, "{b} {a}");
+    }
+}
+
+#[test]
+fn crafted_patterns_are_checked_quickly() {
+    let q = "?".repeat(20);
+    let started = std::time::Instant::now();
+    assert!(!globs_overlap(&format!("x/**/*a{q}"), &format!("x/**/*b{q}")).unwrap());
+    assert!(globs_overlap(&format!("x/**/*a{q}"), "x/**").unwrap());
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}

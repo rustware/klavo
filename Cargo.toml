@@ -23,7 +23,6 @@ home = "0.5"
 rand = "0.8"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 regex = "1"
-regex-automata = "0.4"
 # The ring provider is handed to ureq; roots come from the operating system.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 saphyr-parser = "0.4"

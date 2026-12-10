@@ -178,8 +178,23 @@ impl Klavo {
     }
 
     /// Checks the whole section: the version, every name and key, and every
-    /// group's members and paths.
+    /// group's members and paths, including that no two groups' paths
+    /// overlap.
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_entries()?;
+        if let Some(o) = self.pattern_overlaps()?.into_iter().next() {
+            return Err(Error::GroupsOverlap {
+                a: o.groups.0,
+                b: o.groups.1,
+                file: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Everything [`Klavo::validate`] checks but whether groups' paths
+    /// overlap.
+    pub(crate) fn validate_entries(&self) -> Result<(), Error> {
         if self.version != 1 {
             return Err(Error::UnsupportedVersion {
                 found: self.version,
@@ -258,13 +273,6 @@ impl Klavo {
                     });
                 }
             }
-        }
-        if let Some(o) = self.pattern_overlaps()?.into_iter().next() {
-            return Err(Error::GroupsOverlap {
-                a: o.groups.0,
-                b: o.groups.1,
-                file: None,
-            });
         }
         Ok(())
     }
