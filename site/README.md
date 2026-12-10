@@ -17,9 +17,17 @@ npm run preview   # serves dist/ the way Cloudflare does (wrangler dev)
 - `src/content/docs/docs/*.md`: the documentation, each at `/docs/<name>/`; `README.md` is `/docs/`.
 - `src/site.config.mjs`: the site URL, the docs sidebar order (`DOC_PAGES`) and the `LAUNCHED` switch.
 - `src/styles/tokens.css`: fonts and color tokens shared by the homepage (`home.css`) and the docs (`starlight.css`).
-- `public/`: copied as is (fonts, favicon, the copy-button script).
+- `src/assets/fonts/`, `src/scripts/copy.js`: the fonts and the copy-button script. The build gives them hashed names.
+- `src/components/Head.astro`, `src/components/SpeculationRules.astro`: what the docs add to Starlight's head (font preload, prerendering).
+- `public/`: copied as is (favicon, font licenses, `_headers`).
 - `wrangler.jsonc`: the Cloudflare deploy (static assets only, no Worker script), served at `klavo.dev`.
 - `scripts/check.mjs`, `test/`: checks and tests that `npm run build` runs.
+
+## Speed
+
+- Hovering or focusing a link fetches its page (Astro prefetch). Chrome and Edge also render it in the background (speculation rules), so the click is instant.
+- Files with a hash in their name (`/_astro/*`, the search index) are cached for a year (`public/_headers`). Pages revalidate on every visit, so a deploy shows up at once.
+- Every page preloads the body font.
 
 ## Writing docs
 
@@ -41,4 +49,4 @@ Until 0.1, `LAUNCHED` in `src/site.config.mjs` is `false`: every page carries `n
 
 ## Fonts
 
-Inter, Instrument Serif and JetBrains Mono, latin subsets from Fontsource 5.3.1, under the SIL Open Font License (see `public/fonts/LICENSE-*.txt`). The site loads nothing from other hosts.
+Inter, Instrument Serif and JetBrains Mono, latin subsets from Fontsource 5.3.1, under the SIL Open Font License (see `public/fonts/LICENSE-*.txt`; the font files are in `src/assets/fonts/`). The site loads nothing from other hosts.
