@@ -1,12 +1,12 @@
 ---
 import Base from '../layouts/Base.astro';
 ---
-<Base title="Klavo · Team secrets in your repo, unlocked by your fingerprint" description="Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves each use." path="/" bodyClass="page-index">
+<Base title="Klavo · Team secrets in your repo, unlocked by your fingerprint" description="Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves every unlock." path="/" bodyClass="page-index">
 <div class="container">
   <section class="hero">
     <div class="hero-text">
       <h1>Team secrets that live in <em>your repo,</em> unlocked by <em>your fingerprint.</em></h1>
-      <p class="lead">Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves each use. No key files on disk.</p>
+      <p class="lead">Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves every unlock. No key files on disk.</p>
       <div class="install mono">
         <span class="prompt" aria-hidden="true">$</span>
         <code id="install-npm">npm i -g klavo</code>
@@ -16,10 +16,8 @@ import Base from '../layouts/Base.astro';
     <figure class="hero-demo">
       <div class="term" aria-hidden="true">
         <div class="bar"><u></u><u></u><u></u></div>
-<pre class="mono" tabindex="-1"><span class="p">~/app $</span> <span class="cmd">klavo run -g staging -- npm run dev</span>
-<span class="dim">  waiting for your password manager…</span>
-<span class="ok">  ✓</span> approved · 3 secrets from <span class="cmd">staging</span>
-<span class="dim">  DATABASE_URL  STRIPE_KEY  SENTRY_DSN</span>
+<pre class="mono wrap" tabindex="-1"><span class="p">~/app $</span> <span class="cmd">klavo run -g staging -- npm run dev</span>
+<span class="dim">Approve Klavo's signature request in your password manager (1Password at …/agent.sock)…</span>
 
 <span class="p">&gt;</span> app@1.4.0 dev
 <span class="p">&gt;</span> ready on http://localhost:3000</pre>
@@ -28,7 +26,7 @@ import Base from '../layouts/Base.astro';
           <div>klavo wants to use “klavo key”<small>Approve with Touch ID</small></div>
         </div>
       </div>
-      <figcaption class="visually-hidden">A terminal running klavo run -g staging -- npm run dev. The password manager asks for Touch ID, and after approval the app starts with three secrets from the staging group: DATABASE_URL, STRIPE_KEY and SENTRY_DSN.</figcaption>
+      <figcaption class="visually-hidden">A terminal running klavo run -g staging -- npm run dev. Klavo asks you to approve its signature request in your password manager, 1Password, which asks for Touch ID. After approval the app starts, with the staging group's secrets as environment variables.</figcaption>
     </figure>
   </section>
 
@@ -72,15 +70,17 @@ import Base from '../layouts/Base.astro';
       <figure>
         <div class="term" aria-hidden="true">
           <div class="bar"><u></u><u></u><u></u></div>
-<pre class="mono" tabindex="-1"><span class="p">~/app $</span> <span class="cmd">klavo sync</span>
-  <span class="ok">ben</span> gains access
-    staging  secrets/staging/app.env
-             secrets/staging/db.yaml
+<pre class="mono wrap" tabindex="-1"><span class="p">~/app $</span> <span class="cmd">klavo sync</span>
+<span class="dim">Approve Klavo's signature request in your password manager (1Password at …/agent.sock)…</span>
+<span class="ok">ben</span> (ssh-ed25519 SHA256:x4Tq…9fA → age1qz8…7lw) gains access
+  staging  secrets/staging/app.env
+           secrets/staging/db.yaml
 
-  Re-encrypt 2 files for ben? [y/N] <span class="cmd">y</span>
-<span class="ok">  ✓</span> committed and pushed to klavo/onboard-ben</pre>
+Re-encrypt 2 files? [y/N] <span class="cmd">y</span>
+Re-encrypted 2 files.
+Committed on `klavo/onboard-ben`. Open a pull request: https://github.com/…/pull/new/klavo/onboard-ben</pre>
         </div>
-        <figcaption class="visually-hidden">A terminal running klavo sync. It lists that ben gains access to two files in the staging group, asks for confirmation, and after a y commits and pushes to the branch klavo/onboard-ben.</figcaption>
+        <figcaption class="visually-hidden">A terminal running klavo sync on Ben's onboarding branch. After one approval in the password manager, it shows that ben gains access to two files in the staging group, with their SSH key's fingerprint and the age key the files will be encrypted for. It asks Re-encrypt 2 files?, and after a y re-encrypts them, commits on the branch klavo/onboard-ben and prints the link to open a pull request.</figcaption>
       </figure>
     </div>
 
@@ -114,26 +114,31 @@ import Base from '../layouts/Base.astro';
     <p class="section-lead">A full-screen view of who can read what, and what needs a sync. Every action is also a command, for scripts and CI.</p>
     <figure class="tui-figure">
       <div class="term tui mono" aria-hidden="true">
-        <div class="tui-head"><span class="cmd">klavo</span><span>ana · ssh-ed25519 …9fA · 1Password</span><span class="dim">~/app</span></div>
+        <div class="tui-head"><span class="cmd">Klavo · app</span></div>
+        <div class="tui-status">
+          <div>You: ana (ssh-ed25519 SHA256:Jm2c…Qe8) via 1Password at …/agent.sock</div>
+          <div class="cmd">1 file needs attention: press s to sync</div>
+        </div>
         <div class="tui-panes">
-          <div class="tui-pane">
-            <div class="tui-title">People &amp; machines</div>
-            <div class="tui-row tui-cols-3 dim"><span></span><span>staging</span><span>production</span></div>
-            <div class="tui-row tui-cols-3"><span>ana</span><span class="ok">✓</span><span class="ok">✓</span></div>
-            <div class="tui-row tui-cols-3 sel"><span>ben</span><span class="ok">✓</span><span class="dim">·</span></div>
-            <div class="tui-row tui-cols-3"><span>ci <span class="dim">machine</span></span><span class="ok">✓</span><span class="dim">·</span></div>
+          <div class="tui-pane tui-focus">
+            <div class="tui-title">▸ People &amp; machines</div>
+            <div class="tui-row tui-cols-members tui-th"><span>Name</span><span>Kind</span><span>staging</span><span>production</span></div>
+            <div class="tui-row tui-cols-members sel"><span>ana (you)</span><span>person</span><span class="ok">✓</span><span class="ok">✓</span></div>
+            <div class="tui-row tui-cols-members"><span>ben</span><span>person</span><span class="ok">✓</span><span></span></div>
+            <div class="tui-row tui-cols-members"><span>ci</span><span>machine</span><span class="ok">✓</span><span></span></div>
           </div>
           <div class="tui-pane">
             <div class="tui-title">Secrets</div>
-            <div class="tui-row tui-cols-files"><span>secrets/staging/app.env</span><span class="dim">staging</span><span class="ok">up to date</span></div>
-            <div class="tui-row tui-cols-files"><span>secrets/staging/db.yaml</span><span class="dim">staging</span><span class="ok">up to date</span></div>
-            <div class="tui-row tui-cols-files"><span>secrets/production/db.yaml</span><span class="dim">production</span><span class="cmd">needs sync</span></div>
-            <div class="tui-row tui-cols-files"><span>deploy/legacy.yaml</span><span class="dim">—</span><span class="dim">not managed</span></div>
+            <div class="tui-row tui-cols-files tui-th"><span>Path</span><span>Group</span><span>State</span></div>
+            <div class="tui-row tui-cols-files"><span>secrets/staging/app.env</span><span>staging</span><span class="ok">up to date</span></div>
+            <div class="tui-row tui-cols-files"><span>secrets/staging/db.yaml</span><span>staging</span><span class="ok">up to date</span></div>
+            <div class="tui-row tui-cols-files"><span>secrets/production/db.yaml</span><span>production</span><span class="cmd">needs sync</span></div>
+            <div class="tui-row tui-cols-files"><span>deploy/legacy.yaml</span><span>no group</span><span>not managed by Klavo</span></div>
           </div>
         </div>
-        <div class="tui-keys"><span><b>o</b> onboard</span><span><b>a</b> add</span><span><b>g</b> groups</span><span><b>s</b> sync</span><span><b>e</b> edit</span><span><b>v</b> set</span><span><b>?</b> help</span><span><b>q</b> quit</span></div>
+        <div class="tui-keys"><span><b>o</b> onboard</span><span><b>w</b> whoami</span><span><b>a</b> add</span><span><b>g</b> groups</span><span><b>d</b> remove</span><span><b>s</b> sync</span><span><b>e</b> edit</span><span><b>c</b> create</span><span><b>v</b> set</span><span><b>n</b> new group</span><span><b>r</b> reload</span><span><b>?</b> help</span><span><b>q</b> quit</span></div>
       </div>
-      <figcaption class="visually-hidden">The Klavo terminal interface. A header names the signed-in person, ana, and their password manager. One pane lists people and machines with a check mark for each group they belong to; the other lists secret files with their group and state, one of them needing a sync. A footer lists keys: o onboard, a add, g groups, s sync, e edit, v set, question mark for help, q quit.</figcaption>
+      <figcaption class="visually-hidden">The Klavo terminal interface in a repository named app. Under the title, a line names you, ana, with your SSH key's fingerprint and the password manager that holds it, and the next line says one file needs attention and that s syncs it. One pane lists people and machines, each with their kind and a check mark for each group they belong to; the other lists secret files with their group and state: two up to date, one that needs a sync, and one not managed by Klavo. A footer lists the keys, from o for onboard to q for quit.</figcaption>
     </figure>
   </section>
 

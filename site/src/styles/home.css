@@ -87,6 +87,8 @@ code, pre, .mono { font-family: var(--mono); }
 .term .bar { height: 34px; display: flex; align-items: center; gap: 7px; padding: 0 13px; border-bottom: 1px solid var(--term-line); }
 .term .bar u { width: 10px; height: 10px; border-radius: 50%; background: #3a3941; }
 .term pre { padding: 18px 20px 22px; font-size: 12.5px; line-height: 1.75; overflow-x: auto; }
+/* Long lines wrap, as they do in a terminal. */
+.term pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .term .p, .term .dim { color: var(--term-dim); }
 .term .cmd { color: var(--term-cmd); }
 .term .ok { color: var(--term-ok); }
@@ -178,14 +180,17 @@ kbd {
   border-bottom: 1px solid var(--term-line); color: var(--term-text);
 }
 .tui-head .cmd { font-weight: 600; }
-.tui-head > :last-child { margin-left: auto; }
+.tui-status { padding: 8px 18px 0; }
+.tui-status > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tui-panes { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); gap: 14px; padding: 16px 18px; }
 .tui-pane { border: 1px solid var(--term-line); border-radius: 8px; padding: 6px 0 10px; min-width: 0; }
+.tui-focus { border-color: var(--term-dim); }
 .tui-title { color: var(--term-cmd); padding: 0 14px 6px; font-weight: 500; }
 .tui-row { display: grid; gap: 12px; padding: 1px 14px; white-space: nowrap; }
 .tui-row > * { overflow: hidden; text-overflow: ellipsis; }
-.tui-cols-3 { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); }
-.tui-cols-files { grid-template-columns: minmax(0, 2.6fr) minmax(0, 1fr) minmax(0, 1.1fr); }
+.tui-th { color: var(--term-text); font-weight: 600; }
+.tui-cols-members { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr); }
+.tui-cols-files { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.7fr); }
 .tui-row.sel { background: var(--term-panel); box-shadow: inset 2px 0 0 var(--amber); }
 .tui .dim { color: var(--term-dim); }
 .tui .ok { color: var(--term-ok); }
@@ -241,7 +246,7 @@ kbd {
 @media (max-width: 380px) {
   .tui { font-size: 11px; }
   .tui-row, .tui-title { padding-left: 10px; padding-right: 10px; }
-  .tui-panes, .tui-head, .tui-keys { padding-left: 12px; padding-right: 12px; }
+  .tui-panes, .tui-head, .tui-status, .tui-keys { padding-left: 12px; padding-right: 12px; }
   .site-nav { gap: 14px; }
   .install { font-size: 12.5px; padding-left: 12px; }
   .term pre { padding: 16px 14px 18px; font-size: 11.5px; }
