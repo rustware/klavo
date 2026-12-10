@@ -42,6 +42,7 @@ fn every_error() -> Vec<Error> {
             fingerprint: s("SHA256:abc"),
         },
         Error::KeyMismatch { name: s("ana") },
+        Error::ProvenKeyMismatch { name: s("ana") },
         Error::BadAgeKey {
             origin: s("KLAVO_AGE_KEY"),
             line: 1,
@@ -425,7 +426,7 @@ fn salt_and_entry_texts() {
             names: vec![s("ben")]
         }
         .to_string(),
-        "ben's entry in .sops.yaml has no salt, or no valid proof that the SSH key vouches for the age key, so Klavo won't encrypt until that is fixed: ask ben to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
+        "ben's entry in .sops.yaml has no salt, or no valid proof that the SSH key vouches for the age key and salt, so Klavo won't encrypt until that is fixed: ask ben to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
     );
     let many = Error::Unproven {
         names: vec![s("ben"), s("dan")],

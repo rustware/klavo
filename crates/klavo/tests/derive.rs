@@ -213,21 +213,39 @@ fn derive_checked_refuses_nondeterministic_agent() {
     ));
 }
 
+/// The proof of the fixture key for [`RECIPIENT`] and [`SALT`], from
+/// OpenSSH's
+///
+/// ```text
+/// printf 'klavo age key binding v2\nage16yuzxfkhtr57fs78xgen8y2ymw522lufmf4374pe9mn9lzpwsdfshumhda\nAAECAwQFBgcICQoLDA0ODw' \
+///   | ssh-keygen -Y sign -n klavo.dev/age-binding -f <a mode-600 copy of crates/klavo/tests/fixtures/test-ed25519>
+/// ```
+///
+/// (the armored signature without its first and last lines, on one line).
+const PROOF: &str = "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgTkUgtG4Xnd8nnIF3gM3tyJdfDg5PajxHHF+kH1uM4kwAAAAVa2xhdm8uZGV2L2FnZS1iaW5kaW5nAAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5AAAAQNpzjR68JufMHfusZLbQw5Taqunp4U9v/y4oqhKDe2/4bbxvsz5ZQyNEfpe0af5mNtn260twv+r35/KYdE3OeAw=";
+
 /// The agent's proof is the OpenSSH signature `ssh-keygen -Y sign -n
-/// klavo.dev/age-binding` makes of the binding message, as one line of
-/// base64, and it says nothing about the derivation's signature.
+/// klavo.dev/age-binding` makes of the binding message, which names the
+/// age key and the salt, as one line of base64, and it says nothing about
+/// the derivation's signature.
 #[test]
 fn proof_is_an_sshsig_of_the_age_key() {
     let mut a = agent(FakeAgent::new(vec![fixture_key()]));
     let key = fixture_agent_key();
-    let proof = sign_proof(&mut a, &key, RECIPIENT).unwrap();
-    assert_eq!(proof, common::fake_agent::proof(&fixture_key(), RECIPIENT));
+    let proof = sign_proof(&mut a, &key, RECIPIENT, &salt()).unwrap();
+    assert_eq!(proof, PROOF);
+    assert_eq!(
+        proof,
+        common::fake_agent::proof(&fixture_key(), RECIPIENT, &salt())
+    );
     assert!(!proof.contains(['\n', ' ']), "{proof}");
     assert!(proof.starts_with("U1NIU0lH"), "{proof}");
     let ssh = key.public_line();
-    assert!(verify_proof(&ssh, RECIPIENT, &proof));
+    assert!(verify_proof(&ssh, RECIPIENT, &salt(), &proof));
     let other = Identity::generate().to_public().to_string();
-    assert!(!verify_proof(&ssh, &other, &proof));
+    assert!(!verify_proof(&ssh, &other, &salt(), &proof));
+    // A proof over another salt doesn't verify.
+    assert!(!verify_proof(&ssh, RECIPIENT, &Salt::generate(), &proof));
     let other_ssh = AgentKey {
         blob: common::fake_agent::seeded_key(4)
             .public_key()
@@ -236,9 +254,9 @@ fn proof_is_an_sshsig_of_the_age_key() {
         comment: String::new(),
     }
     .public_line();
-    assert!(!verify_proof(&other_ssh, RECIPIENT, &proof));
-    assert!(!verify_proof(&ssh, RECIPIENT, ""));
-    assert!(!verify_proof(&ssh, RECIPIENT, "not base64"));
+    assert!(!verify_proof(&other_ssh, RECIPIENT, &salt(), &proof));
+    assert!(!verify_proof(&ssh, RECIPIENT, &salt(), ""));
+    assert!(!verify_proof(&ssh, RECIPIENT, &salt(), "not base64"));
     // The derivation signs something else.
     let sig = sig_bytes();
     let blob = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &proof).unwrap();

@@ -367,9 +367,9 @@ impl Mine {
 }
 
 /// Refuses to encrypt for anyone while a person's entry has no salt, or no
-/// valid proof that their SSH key vouches for their age key: a hand edit of
-/// `.sops.yaml` can change an age key, or list someone's SSH key with
-/// another's age key, but can't make the proof.
+/// valid proof that their SSH key vouches for their age key and salt: a
+/// hand edit of `.sops.yaml` can change an age key or a salt, or list
+/// someone's SSH key with another's age key, but can't make the proof.
 fn check_proofs(klavo: &Klavo) -> Result<(), Error> {
     require_proofs(klavo.unproven())
 }

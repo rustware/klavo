@@ -212,9 +212,9 @@ impl Unlock {
         Ok(derived)
     }
 
-    /// The proof that your SSH key vouches for the age key `age`. The agent
-    /// signs once more (one approval).
-    pub fn proof(&mut self, me: &Me, age: &str) -> Result<String, Error> {
+    /// The proof that your SSH key vouches for the age key `age` and the
+    /// salt `salt`. The agent signs once more (one approval).
+    pub fn proof(&mut self, me: &Me, age: &str, salt: &Salt) -> Result<String, Error> {
         let agent = self
             .agents
             .get_mut(me.key.agent)
@@ -224,7 +224,7 @@ impl Unlock {
         if let Some(notice) = self.notice.as_mut() {
             notice(me.key.agent);
         }
-        sign_proof(agent, &me.key.key, age)
+        sign_proof(agent, &me.key.key, age, salt)
     }
 
     /// The error for "nothing can unlock", naming the agents that couldn't be reached.

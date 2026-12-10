@@ -300,7 +300,7 @@ fn sign_notice_comes_before_each_signature() {
     u.derive(&me, &test_salt(), &[], true).unwrap();
     assert_eq!(events.borrow().len(), 2, "the cached key asks for nothing");
     let age = recipient_of(&k);
-    u.proof(&me, &age).unwrap();
+    u.proof(&me, &age, &test_salt()).unwrap();
     assert_eq!(events.borrow().len(), 3);
     assert_eq!(calls.lock().unwrap().sign, 3);
 }

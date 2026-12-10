@@ -54,7 +54,7 @@ fn person_salted(name: &str, seed: u8, salt: &Salt) -> (Person, Identity) {
     let person = Person {
         salt: Some(salt.clone()),
         name: name.into(),
-        proof: Some(proof(&key, &derived.recipient)),
+        proof: Some(proof(&key, &derived.recipient, &derived.salt)),
         ssh: derived.ssh,
         age: derived.recipient,
     };
@@ -1182,7 +1182,11 @@ fn someone_elses_ssh_key_with_another_age_key_is_refused() {
     let theirs = pub_of(&fx.stranger);
     for proof in [
         None,
-        Some(proof(&seeded_key(6), &theirs)),
+        Some(proof(
+            &seeded_key(6),
+            &theirs,
+            &fx.ana.salt.clone().unwrap(),
+        )),
         fx.ana.proof.clone(),
     ] {
         let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();

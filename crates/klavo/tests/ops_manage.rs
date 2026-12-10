@@ -40,7 +40,7 @@ fn person(name: &str, seed: u8) -> Person {
     Person {
         salt: Some(salt),
         name: name.into(),
-        proof: Some(proof(&key, &derived.recipient)),
+        proof: Some(proof(&key, &derived.recipient, &derived.salt)),
         ssh: derived.ssh,
         age: derived.recipient,
     }

@@ -205,7 +205,7 @@ pub fn status(s: &Status, you: &str) -> String {
     if !s.unproven.is_empty() {
         let _ = writeln!(
             out,
-            "  needs attention: {}: no salt, or no valid proof that the SSH key vouches for the age key",
+            "  needs attention: {}: no salt, or no valid proof that the SSH key vouches for the age key and salt",
             names(s.unproven.iter())
         );
     }

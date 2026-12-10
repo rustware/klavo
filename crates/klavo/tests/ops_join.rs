@@ -61,7 +61,7 @@ fn person_salted(name: &str, seed: u8, salt: &Salt) -> Person {
     Person {
         salt: Some(salt.clone()),
         name: name.into(),
-        proof: Some(proof(&key, &derived.recipient)),
+        proof: Some(proof(&key, &derived.recipient, &derived.salt)),
         ssh: derived.ssh,
         age: derived.recipient,
     }
@@ -499,11 +499,18 @@ fn tampered_whoami_line_is_refused_by_add() {
         format!("ben {} {} {salt} {proof}", person("x", 3).ssh, ben.age),
         format!("ben {} {} {salt} {flipped}", ben.ssh, ben.age),
         format!("ben {} {} {salt} not-base64!", ben.ssh, ben.age),
+        // Another salt, with ben's keys and proof.
+        format!("ben {} {} {} {proof}", ben.ssh, ben.age, Salt::generate()),
     ] {
         let (mut u, _) = unlock_with(&[1]);
         let err = run(&repo, &mut u, |ctx| ops::add(ctx, &tampered, &[], false)).unwrap_err();
         match &err {
-            Error::BadWhoami { reason } => assert!(reason.contains("proof"), "{reason}"),
+            Error::BadWhoami { reason } => assert!(
+                reason.contains(
+                    "its proof isn't the SSH key's signature of the age key and salt, so the line was changed or cut short"
+                ),
+                "{reason}"
+            ),
             other => panic!("expected BadWhoami, got {other:?}"),
         }
         assert!(err.to_string().contains("klavo whoami"), "{err}");
@@ -547,16 +554,15 @@ fn onboard_never_adopts_a_salt_it_did_not_pick() {
     assert!(matches!(err, Error::NothingToDo { .. }), "{err}");
 }
 
-/// A proof binds the SSH key to the age key, not the salt: a valid entry
-/// whose salt was edited gives another age key, so onboarding lists a new
-/// salt instead of keeping the edited one.
+/// The proof covers the salt: an entry whose salt was edited isn't valid,
+/// so onboarding lists a new salt and age key instead of keeping it.
 #[test]
 fn onboard_replaces_an_entry_whose_salt_was_edited() {
     let (repo, mut k) = team();
     let edited = Salt::generate();
     k.people[0].salt = Some(edited.clone());
     commit_klavo(&repo, &k, "ana's salt edited");
-    assert!(klavo_on_disk(&repo).people[0].proven());
+    assert_eq!(klavo_on_disk(&repo).unproven(), ["ana"]);
 
     let (mut u, calls) = unlock_with(&[1]);
     let done = run(&repo, &mut u, |ctx| {
@@ -564,8 +570,8 @@ fn onboard_replaces_an_entry_whose_salt_was_edited() {
     })
     .unwrap();
     assert_eq!(done.summary, "listed a new age key for ana");
-    // Two with the edited salt, two with a new one, one to sign the entry.
-    assert_eq!(calls.lock().unwrap().sign, 5);
+    // Two to derive with a new salt (checked), one to sign the entry.
+    assert_eq!(calls.lock().unwrap().sign, 3);
     let ana = klavo_on_disk(&repo).people[0].clone();
     assert_ne!(ana.salt, Some(edited.clone()));
     assert_ne!(ana.salt, Some(test_salt()));
@@ -757,4 +763,36 @@ fn init_and_onboard_write_a_salt() {
     assert_eq!(klavo::key::Salt::parse(salt.as_str()), Some(salt));
     // Ana's entry is untouched.
     assert_eq!(k.people[0], person("ana", 1));
+}
+
+/// A valid entry always gives the age key it lists, unless something other
+/// than Klavo made its proof: onboarding then changes nothing and says to
+/// pick a new key.
+#[test]
+fn onboard_refuses_a_proven_entry_that_gives_another_key() {
+    let (repo, mut k) = team();
+    let other = person("x", 3).age;
+    k.people[0].age = other.clone();
+    k.people[0].proof = Some(proof(&seeded_key(1), &other, &test_salt()));
+    commit_klavo(&repo, &k, "ana with an age key her salt doesn't give");
+    assert!(klavo_on_disk(&repo).people[0].proven());
+    let before = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+
+    let (mut u, calls) = unlock_with(&[1]);
+    let err = run(&repo, &mut u, |ctx| {
+        ops::onboard(ctx, &[], None, false, false)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::ProvenKeyMismatch { name } if name == "ana"),
+        "{err}"
+    );
+    assert!(err.to_string().contains("klavo onboard --new-key"), "{err}");
+    // Two to derive (checked); nothing is signed.
+    assert_eq!(calls.lock().unwrap().sign, 2);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
+        before
+    );
+    assert!(branches(&repo).is_empty());
 }

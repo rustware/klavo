@@ -5,7 +5,7 @@ use crate::{Error, suggest};
 use std::str::FromStr;
 
 /// A person: their SSH public key, the age key derived from it, and the
-/// proof that the SSH key vouches for the age key.
+/// proof that the SSH key vouches for the age key and the salt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
     pub name: String,
@@ -22,13 +22,14 @@ pub struct Person {
 
 impl Person {
     /// Whether the entry has a salt and its proof is the SSH key's
-    /// signature of its age key.
+    /// signature of its age key and that salt.
     pub fn proven(&self) -> bool {
-        self.salt.is_some()
-            && self
-                .proof
-                .as_deref()
-                .is_some_and(|proof| crate::key::verify_proof(&self.ssh, &self.age, proof))
+        match (&self.salt, self.proof.as_deref()) {
+            (Some(salt), Some(proof)) => {
+                crate::key::verify_proof(&self.ssh, &self.age, salt, proof)
+            }
+            _ => false,
+        }
     }
 }
 

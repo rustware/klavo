@@ -50,6 +50,12 @@ pub enum Error {
         "the age key your SSH key gives isn't the one .sops.yaml lists for {name}, so .sops.yaml was changed by hand: run `klavo onboard` to list the right key"
     )]
     KeyMismatch { name: String },
+    /// A valid entry's salt gives another age key than the one it lists:
+    /// its proof was made by something other than Klavo.
+    #[error(
+        "the age key your SSH key gives with the salt in {name}'s entry isn't the age key it lists, though the entry's proof is valid, so something other than Klavo made that proof: run `klavo onboard --new-key` to list a new salt and age key"
+    )]
+    ProvenKeyMismatch { name: String },
     /// A listed person's entry has no salt, so their age key can't be
     /// derived.
     #[error(
@@ -229,7 +235,7 @@ pub enum Error {
     )]
     BadWhoami { reason: String },
     /// People whose entry in `.sops.yaml` has no salt, or no valid proof
-    /// that their SSH key vouches for their age key.
+    /// that their SSH key vouches for their age key and salt.
     #[error("{}", unproven_text(.names))]
     Unproven { names: Vec<String> },
     /// `sync` stopped before re-encrypting every file. The files it wrote
@@ -419,7 +425,7 @@ fn unproven_text(names: &[String]) -> String {
         ),
     };
     format!(
-        "{whose} in .sops.yaml {has} no salt, or no valid proof that the SSH key vouches for the age key, so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
+        "{whose} in .sops.yaml {has} no salt, or no valid proof that the SSH key vouches for the age key and salt, so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
     )
 }
 

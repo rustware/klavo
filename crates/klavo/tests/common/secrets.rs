@@ -42,14 +42,15 @@ pub fn team() -> Team {
         comment: String::new(),
     }
     .public_line();
+    let salt = Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap();
     let mut klavo = Klavo::new();
     klavo
         .add_person(Person {
-            salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
+            salt: Some(salt.clone()),
             name: "ana".into(),
             ssh,
             age: Team::pub_of(&ana),
-            proof: Some(proof(&seeded_key(1), &Team::pub_of(&ana))),
+            proof: Some(proof(&seeded_key(1), &Team::pub_of(&ana), &salt)),
         })
         .unwrap();
     klavo

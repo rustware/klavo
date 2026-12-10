@@ -18,7 +18,7 @@ pub struct Status {
     pub machine: bool,
     pub klavo: Klavo,
     /// The people whose entry has no salt, or no valid proof that their SSH
-    /// key vouches for their age key: `sync` refuses until each runs `klavo
+    /// key vouches for their age key and salt: `sync` refuses until each runs `klavo
     /// onboard`.
     pub unproven: Vec<String>,
     /// Creation rules in `.sops.yaml` that Klavo doesn't manage.

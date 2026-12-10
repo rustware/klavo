@@ -10,7 +10,7 @@
 //!
 //! A person's entry in `.sops.yaml` also carries a proof: their SSH key's
 //! signature (as `ssh-keygen -Y sign -n klavo.dev/age-binding`) of a public
-//! message that names their age key. Anyone can check it with the SSH key
+//! message that names their age key and their salt. Anyone can check it with the SSH key
 //! listed next to it; it reveals nothing about the derivation's signature,
 //! which signs another message in another namespace.
 
@@ -34,8 +34,8 @@ pub const MESSAGE_PREFIX: &[u8] = b"klavo age key v2\n";
 pub const HKDF_INFO: &[u8] = b"klavo age key v2";
 /// The sshsig namespace of a proof.
 pub const PROOF_NAMESPACE: &str = "klavo.dev/age-binding";
-/// What a proof signs, followed by the age key.
-const PROOF_PREFIX: &str = "klavo age key binding v1\n";
+/// What a proof signs, followed by the age key, a new line and the salt.
+const PROOF_PREFIX: &str = "klavo age key binding v2\n";
 /// OpenSSH's line width for an armored signature.
 const ARMOR_WIDTH: usize = 70;
 
@@ -191,20 +191,27 @@ pub fn check_deterministic(agent: &mut Agent, key: &AgentKey, salt: &Salt) -> Re
     }
 }
 
-/// The message a proof signs for `age`.
-fn proof_message(age: &str) -> Vec<u8> {
-    format!("{PROOF_PREFIX}{age}").into_bytes()
+/// The message a proof signs for `age` and `salt`: `klavo age key binding
+/// v2`, the age key and the salt, each on its own line, with no new line at
+/// the end.
+fn proof_message(age: &str, salt: &Salt) -> Vec<u8> {
+    format!("{PROOF_PREFIX}{age}\n{salt}").into_bytes()
 }
 
-/// The proof that `key` vouches for the age key `age`: the agent signs once
-/// (one approval). One line of base64: the signature `ssh-keygen -Y sign`
-/// would armor.
-pub fn sign_proof(agent: &mut Agent, key: &AgentKey, age: &str) -> Result<String, Error> {
+/// The proof that `key` vouches for the age key `age` and the salt `salt`
+/// it was derived with: the agent signs once (one approval). One line of
+/// base64: the signature `ssh-keygen -Y sign` would armor.
+pub fn sign_proof(
+    agent: &mut Agent,
+    key: &AgentKey,
+    age: &str,
+    salt: &Salt,
+) -> Result<String, Error> {
     let location = agent.location().to_string();
     let bad = || Error::BadSignature {
         location: location.clone(),
     };
-    let data = SshSig::signed_data(PROOF_NAMESPACE, HashAlg::Sha512, &proof_message(age))
+    let data = SshSig::signed_data(PROOF_NAMESPACE, HashAlg::Sha512, &proof_message(age, salt))
         .map_err(|_| bad())?;
     let sig = sign_data(agent, key, &data)?;
     let public = ssh_key::PublicKey::from_bytes(&key.blob).map_err(|_| bad())?;
@@ -225,8 +232,8 @@ pub fn sign_proof(agent: &mut Agent, key: &AgentKey, age: &str) -> Result<String
 }
 
 /// Whether `proof` is the SSH key `ssh`'s (`ssh-ed25519 AAAA…`) proof for
-/// the age key `age`.
-pub fn verify_proof(ssh: &str, age: &str, proof: &str) -> bool {
+/// the age key `age` and the salt `salt`.
+pub fn verify_proof(ssh: &str, age: &str, salt: &Salt, proof: &str) -> bool {
     let Ok(public) = ssh_key::PublicKey::from_openssh(ssh) else {
         return false;
     };
@@ -234,7 +241,7 @@ pub fn verify_proof(ssh: &str, age: &str, proof: &str) -> bool {
         return false;
     };
     public
-        .verify(PROOF_NAMESPACE, &proof_message(age), &sshsig)
+        .verify(PROOF_NAMESPACE, &proof_message(age, salt), &sshsig)
         .is_ok()
 }
 

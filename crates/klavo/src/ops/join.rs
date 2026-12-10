@@ -78,7 +78,7 @@ pub(crate) fn resolve_me(ctx: &mut Ctx, people: &[Person]) -> Result<Me, Error> 
 }
 
 /// What a person's key line says: their name, SSH key, age key, salt, and the
-/// proof that the SSH key vouches for the age key.
+/// proof that the SSH key vouches for the age key and the salt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhoAmI {
     pub name: String,
@@ -130,9 +130,9 @@ pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
             "the fifth part should be a salt (22 characters of base64url)",
         ));
     };
-    if !verify_proof(&ssh, age, proof) {
+    if !verify_proof(&ssh, age, &salt, proof) {
         return Err(bad(
-            "its proof isn't the SSH key's signature of the age key, so the line was changed or cut short",
+            "its proof isn't the SSH key's signature of the age key and salt, so the line was changed or cut short",
         ));
     }
     Ok(WhoAmI {
@@ -178,7 +178,7 @@ pub fn whoami(ctx: &mut Ctx, name: Option<&str>) -> Result<WhoAmI, Error> {
     };
     let derived = ctx.unlock.derive(&me, &salt, check, false)?;
     let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
-    let proof = ctx.unlock.proof(&me, &age)?;
+    let proof = ctx.unlock.proof(&me, &age, &salt)?;
     Ok(WhoAmI {
         name,
         ssh,
@@ -235,7 +235,7 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
         derived.salt.clone(),
     );
     let name = pick_name(name, None, user_name().as_deref())?;
-    let proof = ctx.unlock.proof(&me, &age)?;
+    let proof = ctx.unlock.proof(&me, &age, &salt)?;
 
     let mut klavo = Klavo::new();
     klavo.add_person(Person {
@@ -289,10 +289,9 @@ enum Entry {
 /// Adds you, or lists a new salt and age key for you, and puts you in
 /// `groups`. An entry that is valid and gives the age key it lists is kept,
 /// unless `new_key` asks for a new salt. Two approvals to derive your age
-/// key, and one more to sign your entry when it changes; two more before
-/// that when a valid entry's salt gives another age key than the one it
-/// lists. Your own entry with a new age key is summed up as `listed a new
-/// age key for <name>`; another SSH key's as `replaced <name>'s keys`.
+/// key, and one more to sign your entry when it changes. Your own entry
+/// with a new age key is summed up as `listed a new age key for <name>`;
+/// another SSH key's as `replaced <name>'s keys`.
 pub fn onboard(
     ctx: &mut Ctx,
     groups: &[String],
@@ -307,28 +306,26 @@ pub fn onboard(
     let ssh = me.key.key.public_line();
     let listed = people.iter().find(|p| p.name == name);
     let salt = chosen_salt(listed, &ssh, new_key);
-    let kept = keeps_listed_salt(listed, &salt);
-    // Not checked against your listed keys: onboarding is how a wrong
-    // listing is put right.
-    let derived = ctx.unlock.derive(&me, &salt, &[], true)?;
-    let unchanged =
-        kept && listed.is_some_and(|p| p.ssh == derived.ssh && p.age == derived.recipient);
-    let entry = if unchanged {
+    let entry = if keeps_listed_salt(listed, &salt) {
+        // The proof covers the salt, so a valid entry's salt gives the age
+        // key it lists; checked all the same before keeping it.
+        let derived = ctx.unlock.derive(&me, &salt, &[], true)?;
+        if listed.is_some_and(|p| p.age != derived.recipient) {
+            return Err(Error::ProvenKeyMismatch {
+                name: clean_line(&name).into_owned(),
+            });
+        }
         Entry::Kept
     } else {
-        // A valid entry whose salt gives another age key was edited (the
-        // proof doesn't cover the salt): it gets a new salt too.
-        let derived = if kept {
-            ctx.unlock.derive(&me, &Salt::generate(), &[], true)?
-        } else {
-            derived
-        };
+        // Not checked against your listed keys: onboarding is how a wrong
+        // listing is put right.
+        let derived = ctx.unlock.derive(&me, &salt, &[], true)?;
         let (ssh, age, salt) = (
             derived.ssh.clone(),
             derived.recipient.clone(),
             derived.salt.clone(),
         );
-        let proof = ctx.unlock.proof(&me, &age)?;
+        let proof = ctx.unlock.proof(&me, &age, &salt)?;
         Entry::Write {
             ssh,
             age,
@@ -533,7 +530,7 @@ mod tests {
         let (key, ssh) = ssh_of(1);
         let age = age::x25519::Identity::generate().to_public().to_string();
         let proof = proven.then(|| {
-            let msg = format!("klavo age key binding v1\n{age}");
+            let msg = format!("klavo age key binding v2\n{age}\n{TEST_SALT}");
             ssh_key::SshSig::sign(
                 &key,
                 crate::key::PROOF_NAMESPACE,

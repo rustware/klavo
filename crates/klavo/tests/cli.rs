@@ -1182,7 +1182,7 @@ fn missing_proof_makes_status_exit_3_and_sync_refuse() {
     assert_eq!(out.code, 3, "{}", out.all());
     assert!(
         out.stdout.contains(
-            "  needs attention: ana: no salt, or no valid proof that the SSH key vouches for the age key\n"
+            "  needs attention: ana: no salt, or no valid proof that the SSH key vouches for the age key and salt\n"
         ),
         "{}",
         out.stdout
