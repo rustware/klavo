@@ -12,7 +12,6 @@
   // Cloudflare creates the DNS record and certificate for the custom domain.
   "routes": [{ "pattern": "klavo.dev", "custom_domain": true }],
   "workers_dev": true,
-  "preview_urls": true,
-  // Pull request builds run `wrangler preview`, which needs this block (it can stay empty).
-  "previews": {}
+  // No preview deployments: only main is built and deployed.
+  "preview_urls": false
 }

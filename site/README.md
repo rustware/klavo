@@ -1,6 +1,6 @@
 # klavo.dev
 
-The website: an [Astro](https://astro.build) site with the docs on [Starlight](https://starlight.astro.build). Cloudflare Workers Builds builds it from this folder and deploys it as static assets on every push to `main`; pull requests get a preview build.
+The website: an [Astro](https://astro.build) site with the docs on [Starlight](https://starlight.astro.build). Cloudflare Workers Builds builds it from this folder and deploys it as static assets on every push to `main`. Pull requests aren't built or previewed there.
 
 Needs Node 24 (see `.node-version`).
 

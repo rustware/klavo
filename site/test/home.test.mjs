@@ -93,8 +93,8 @@ test('wrangler config serves the 404 page', () => {
   assert.equal(config.assets.not_found_handling, '404-page');
   assert.equal(config.main, undefined, 'assets only, no Worker script');
   assert.equal(config.workers_dev, true);
-  assert.equal(config.preview_urls, true);
-  assert.deepEqual(config.previews, {}, 'pull request builds run wrangler preview, which needs this block');
+  assert.equal(config.preview_urls, false, 'no preview URLs');
+  assert.equal(config.previews, undefined, 'no pull request previews');
 });
 
 test('wrangler config serves the site domain', () => {
