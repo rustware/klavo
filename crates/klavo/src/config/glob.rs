@@ -7,6 +7,10 @@
 
 use crate::Error;
 
+/// The longest glob accepted, in characters. Checking two globs for
+/// overlap costs the product of their lengths.
+const MAX_GLOB_CHARS: usize = 1024;
+
 const SEP: &str = r"[/\\]";
 const NOT_SEP: &str = r"[^/\\]";
 
@@ -21,6 +25,13 @@ fn bad(glob: &str, reason: &str) -> Error {
 fn segments(glob: &str) -> Result<Vec<&str>, Error> {
     if glob.is_empty() {
         return Err(bad(glob, "it's empty"));
+    }
+    if glob.chars().count() > MAX_GLOB_CHARS {
+        let start: String = glob.chars().take(40).collect();
+        return Err(bad(
+            &format!("{start}…"),
+            &format!("it's longer than {MAX_GLOB_CHARS} characters; shorten it with `*` or `**`"),
+        ));
     }
     if glob.starts_with('/') {
         return Err(bad(
@@ -198,35 +209,38 @@ impl Automaton {
     }
 }
 
-/// Whether some path matches both globs. Exact: a breadth-first search
-/// over pairs of states of the globs' automata, stepping both on the same
-/// character, looks for a pair where both accept. Its cost is bounded by
-/// the number of pairs, the product of the globs' lengths.
+/// Whether some path matches both globs. Exact: a search over pairs of
+/// states of the globs' automata, stepping both on the same character,
+/// looks for a pair where both accept. Its cost is bounded by the number
+/// of pairs, the product of the globs' lengths.
 pub fn globs_overlap(a: &str, b: &str) -> Result<bool, Error> {
     let (ma, mb) = (Automaton::new(a)?, Automaton::new(b)?);
     let width = mb.steps.len();
     let mut seen = vec![false; ma.steps.len() * width];
-    let mut queue = std::collections::VecDeque::from([(0, 0)]);
+    let mut stack = vec![(0, 0)];
     seen[0] = true;
-    while let Some((sa, sb)) = queue.pop_front() {
+    while let Some((sa, sb)) = stack.pop() {
         if sa == ma.accept && sb == mb.accept {
             return Ok(true);
         }
-        let mut next: Vec<(usize, usize)> = Vec::new();
-        next.extend(ma.empty[sa].iter().map(|&ta| (ta, sb)));
-        next.extend(mb.empty[sb].iter().map(|&tb| (sa, tb)));
-        for &(x, ta) in &ma.steps[sa] {
-            for &(y, tb) in &mb.steps[sb] {
-                if x.meets(y) {
-                    next.push((ta, tb));
-                }
-            }
-        }
-        for (ta, tb) in next {
+        let mut visit = |ta: usize, tb: usize| {
             let seen = &mut seen[ta * width + tb];
             if !*seen {
                 *seen = true;
-                queue.push_back((ta, tb));
+                stack.push((ta, tb));
+            }
+        };
+        for &ta in &ma.empty[sa] {
+            visit(ta, sb);
+        }
+        for &tb in &mb.empty[sb] {
+            visit(sa, tb);
+        }
+        for &(x, ta) in &ma.steps[sa] {
+            for &(y, tb) in &mb.steps[sb] {
+                if x.meets(y) {
+                    visit(ta, tb);
+                }
             }
         }
     }
