@@ -15,9 +15,9 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use self::app::{App, Input, Loaded, Request};
-use self::screen::{Crossterm, Guard, io_err};
+use self::screen::{Crossterm, Guard};
 use super::signals::{self, Held, Hold};
-use super::{prompt, you_line};
+use super::{io_err, prompt, you_line};
 use crate::Error;
 use crate::ops::{self, Ctx};
 use crate::term::clean_line;

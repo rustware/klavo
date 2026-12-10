@@ -16,7 +16,7 @@ pub struct AgeStanza {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Metadata {
     pub age: Vec<AgeStanza>,
-    pub lastmodified: String,
+    pub(crate) lastmodified: String,
     /// The encrypted MAC, `ENC[…]`.
     pub mac: String,
     pub rules: Rules,
@@ -29,7 +29,7 @@ pub struct Metadata {
     /// on its line): its key list can't be trusted.
     pub unchecked_syntax: bool,
     /// Entries Klavo doesn't interpret.
-    pub extra: Vec<(String, Node)>,
+    pub(crate) extra: Vec<(String, Node)>,
 }
 
 const KEY_SECTIONS: [&str; 7] = [

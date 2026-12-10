@@ -363,6 +363,14 @@ fn finish((text, failed): (String, bool)) -> i32 {
     }
 }
 
+/// A failure of the terminal itself.
+pub(crate) fn io_err(source: std::io::Error) -> Error {
+    Error::Io {
+        path: "the terminal".into(),
+        source,
+    }
+}
+
 pub(crate) fn dispatch(
     ctx: &mut Ctx,
     command: Cmd,
@@ -669,7 +677,7 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
         println!("{text}");
     }
     // Files you can't read, and files whose rules change sync can't check
-    // (INI and binary), are skipped, and make it exit 1 once the rest are done.
+    // (INI), are skipped, and make it exit 1 once the rest are done.
     let skipped = if plan.unreadable.is_empty() && plan.blocked.is_empty() {
         0
     } else {

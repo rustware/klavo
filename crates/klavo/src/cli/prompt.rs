@@ -3,7 +3,7 @@
 //! What counts as an answer is decided by pure functions over [`TermEvent`]s;
 //! the terminal code only turns key presses into events.
 
-use super::tui::screen::io_err;
+use super::io_err;
 use crate::Error;
 use crate::key::FoundKey;
 use crate::prompt::Prompt;

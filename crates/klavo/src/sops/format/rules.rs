@@ -29,7 +29,12 @@ impl Rules {
     /// above the entry being walked there (sops's comments stack); for a
     /// comment, the last one is the comment itself. Mirrors sops's
     /// `shouldBeEncrypted`: each rule set overrides the ones before it.
-    pub fn encrypted(&self, path: &[String], comments: &[Vec<String>], is_comment: bool) -> bool {
+    pub(crate) fn encrypted(
+        &self,
+        path: &[String],
+        comments: &[Vec<String>],
+        is_comment: bool,
+    ) -> bool {
         let mut encrypted = true;
         if let Some(s) = &self.unencrypted_suffix
             && path.iter().any(|p| p.ends_with(s.as_str()))

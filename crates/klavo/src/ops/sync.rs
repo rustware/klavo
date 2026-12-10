@@ -204,7 +204,7 @@ fn non_age(unchecked_syntax: bool) -> String {
     .to_string()
 }
 
-const RULES_UNCHECKABLE: &str = "its encryption rules differ from its group's, and Klavo can't check what new rules would expose in an INI or binary file: re-encrypt it with `sops` by hand, or move it out of the group's paths";
+const RULES_UNCHECKABLE: &str = "its encryption rules differ from its group's, and Klavo can't check what new rules would expose in an INI file: re-encrypt it with `sops` by hand, or move it out of the group's paths";
 
 const NOT_AN_AGE_KEY: &str = "it lists a recipient that isn't a valid age key: fix or remove it with `sops`, then run `klavo sync` again";
 

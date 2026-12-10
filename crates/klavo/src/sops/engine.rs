@@ -281,7 +281,7 @@ impl Sops {
 
     fn base_args(&self, scratch: &Scratch, command: &str) -> Vec<std::ffi::OsString> {
         vec![
-            // Stops sops checking online for a newer release.
+            // sops checks for a newer release only on `--version`; passed on every call so none of them can go online.
             "--disable-version-check".into(),
             "--config".into(),
             scratch.config().into_os_string(),
