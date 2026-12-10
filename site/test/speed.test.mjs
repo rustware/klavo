@@ -7,6 +7,8 @@ import { page, openingTags, dist } from './helpers.mjs';
 
 const PAGES = ['/', '/404.html', '/docs/', '/docs/run/'];
 const YEAR = 'public, max-age=31536000, immutable';
+// Long enough to cover hover-to-click, so a prefetched page opens from the browser cache.
+const PAGE = 'public, max-age=30';
 
 /** The rules in dist/_headers, as { pattern: { header: value } }. */
 function headerRules() {
@@ -39,10 +41,11 @@ function loadedUrls(html) {
 
 const exists = (url) => existsSync(new URL(url.replace(/^\//, ''), dist));
 
-test('hashed files are cached for a year, pages are not', () => {
+test('hashed files are cached for a year, pages for 30 seconds', () => {
   const rules = headerRules();
-  assert.deepEqual(Object.keys(rules).sort(), ['/_astro/*', '/pagefind/fragment/*', '/pagefind/index/*']);
-  for (const [pattern, headers] of Object.entries(rules)) assert.equal(headers['Cache-Control'], YEAR, pattern);
+  assert.deepEqual(Object.keys(rules).sort(), ['/', '/_astro/*', '/docs/*', '/pagefind/fragment/*', '/pagefind/index/*']);
+  for (const pattern of ['/_astro/*', '/pagefind/fragment/*', '/pagefind/index/*']) assert.equal(rules[pattern]['Cache-Control'], YEAR, pattern);
+  for (const pattern of ['/', '/docs/*']) assert.equal(rules[pattern]['Cache-Control'], PAGE, pattern);
 });
 
 test('every script, stylesheet and preload a page loads has a hashed name', () => {
@@ -78,11 +81,16 @@ test('every page preloads the body font', () => {
   }
 });
 
-test('hovered links are prefetched', () => {
+test('hovered links are prefetched with fetch(), in every browser', () => {
+  const read = (f) => readFileSync(new URL(`_astro/${f}`, dist), 'utf8');
   const scripts = readdirSync(new URL('_astro/', dist)).filter((f) => f.endsWith('.js'));
-  const prefetch = scripts.filter((f) => readFileSync(new URL(`_astro/${f}`, dist), 'utf8').includes('prefetch'));
-  assert.equal(prefetch.length, 1, 'the prefetch script is built');
-  for (const path of PAGES) assert.ok(page(path).includes(`/_astro/${prefetch[0]}`), path);
+  // Astro's own prefetch uses <link rel="prefetch">, which Firefox skips when network.prefetch-next is off.
+  assert.deepEqual(scripts.filter((f) => read(f).includes('astroPrefetch')), [], "Astro's link prefetch is off");
+  // Inline, so it runs without waiting for another request.
+  for (const path of PAGES) {
+    const inline = [...page(path).matchAll(/<script type="module">([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    assert.ok(inline.some((js) => js.includes('pointerover') && js.includes('focusin') && js.includes('fetch(')), path);
+  }
 });
 
 test('Chrome prerenders a link once it is hovered', () => {

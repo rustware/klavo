@@ -11,8 +11,9 @@ export default defineConfig({
   build: { format: 'directory' },
   // The homepage relies on whitespace in white-space: pre blocks that aren't <pre>s.
   compressHTML: false,
-  // Fetch a page as soon as its link is hovered or focused, so the click feels instant.
-  prefetch: { prefetchAll: true, defaultStrategy: 'hover' },
+  // Off: Astro's prefetch uses <link rel="prefetch">, which Firefox can ignore.
+  // src/scripts/prefetch.js does it with fetch() instead. `false`, not omitted: Starlight turns it on otherwise.
+  prefetch: false,
   markdown: {
     rehypePlugins: [
       // GitHub-style `> [!NOTE]` alerts, so the docs read the same on GitHub and here.

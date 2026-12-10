@@ -17,7 +17,7 @@ npm run preview   # serves dist/ the way Cloudflare does (wrangler dev)
 - `src/content/docs/docs/*.md`: the documentation, each at `/docs/<name>/`; `README.md` is `/docs/`.
 - `src/site.config.mjs`: the site URL, the docs sidebar order (`DOC_PAGES`) and the `LAUNCHED` switch.
 - `src/styles/tokens.css`: fonts and color tokens shared by the homepage (`home.css`) and the docs (`starlight.css`).
-- `src/assets/fonts/`, `src/scripts/copy.js`: the fonts and the copy-button script. The build gives them hashed names.
+- `src/assets/fonts/`, `src/scripts/`: the fonts, the copy-button script and the prefetch script.
 - `src/components/Head.astro`, `src/components/SpeculationRules.astro`: what the docs add to Starlight's head (font preload, prerendering).
 - `public/`: copied as is (favicon, font licenses, `_headers`).
 - `wrangler.jsonc`: the Cloudflare deploy (static assets only, no Worker script), served at `klavo.dev`.
@@ -25,8 +25,10 @@ npm run preview   # serves dist/ the way Cloudflare does (wrangler dev)
 
 ## Speed
 
-- Hovering or focusing a link fetches its page (Astro prefetch). Chrome and Edge also render it in the background (speculation rules), so the click is instant.
-- Files with a hash in their name (`/_astro/*`, the search index) are cached for a year (`public/_headers`). Pages revalidate on every visit, so a deploy shows up at once.
+- Hovering, touching or focusing a link fetches its page (`src/scripts/prefetch.js`, inlined in every page). It uses `fetch()`, not `<link rel="prefetch">`, which Firefox ignores when `network.prefetch-next` is off (uBlock Origin turns it off). Astro's own prefetch is off.
+- Pages are cached for 30 seconds (`public/_headers`), so the click opens the prefetched copy without asking the server again. A deploy reaches returning visitors within 30 seconds.
+- Chrome and Edge also render a hovered page in the background (speculation rules).
+- Files with a hash in their name (`/_astro/*`, the search index) are cached for a year.
 - Every page preloads the body font.
 
 ## Writing docs
