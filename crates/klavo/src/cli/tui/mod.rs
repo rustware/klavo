@@ -88,6 +88,7 @@ pub fn run(ctx: &mut Ctx) -> Result<i32, Error> {
                 }
                 *held.borrow_mut() = Some(signals::hold(Hold::Edit));
                 screen.enter()?;
+                drop_typed_ahead()?;
                 reload(ctx, app);
                 Ok(true)
             }
@@ -104,6 +105,15 @@ fn pause() -> bool {
     let _ = out.flush();
     let mut line = String::new();
     matches!(io::stdin().read_line(&mut line), Ok(n) if n > 0)
+}
+
+/// Drops what was typed while the command ran or after Enter: it was meant
+/// for the normal terminal, not as keys for the view.
+fn drop_typed_ahead() -> Result<(), Error> {
+    while prompt::wait_event(Duration::ZERO)? {
+        crossterm::event::read().map_err(io_err)?;
+    }
+    Ok(())
 }
 
 /// What the view shows: who you are, and the repository's status.

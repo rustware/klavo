@@ -427,3 +427,64 @@ fn text_is_capped_and_empty_submit_closes() {
     assert_eq!(a.key(code(KeyCode::Enter)), None);
     assert!(a.dialog().is_none());
 }
+
+#[test]
+fn pasted_keys_never_act() {
+    // A `whoami` line pasted by a terminal without bracketed paste arrives
+    // as keys a millisecond apart, `o` and the spaces included.
+    let mut a = app();
+    for c in "bob ssh-ed25519 AAAA age1x".chars() {
+        assert_eq!(a.key(fast(KeyCode::Char(c))), None, "{c}");
+    }
+    assert_eq!(a.key(fast(KeyCode::Enter)), None);
+    assert!(a.dialog().is_none(), "{:?}", a.dialog());
+
+    // A typed `g`, then a burst: the checklist stays as it was.
+    let mut a = app();
+    a.key(key('g'));
+    assert_eq!(a.key(fast(KeyCode::Char(' '))), None);
+    assert_eq!(a.key(fast(KeyCode::Enter)), None);
+    match a.dialog() {
+        Some(Dialog::Checklist { items, .. }) => {
+            assert!(items[0].1 && !items[1].1, "{items:?}")
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // A typed `o`, then a burst; a typed Enter still accepts.
+    let mut a = app();
+    a.key(key('o'));
+    assert_eq!(a.key(fast(KeyCode::Char(' '))), None);
+    assert_eq!(a.key(fast(KeyCode::Enter)), None);
+    assert!(matches!(a.dialog(), Some(Dialog::Checklist { .. })));
+    assert_eq!(a.key(code(KeyCode::Enter)), cmds(&[&["onboard"]]));
+}
+
+#[test]
+fn burst_text_is_kept_but_its_enter_waits() {
+    let line = "bob ssh-ed25519 AAAA age1x";
+    let mut a = app();
+    a.key(key('a'));
+    for c in line.chars() {
+        assert_eq!(a.key(fast(KeyCode::Char(c))), None);
+    }
+    assert_eq!(a.key(fast(KeyCode::Enter)), None);
+    match a.dialog() {
+        Some(Dialog::Text { value, .. }) => assert_eq!(value, line),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(a.key(code(KeyCode::Enter)), None);
+    assert!(matches!(a.dialog(), Some(Dialog::Checklist { .. })));
+
+    let mut a = app();
+    a.key(key('c'));
+    for c in "secrets/x.yaml".chars() {
+        a.key(fast(KeyCode::Char(c)));
+    }
+    assert_eq!(a.key(fast(KeyCode::Enter)), None);
+    assert!(matches!(a.dialog(), Some(Dialog::Text { .. })));
+    assert_eq!(
+        a.key(code(KeyCode::Enter)),
+        cmds(&[&["edit", "--", "secrets/x.yaml"]])
+    );
+}

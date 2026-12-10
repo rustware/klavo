@@ -378,13 +378,34 @@ impl App {
             self.finish();
             return Some(Request::Quit);
         }
+        // Terminals without bracketed paste deliver a paste as keys that
+        // come faster than anyone types: such a key never acts or accepts.
+        // It still goes into a line being typed, and confirmations and
+        // hidden values judge it themselves.
+        let pasted = gap < MIN_ENTER_GAP;
         if self.dialog.is_some() {
+            if pasted && self.burst_ignored(event.code) {
+                return None;
+            }
             return self.dialog_key(event.code, event.modifiers, gap);
+        }
+        if pasted {
+            return None;
         }
         if typed(event.modifiers) {
             return self.main_key(event.code);
         }
         None
+    }
+
+    /// Whether the open dialog ignores `code` when it comes in a burst:
+    /// Enter, which would accept, and Space, which would tick a group.
+    fn burst_ignored(&self, code: KeyCode) -> bool {
+        match self.dialog {
+            Some(Dialog::Text { .. }) => code == KeyCode::Enter,
+            Some(Dialog::Checklist { .. }) => matches!(code, KeyCode::Enter | KeyCode::Char(' ')),
+            _ => false,
+        }
     }
 
     fn paste(&mut self, text: String) -> Option<Request> {
