@@ -1,13 +1,13 @@
 //! dotenv (`KEY=value` lines), written the way sops writes it.
 
-use crate::Error;
-use crate::tree::{Comment, Entry, Node, Scalar};
+use crate::sops::format::Error;
+use crate::sops::format::tree::{Comment, Entry, Node, Scalar};
 
 const META_PREFIX: &str = "sops_";
 
 /// Parses `KEY=value` lines. Values are kept raw (quotes included), with `\n`
 /// read as a newline. The `sops_*` lines are rebuilt into a metadata node.
-pub fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
+pub(crate) fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
     let mut entries = Vec::new();
     let mut meta = Node::Map(Vec::new());
     let mut has_meta = false;
@@ -46,7 +46,7 @@ pub fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
 }
 
 /// Writes a plaintext document's `KEY=value` lines.
-pub fn emit(doc: &Node) -> String {
+pub(crate) fn emit(doc: &Node) -> String {
     let mut out = String::new();
     if let Node::Map(entries) = doc {
         for entry in entries {
@@ -154,7 +154,7 @@ mod tests {
     fn metadata_lines_are_unflattened() {
         let src = "A=1\nsops_age__list_0__map_enc=x\\ny\nsops_age__list_0__map_recipient=age1\nsops_lastmodified=t\nsops_mac=m\nsops_version=3.13.3\n";
         let (doc, meta) = parse(src).unwrap();
-        let m = crate::Metadata::from_node(&meta.unwrap()).unwrap();
+        let m = crate::sops::format::Metadata::from_node(&meta.unwrap()).unwrap();
         assert_eq!(m.age[0].enc, "x\ny");
         assert_eq!(m.age[0].recipient, "age1");
         assert_eq!(emit(&doc), "A=1\n");

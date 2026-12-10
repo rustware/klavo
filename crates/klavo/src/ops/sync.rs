@@ -8,7 +8,6 @@
 //! clean them before showing them.
 
 use age::x25519::Identity;
-use klavo_sops::{Entry, Format, Metadata, Node, PlainDoc, Rules};
 
 use super::Ctx;
 use super::config_change::{SOPS_YAML, ensure_clean, publish};
@@ -18,6 +17,7 @@ use crate::agent::AgentKey;
 use crate::config::{Klavo, SopsYaml};
 use crate::files::{self, FileState, effective_rules};
 use crate::git::{Change, FormerMember, Git, Published};
+use crate::sops::format::{Entry, Format, Metadata, Node, PlainDoc, Rules};
 use crate::sops::{AgeKeys, SopsFailure};
 use crate::term::clean_line;
 use crate::workspace::Workspace;
@@ -241,7 +241,7 @@ enum Spot {
 }
 
 /// The first value or comment `old` encrypts that `new` would leave in
-/// plain text. Walks the tree the way klavo-sops's walker does, with the
+/// plain text. Walks the tree the way sops does when it encrypts, with the
 /// same comments stack, so both rule sets see what encryption would see.
 fn exposed(tree: &Node, old: &Rules, new: &Rules) -> Option<Spot> {
     find_exposed(tree, &mut Vec::new(), &mut Vec::new(), old, new)

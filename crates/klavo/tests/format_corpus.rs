@@ -1,11 +1,10 @@
 //! Klavo against real sops output (see tests/corpus/README.md).
 
-use klavo_sops::stores::yaml;
-use klavo_sops::{Entry, Format, Node, PlainDoc, SopsFile};
+use klavo::sops::format::{Entry, Format, Node, PlainDoc, Scalar, SopsFile};
 use std::path::Path;
 mod common;
 
-use common::{corpus, read};
+use common::corpus::{corpus, corpus_dir, read};
 
 /// The public half of the test-only key in `tests/compat/test-key.txt`.
 const TEST_KEY: &str = "age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav";
@@ -19,7 +18,7 @@ fn format_of(name: &str) -> Format {
 #[test]
 fn decrypted_reemits_byte_identical() {
     let names = corpus(&FORMATS);
-    let mut decrypted: Vec<String> = std::fs::read_dir(common::corpus_dir().join("decrypted"))
+    let mut decrypted: Vec<String> = std::fs::read_dir(corpus_dir().join("decrypted"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -65,7 +64,7 @@ fn blank(node: &Node) -> Node {
     match node {
         Node::Map(es) => Node::Map(entries(es)),
         Node::List(es) => Node::List(entries(es)),
-        Node::Scalar(_) => Node::Scalar(klavo_sops::Scalar::Null),
+        Node::Scalar(_) => Node::Scalar(Scalar::Null),
     }
 }
 
@@ -104,8 +103,12 @@ fn values_and_comments(node: &Node) -> (Node, Vec<String>) {
 fn yaml_plain_fixtures_parse_like_sops_decrypted() {
     // The original plaintext and sops's decrypted output hold the same values.
     for name in corpus(&[".yaml"]) {
-        let (plain, _) = yaml::parse(&read("plain", &name)).unwrap();
-        let (decrypted, _) = yaml::parse(&read("decrypted", &name)).unwrap();
+        let plain = PlainDoc::parse(Format::Yaml, &read("plain", &name))
+            .unwrap()
+            .tree;
+        let decrypted = PlainDoc::parse(Format::Yaml, &read("decrypted", &name))
+            .unwrap()
+            .tree;
         assert_eq!(
             values_and_comments(&plain).0,
             values_and_comments(&decrypted).0,
@@ -116,7 +119,7 @@ fn yaml_plain_fixtures_parse_like_sops_decrypted() {
 
 #[test]
 fn refuses_what_sops_refuses() {
-    let dir = common::corpus_dir().join("encrypted");
+    let dir = corpus_dir().join("encrypted");
     let mut refused = 0;
     for entry in std::fs::read_dir(dir).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();

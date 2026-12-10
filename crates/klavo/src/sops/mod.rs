@@ -1,7 +1,8 @@
 //! The official `sops` binary: finding it, or downloading and verifying it
-//! once.
+//! once; and reading the files it writes.
 
 mod engine;
+pub mod format;
 mod install;
 pub mod pin;
 

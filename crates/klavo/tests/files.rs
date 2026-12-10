@@ -7,8 +7,8 @@ use common::secrets::{
 };
 use klavo::config::{CreationRule, SopsYaml};
 use klavo::files::{FileState, SecretFile, effective_rules, scan};
+use klavo::sops::format::{Format, Rules};
 use klavo::workspace::Workspace;
-use klavo_sops::{Format, Rules};
 
 fn scan_repo(repo: &TempRepo) -> Vec<SecretFile> {
     let ws = Workspace::find(repo.path()).unwrap();
@@ -373,8 +373,8 @@ fn ini_and_binary_files_for_unknown_or_non_age_keys() {
 #[test]
 fn ini_written_by_sops_with_default_rules_is_up_to_date() {
     let (repo, t) = repo_with_config();
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../klavo-sops/tests/metadata/default.ini");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/metadata/default.ini");
     let text = std::fs::read_to_string(fixture)
         .unwrap()
         .replace(
@@ -426,7 +426,7 @@ fn ini_with_a_quoted_plaintext_value_is_up_to_date() {
         &[&t.ana, &t.ci],
     );
     assert!(text.contains("B = \"\"\"has`tick\"\"\""), "{text}");
-    let meta = klavo_sops::Metadata::read(Format::Ini, &text).unwrap();
+    let meta = klavo::sops::format::Metadata::read(Format::Ini, &text).unwrap();
     assert!(meta.age_only(), "{meta:?}");
     repo.write("secrets/staging/app.ini", &text);
     let files = scan_repo(&repo);

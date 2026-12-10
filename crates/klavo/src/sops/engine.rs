@@ -7,8 +7,8 @@
 //! their home folder.
 
 use super::{install, pin};
+use crate::sops::format::{Format, Rules};
 use crate::{Error, term};
-use klavo_sops::{Format, Rules};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

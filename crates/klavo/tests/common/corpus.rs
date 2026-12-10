@@ -1,5 +1,4 @@
-//! Helpers shared by the integration tests.
-#![allow(dead_code)]
+//! The compatibility corpus in `tests/corpus`.
 
 use std::path::PathBuf;
 

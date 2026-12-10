@@ -1,8 +1,8 @@
 //! Reading and writing each file format.
 
-pub mod dotenv;
-pub mod json;
-pub mod yaml;
+pub(crate) mod dotenv;
+pub(crate) mod json;
+pub(crate) mod yaml;
 
 use std::path::Path;
 

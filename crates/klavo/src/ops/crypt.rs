@@ -9,10 +9,10 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 
-use klavo_sops::{Format, Metadata, Rules};
 use zeroize::Zeroizing;
 
 use crate::Error;
+use crate::sops::format::{Format, Metadata, Rules};
 use crate::sops::{AgeKeys, Sops, SopsFailure, type_name};
 use crate::term::clean_line;
 

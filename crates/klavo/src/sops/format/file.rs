@@ -1,7 +1,7 @@
 //! Whole files: a plain document, or a SOPS file with its metadata.
 
-use crate::stores::{Format, dotenv, json, yaml};
-use crate::{Error, Metadata, Node};
+use crate::sops::format::stores::{Format, dotenv, json, yaml};
+use crate::sops::format::{Error, Metadata, Node};
 
 /// A document in plaintext. Its `Debug` output leaves out the values.
 #[derive(Clone, PartialEq)]

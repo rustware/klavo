@@ -1,8 +1,9 @@
 # Metadata fixtures
 
 Real output of `sops` 3.13.3, one file per format, each encrypted for the same two
-throwaway age keys. `tests/metadata.rs` reads who can open each file and with which
-rules; it never runs sops. The keys' secret halves were discarded after encrypting.
+throwaway age keys. [`format_metadata.rs`](../format_metadata.rs) reads who can open each
+file and with which rules; it never runs sops. The keys' secret halves were discarded after
+encrypting.
 
 Public keys:
 

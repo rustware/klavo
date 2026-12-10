@@ -5,8 +5,8 @@ use std::path::Path;
 
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo::key::Salt;
+use klavo::sops::format::{Format, Rules};
 use klavo::sops::{AgeKeys, SopsFailure};
-use klavo_sops::{Format, Rules};
 
 use super::fake_agent::{proof, seeded_key};
 

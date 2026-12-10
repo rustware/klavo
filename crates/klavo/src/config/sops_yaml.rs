@@ -8,7 +8,7 @@ use super::splice::{
     Layout, RulesValue, blank_or_comment, entry_end, item_start, layout, split_lines,
 };
 use crate::Error;
-use klavo_sops::{Entry, Node, Rules, Scalar};
+use crate::sops::format::{Entry, Error as FormatError, Node, Rules, Scalar};
 
 /// One entry of `creation_rules`.
 #[derive(Clone, Debug, PartialEq)]
@@ -276,9 +276,9 @@ impl SopsYaml {
         let tree = if blank {
             Node::Map(Vec::new())
         } else {
-            klavo_sops::stores::yaml::parse(text)
+            crate::sops::format::stores::yaml::parse(text)
                 .map_err(|e| match e {
-                    klavo_sops::Error::Parse { line, message } => Error::SopsYaml {
+                    FormatError::Parse { line, message } => Error::SopsYaml {
                         line: Some(line),
                         reason: crate::term::clean_line(&message).into_owned(),
                     },

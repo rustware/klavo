@@ -6,7 +6,7 @@ use klavo::config::{Group, Klavo, Machine, Person};
 use klavo::files::{FileState, SecretFile};
 use klavo::key::Salt;
 use klavo::ops::Status;
-use klavo_sops::Format;
+use klavo::sops::format::Format;
 
 fn person(name: &str) -> Person {
     Person {

@@ -13,10 +13,10 @@ use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo::key::{Salt, derive};
 use klavo::ops::{self, Ctx};
 use klavo::prompt::NoPrompt;
+use klavo::sops::format::{Format, Rules};
 use klavo::sops::{LazySops, SopsFailure};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
-use klavo_sops::{Format, Rules};
 use std::sync::{Arc, Mutex};
 
 type Spy = Arc<Mutex<Calls>>;

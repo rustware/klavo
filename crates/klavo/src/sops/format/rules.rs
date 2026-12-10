@@ -1,6 +1,6 @@
 //! Which values and comments sops encrypts.
 
-use crate::Error;
+use crate::sops::format::Error;
 use regex::Regex;
 
 /// The rules deciding what sops encrypts, as stored in a file's metadata.

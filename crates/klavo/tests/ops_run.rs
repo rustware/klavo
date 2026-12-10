@@ -13,9 +13,9 @@ use klavo::ops::Ctx;
 use klavo::ops::run::{self, Env};
 use klavo::prompt::NoPrompt;
 use klavo::sops::LazySops;
+use klavo::sops::format::{Format, PlainDoc, Rules};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
-use klavo_sops::{Format, PlainDoc, Rules};
 use std::cell::Cell;
 use zeroize::Zeroizing;
 

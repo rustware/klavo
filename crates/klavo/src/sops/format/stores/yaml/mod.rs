@@ -5,5 +5,5 @@ mod emit;
 mod parse;
 mod resolve;
 
-pub use emit::emit;
-pub use parse::parse;
+pub(crate) use emit::emit;
+pub(crate) use parse::parse;

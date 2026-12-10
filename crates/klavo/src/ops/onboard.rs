@@ -8,7 +8,6 @@
 use std::path::Path;
 
 use age::x25519::Identity;
-use klavo_sops::{Format, Metadata};
 
 use super::Ctx;
 use super::config_change::{
@@ -20,6 +19,7 @@ use crate::Error;
 use crate::config::{Klavo, Person, SopsYaml};
 use crate::files;
 use crate::git::{Change, FormerMember, Git};
+use crate::sops::format::{Format, Metadata};
 use crate::term::clean_line;
 
 /// What `onboard` does to your entry.

@@ -1,9 +1,9 @@
-//! The public API: reading plaintext documents and SOPS files.
+//! Reading plaintext documents and SOPS files.
 
 mod common;
 
-use common::read;
-use klavo_sops::{Error, Format, PlainDoc, SopsFile};
+use common::corpus::read;
+use klavo::sops::format::{Error, Format, PlainDoc, SopsFile};
 
 #[test]
 fn plain_doc_refuses_encrypted_file() {

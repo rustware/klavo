@@ -1,7 +1,9 @@
 # Compatibility corpus
 
 Real output of `sops` 3.13.3 for the fixtures in `plain/`, encrypted for the test-only
-key in `tests/compat/test-key.txt`. Klavo's parser tests treat it as the source of truth:
+key in the repository's [`tests/compat/test-key.txt`](../../../../tests/compat/test-key.txt).
+Klavo's parser tests ([`format_corpus.rs`](../format_corpus.rs)) treat it as the source of
+truth:
 
 - `encrypted/<name>`: `sops encrypt plain/<name>`. Klavo must read it, with its metadata.
 - `decrypted/<name>`: `sops decrypt encrypted/<name>`. The plaintext fixtures must parse to
@@ -17,5 +19,6 @@ key in `tests/compat/test-key.txt`. Klavo's parser tests treat it as the source 
 - `*.mac-only.yaml`: sops's default rules, with `mac_only_encrypted`.
 - Everything else: sops's default rules.
 
-Regenerate with `tests/compat/generate-corpus.sh` (needs sops 3.13.3 on `PATH`). Every value
-in these files is made up.
+Regenerate with the repository's
+[`tests/compat/generate-corpus.sh`](../../../../tests/compat/generate-corpus.sh) (needs sops
+3.13.3 on `PATH`). Every value in these files is made up.

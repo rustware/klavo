@@ -1,13 +1,13 @@
 //! Writing YAML the way sops (go-yaml v3, 4-space indentation) writes it.
 
 use super::resolve::{Plain, resolve};
-use crate::tree::{Comment, Entry, Node, Scalar};
+use crate::sops::format::tree::{Comment, Entry, Node, Scalar};
 use regex::Regex;
 use std::sync::LazyLock;
 
 /// Writes a plaintext document the way `sops decrypt` prints it: inline
 /// comments stay inline in maps, and go above their item in lists.
-pub fn emit(doc: &Node) -> String {
+pub(crate) fn emit(doc: &Node) -> String {
     let mut w = Writer { out: String::new() };
     match doc {
         Node::Map(entries) | Node::List(entries) => {
@@ -463,7 +463,7 @@ fn is_old_bool(v: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::{Comment, Entry, Node, Scalar};
+    use crate::sops::format::tree::{Comment, Entry, Node, Scalar};
 
     fn s(v: &str) -> Node {
         Node::Scalar(Scalar::Str(v.into()))
