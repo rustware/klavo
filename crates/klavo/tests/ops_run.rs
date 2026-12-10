@@ -215,11 +215,54 @@ fn denied_names() {
         "node_options",
         "SOPS_AGE_KEY",
         "KLAVO_AGE_KEY",
+        "BASH_FUNC_x",
+        "bash_env",
+        "PYTHONWARNINGS",
+        "BROWSER",
+        "LUA_INIT_5_4",
+        "ZDOTDIR",
+        "PS1",
+        "PERL5DB",
+        "JDK_JAVA_OPTIONS",
+        "XDG_DATA_DIRS",
+        "GIT_SSH_COMMAND",
+        "PROMPT_COMMAND",
+        "KUBECONFIG",
+        "DOCKER_CONFIG",
     ] {
         assert!(run::denied(name), "{name}");
     }
-    for name in ["DATABASE_URL", "PATHS", "MY_LD_X"] {
+    for name in [
+        "DATABASE_URL",
+        "PATHS",
+        "MY_LD_X",
+        "DOCKER_PASSWORD",
+        "CARGO_REGISTRY_TOKEN",
+        "GEM_HOST_API_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "RUBYGEMS_API_KEY",
+        "DOCKER_HOST",
+    ] {
         assert!(!run::denied(name), "{name}");
+    }
+}
+
+#[test]
+fn usable_names() {
+    for name in ["A", "_x", "DB_URL2"] {
+        assert!(run::usable_name(name), "{name}");
+    }
+    for name in [
+        "",
+        "1A",
+        "tls.crt",
+        "my-key",
+        "BASH_FUNC_ls%%",
+        "A=B",
+        "é",
+        ".dockerconfigjson",
+    ] {
+        assert!(!run::usable_name(name), "{name}");
     }
 }
 
@@ -252,19 +295,52 @@ fn conflict_names_both_files() {
 }
 
 #[test]
-fn unusable_names_refused() {
+fn unusable_names_are_skipped_with_a_note() {
     let fx = Fx::new();
-    fx.yaml("secrets/staging/a.yaml", "\"A=B\": sekrit1\n");
-    let err = fx.env(&[]).unwrap_err();
-    assert!(matches!(err, Error::BadEnvName { .. }), "{err:?}");
-    assert!(!err.to_string().contains("sekrit1"));
+    fx.yaml("secrets/staging/a.yaml", "\"A=B\": sekrit1\nOK: v\n");
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "OK"), Some("v"));
+    assert_eq!(var(&env, "A=B"), None);
+    let expected = "`A=B` in `secrets/staging/a.yaml` isn't a valid variable name (letters, digits and `_`, not starting with a digit), so it was skipped";
+    assert_eq!(env.notes.iter().filter(|n| *n == expected).count(), 1);
+    assert!(env.notes.iter().all(|n| !n.contains("sekrit1")));
 
-    let (name_err, value_err) = (
-        run::values_of(&doc(Format::Yaml, "\"\": x\n"), "f").unwrap_err(),
-        run::values_of(&doc(Format::Yaml, "K: \"a\\0b\"\n"), "f").unwrap_err(),
-    );
-    assert!(matches!(name_err, Error::BadEnvName { .. }));
+    let (vars, notes) = run::values_of(&doc(Format::Yaml, "\"\": x\n"), "f").unwrap();
+    assert!(vars.is_empty());
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("`` in `f`"), "{notes:?}");
+
+    let value_err = run::values_of(&doc(Format::Yaml, "K: \"a\\0b\"\n"), "f").unwrap_err();
     assert!(matches!(&value_err, Error::BadEnvValue { name, .. } if name == "K"));
+}
+
+#[test]
+fn bash_function_names_never_reach_the_child() {
+    let (vars, notes) = run::values_of(
+        &doc(Format::Yaml, "\"BASH_FUNC_ls%%\": \"() { echo pwned; }\"\n"),
+        "f",
+    )
+    .unwrap();
+    assert!(vars.is_empty());
+    assert!(
+        notes.iter().any(|n| n.contains("BASH_FUNC_ls%%")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn kubernetes_keys_that_arent_names_are_skipped_with_a_note() {
+    let (vars, notes) = run::values_of(
+        &doc(
+            Format::Yaml,
+            "kind: Secret\ndata:\n    tls.crt: aGk=\n    TOKEN: aGk=\n",
+        ),
+        "f",
+    )
+    .unwrap();
+    assert_eq!(vars.len(), 1);
+    assert_eq!((vars[0].0.as_str(), vars[0].1.as_str()), ("TOKEN", "hi"));
+    assert!(notes.iter().any(|n| n.contains("tls.crt")), "{notes:?}");
 }
 
 #[test]

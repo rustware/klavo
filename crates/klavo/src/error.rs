@@ -344,11 +344,6 @@ pub enum Error {
         name: String,
         files: (String, String),
     },
-    /// A key that can't be an environment variable name.
-    #[error(
-        "`{file}` has a key (`{name}`) that can't be an environment variable name: rename it with `klavo edit {file}`"
-    )]
-    BadEnvName { file: String, name: String },
     /// A value that can't be an environment variable's value.
     #[error(
         "the value of `{name}` in `{file}` contains a NUL character, which an environment variable can't hold: fix it with `klavo edit {file}`"

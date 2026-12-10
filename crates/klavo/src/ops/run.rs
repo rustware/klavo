@@ -38,29 +38,69 @@ impl std::fmt::Debug for Env {
 }
 
 /// Names that change how programs start or where they connect. A trailing
-/// `*` means prefix, a leading `*` means suffix.
+/// `*` means prefix, a leading `*` means suffix. The list is best effort:
+/// it can't know every program, and broad prefixes (`RUBY*`, `AWS_*`,
+/// `DOCKER_*`, `CARGO_*`) would block real secrets.
 const DENIED: &[&str] = &[
     "PATH",
     "HOME",
     "ENV",
     "BASH_ENV",
+    "BASH_*",
+    "BASHOPTS",
+    "SHELLOPTS",
     "SHELL",
     "IFS",
+    "PS0",
+    "PS1",
+    "PS2",
+    "PS3",
     "PS4",
+    "PROMPT",
     "PROMPT_COMMAND",
+    "ZDOTDIR",
+    "CDPATH",
+    "INPUTRC",
     "LD_*",
     "DYLD_*",
+    "GCONV_PATH",
+    "LOCPATH",
     "NODE_*",
-    "PYTHONPATH",
-    "PYTHONSTARTUP",
-    "PYTHONHOME",
+    "NPM_CONFIG_SCRIPT_SHELL",
+    "NPM_CONFIG_USERCONFIG",
+    "NPM_CONFIG_GLOBALCONFIG",
+    "KUBECONFIG",
+    "DOCKER_CONFIG",
+    "PYTHON*",
+    "BROWSER",
+    "LUA_INIT*",
     "RUBYOPT",
     "RUBYLIB",
-    "PERL5OPT",
-    "PERL5LIB",
+    "PERLLIB",
+    "PERL5*",
     "JAVA_TOOL_OPTIONS",
-    "_JAVA_OPTIONS",
-    "JDK_JAVA_OPTIONS",
+    "*JAVA_OPTIONS",
+    "CLASSPATH",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
+    "DOTNET_STARTUP_HOOKS",
+    "CORECLR_*",
+    "COMPLUS_*",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "GOFLAGS",
+    "ERL_AFLAGS",
+    "ERL_ZFLAGS",
+    "ELIXIR_ERL_OPTIONS",
+    "LESSOPEN",
+    "LESSCLOSE",
+    "PAGER",
+    "MANPAGER",
+    "EDITOR",
+    "VISUAL",
+    "TERMINFO*",
     "GIT_*",
     "SSH_*",
     "*_PROXY",
@@ -72,12 +112,22 @@ const DENIED: &[&str] = &[
     "GNUPGHOME",
     "SOPS_*",
     "KLAVO_*",
-    "EDITOR",
-    "VISUAL",
-    "PAGER",
     "TMPDIR",
-    "XDG_CONFIG_HOME",
+    "XDG_*",
+    "COMSPEC",
+    "PATHEXT",
+    "PSMODULEPATH",
 ];
+
+/// Whether this can be the name of an environment variable that shells and
+/// interpreters treat as a plain variable: `[A-Za-z_][A-Za-z0-9_]*`.
+pub fn usable_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 
 /// Whether `klavo run` refuses to set this name (case-insensitive).
 pub fn denied(name: &str) -> bool {
@@ -146,13 +196,21 @@ fn is_k8s_secret(top: &[Entry]) -> bool {
     })
 }
 
-fn push_var(out: &mut Vars, path: &str, name: &str, value: Zeroizing<String>) -> Result<(), Error> {
+fn push_var(
+    out: &mut Vars,
+    notes: &mut Vec<String>,
+    path: &str,
+    name: &str,
+    value: Zeroizing<String>,
+) -> Result<(), Error> {
     let shown = || clean_line(path).into_owned();
-    if name.is_empty() || name.contains('=') || name.contains('\0') {
-        return Err(Error::BadEnvName {
-            file: shown(),
-            name: clean_line(name).into_owned(),
-        });
+    if !usable_name(name) {
+        notes.push(format!(
+            "`{}` in `{}` isn't a valid variable name (letters, digits and `_`, not starting with a digit), so it was skipped",
+            clean_line(name),
+            clean_line(path)
+        ));
+        return Ok(());
     }
     if denied(name) {
         return Err(Error::DeniedName {
@@ -243,7 +301,7 @@ pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Erro
                 } else {
                     text
                 };
-                push_var(&mut vars, path, name, value)?;
+                push_var(&mut vars, &mut notes, path, name, value)?;
             }
             continue;
         }
@@ -254,7 +312,7 @@ pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Erro
                 } else {
                     scalar_text(s)
                 };
-                push_var(&mut vars, path, key, value)?;
+                push_var(&mut vars, &mut notes, path, key, value)?;
             }
             _ => notes.push(format!(
                 "`{label}` in `{shown}` is nested, so it was skipped"

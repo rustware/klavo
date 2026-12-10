@@ -243,10 +243,6 @@ fn every_error() -> Vec<Error> {
             name: s("X"),
             files: (s("a.env"), s("b.env")),
         },
-        Error::BadEnvName {
-            file: s("a.yaml"),
-            name: s("a=b"),
-        },
         Error::BadEnvValue {
             file: s("a.yaml"),
             name: s("X"),
