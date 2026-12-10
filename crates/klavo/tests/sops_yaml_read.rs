@@ -180,5 +180,28 @@ fn malformed_salt_is_refused_by_name() {
         .clone();
     let err = SopsYaml::parse(&text).unwrap_err().to_string();
     assert!(err.contains(&name), "{err}");
-    assert!(err.contains("isn't a Klavo salt"), "{err}");
+    assert!(
+        err.contains(&format!(
+            "klavo.people.{name}.salt isn't a Klavo salt (22 characters of base64url): delete that line, then {name} runs `klavo onboard` to list a new one"
+        )),
+        "{err}"
+    );
+}
+
+/// The way out the error names works: without the bad `salt:` line the
+/// file loads, and the entry needs onboarding.
+#[test]
+fn deleting_a_malformed_salt_line_loads_the_entry_unproven() {
+    let bad = with_salt("      salt: abc");
+    assert!(SopsYaml::parse(&bad).is_err());
+    let fixed: String = bad
+        .lines()
+        .filter(|l| l.trim() != "salt: abc")
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let k = SopsYaml::parse(&fixed).unwrap().klavo().unwrap().clone();
+    let person = &k.people[0];
+    assert_eq!(person.salt, None);
+    assert!(!person.proven(), "{person:?}");
+    assert!(k.unproven().contains(&person.name), "{:?}", k.unproven());
 }

@@ -220,7 +220,7 @@ fn klavo_section(node: &Node) -> Result<Klavo, Error> {
                 None => None,
                 Some(text) => Some(crate::key::Salt::parse(&text).ok_or_else(|| {
                     err(format!(
-                        "{what}.salt isn't a Klavo salt (22 characters of base64url): run `klavo onboard` to list a new one"
+                        "{what}.salt isn't a Klavo salt (22 characters of base64url): delete that line, then {name} runs `klavo onboard` to list a new one"
                     ))
                 })?),
             },
