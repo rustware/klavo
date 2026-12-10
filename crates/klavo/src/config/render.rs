@@ -118,7 +118,10 @@ pub fn rule_lines(r: &CreationRule, col: usize) -> Vec<String> {
     ];
     for (key, value) in selectors {
         if let Some(v) = value {
-            out.push(format!("{body}{key}: '{}'", v.replace('\'', "''")));
+            out.push(format!(
+                "{body}{key}: {}",
+                crate::sops::format::stores::yaml::double_quoted(v)
+            ));
         }
     }
     if r.rules.mac_only_encrypted {

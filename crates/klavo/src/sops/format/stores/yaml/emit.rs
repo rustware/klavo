@@ -335,7 +335,7 @@ fn is_printable(c: char) -> bool {
         && c != '\u{FEFF}'
 }
 
-fn double_quoted(v: &str) -> String {
+pub(crate) fn double_quoted(v: &str) -> String {
     let mut out = String::from("\"");
     for c in v.chars() {
         if is_printable(c) && !is_break(c) && c != '"' && c != '\\' {

@@ -258,25 +258,38 @@ fn klavo_section(node: &Node, overlaps: bool) -> Result<Klavo, Error> {
 
 /// The rules Klavo generates for its groups: one per group path, in order.
 pub fn generated_rules(klavo: &Klavo) -> Vec<CreationRule> {
-    generated_keeping(klavo, &[])
+    generated_keeping(klavo, None, &[])
 }
 
-/// [`generated_rules`], where a group that has a tagged rule among `current`
-/// keeps that rule's encryption selectors and `mac_only_encrypted`.
-fn generated_keeping(klavo: &Klavo, current: &[CreationRule]) -> Vec<CreationRule> {
+/// [`generated_rules`], where a group that is in `before` (the `klavo:`
+/// section as it is now) keeps the encryption selectors and
+/// `mac_only_encrypted` of its tagged rule in `current` for the same path,
+/// or of its first tagged rule for a path that is new.
+fn generated_keeping(
+    klavo: &Klavo,
+    before: Option<&Klavo>,
+    current: &[CreationRule],
+) -> Vec<CreationRule> {
     let mut out = Vec::new();
     for g in &klavo.groups {
-        let kept = current
+        let existed = before.is_some_and(|b| b.groups.iter().any(|o| o.name == g.name));
+        let tagged: Vec<&CreationRule> = current
             .iter()
-            .find(|r| r.group.as_deref() == Some(g.name.as_str()))
-            .map(|r| r.rules.clone())
-            .unwrap_or_default();
+            .filter(|r| existed && r.group.as_deref() == Some(g.name.as_str()))
+            .collect();
         for p in &g.paths {
+            let path_regex = glob_to_regex(p).ok();
+            let kept = tagged
+                .iter()
+                .find(|r| r.path_regex == path_regex)
+                .or(tagged.first())
+                .map(|r| r.rules.clone())
+                .unwrap_or_default();
             out.push(CreationRule {
-                path_regex: glob_to_regex(p).ok(),
+                path_regex,
                 age: klavo.recipients(&g.name),
                 other_keys: false,
-                rules: kept.clone(),
+                rules: kept,
                 group: Some(g.name.clone()),
             });
         }
@@ -480,7 +493,7 @@ impl SopsYaml {
     /// checked before it's returned.
     pub fn with_klavo(&self, klavo: &Klavo) -> Result<String, Error> {
         klavo.validate()?;
-        let generated = generated_keeping(klavo, &self.rules);
+        let generated = generated_keeping(klavo, self.klavo.as_ref(), &self.rules);
         let out = if self.is_blank() {
             let mut lines = klavo_lines(klavo);
             lines.push(String::new());

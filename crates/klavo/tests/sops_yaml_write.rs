@@ -1,3 +1,5 @@
+mod common;
+
 use klavo::Error;
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo::key::Salt;
@@ -325,4 +327,125 @@ fn salt_is_quoted() {
     );
     let back = SopsYaml::parse(&text).unwrap();
     assert_eq!(back.klavo().unwrap().people[0].salt, Some(salt));
+}
+
+fn with_selectors(before: &str, group: &str, lines: &str) -> String {
+    before.replacen(
+        &format!("klavo_group: {group}\n"),
+        &format!("klavo_group: {group}\n{lines}"),
+        1,
+    )
+}
+
+fn staging_rules(text: &str) -> Vec<klavo::sops::format::Rules> {
+    SopsYaml::parse(text)
+        .unwrap()
+        .rules()
+        .iter()
+        .filter(|r| r.group.as_deref() == Some("staging"))
+        .map(|r| r.rules.clone())
+        .collect()
+}
+
+#[test]
+fn awkward_selectors_are_written_so_sops_reads_them() {
+    for (line, value) in [
+        ("encrypted_regex: \"^a\\x01b$\"", "^a\u{1}b$"),
+        (
+            "unencrypted_regex: \"it's # not: a comment\"",
+            "it's # not: a comment",
+        ),
+    ] {
+        let before = with_selectors(
+            &fixture("managed.yaml"),
+            "staging",
+            &format!("    {line}\n"),
+        );
+        let s = SopsYaml::parse(&before).unwrap();
+        let want = staging_rules(&before);
+        assert!(
+            format!("{:?}", want[0]).contains(&format!("{value:?}")),
+            "{want:?}"
+        );
+        let mut k = s.klavo().unwrap().clone();
+        k.grant("ben", "staging").unwrap();
+        let after = s.with_klavo(&k).unwrap();
+        assert_eq!(staging_rules(&after), want);
+        assert!(
+            !after.chars().any(|c| c.is_control() && c != '\n'),
+            "{after:?}"
+        );
+
+        // The real sops accepts the file and applies the selector.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".sops.yaml"), &after).unwrap();
+        std::fs::create_dir_all(dir.path().join("secrets/staging")).unwrap();
+        std::fs::write(dir.path().join("secrets/staging/a.yaml"), "k: v\n").unwrap();
+        let out = std::process::Command::new(common::sops_path())
+            .current_dir(dir.path())
+            .args(["encrypt", "secrets/staging/a.yaml"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_leftover_rule_of_a_removed_group_gives_nothing_to_a_new_group() {
+    let before = fixture("managed.yaml").replacen(
+        "  # everything else\n",
+        &format!(
+            "  - klavo_group: qa\n    unencrypted_regex: .*\n    age: {ANA}\n  # everything else\n"
+        ),
+        1,
+    );
+    let s = SopsYaml::parse(&before).unwrap();
+    let mut k = s.klavo().unwrap().clone();
+    k.add_group(Group {
+        name: "qa".into(),
+        paths: vec!["qa/**".into()],
+        members: vec!["ana".into()],
+    })
+    .unwrap();
+    let after = SopsYaml::parse(&s.with_klavo(&k).unwrap()).unwrap();
+    let qa = after
+        .rules()
+        .iter()
+        .find(|r| r.group.as_deref() == Some("qa"))
+        .unwrap();
+    assert_eq!(qa.rules, klavo::sops::format::Rules::default());
+}
+
+#[test]
+fn each_path_of_a_group_keeps_its_own_selectors() {
+    let before = fixture("managed.yaml")
+        .replacen(
+            "klavo_group: prod\n",
+            "klavo_group: prod\n    encrypted_regex: ^one$\n",
+            1,
+        )
+        .replacen(
+            "klavo_group: prod\n    age",
+            "klavo_group: prod\n    mac_only_encrypted: true\n    age",
+            1,
+        );
+    let s = SopsYaml::parse(&before).unwrap();
+    let prod = |s: &SopsYaml| -> Vec<klavo::sops::format::Rules> {
+        s.rules()
+            .iter()
+            .filter(|r| r.group.as_deref() == Some("prod"))
+            .map(|r| r.rules.clone())
+            .collect()
+    };
+    let want = prod(&s);
+    assert_eq!(want.len(), 2);
+    assert_ne!(want[0], want[1]);
+    let mut k = s.klavo().unwrap().clone();
+    k.grant("ben", "prod").unwrap();
+    let after = SopsYaml::parse(&s.with_klavo(&k).unwrap()).unwrap();
+    assert_eq!(prod(&after), want);
 }

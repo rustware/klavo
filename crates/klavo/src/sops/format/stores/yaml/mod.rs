@@ -5,7 +5,7 @@ mod emit;
 mod parse;
 mod resolve;
 
-pub(crate) use emit::emit;
+pub(crate) use emit::{double_quoted, emit};
 pub(crate) use parse::MAX_DEPTH;
 pub(crate) use parse::parse;
 
