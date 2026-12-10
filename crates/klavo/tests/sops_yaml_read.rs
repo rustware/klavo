@@ -246,3 +246,114 @@ fn line_breaks_sops_reads_are_refused() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn hand_edited_rules_are_named() {
+    let text = fixture("managed.yaml");
+    assert!(
+        SopsYaml::parse(&text)
+            .unwrap()
+            .hand_edited_groups()
+            .is_empty()
+    );
+
+    let edited = text.replacen(
+        "      age1rm2z6mgea80pcsmw8rxh6yhefltseecr3v39lstv9u8u5vrumvhssw4mgl\n",
+        &format!(
+            "      age1rm2z6mgea80pcsmw8rxh6yhefltseecr3v39lstv9u8u5vrumvhssw4mgl,\n      {BEN}\n"
+        ),
+        1,
+    );
+    assert_ne!(edited, text);
+    assert_eq!(
+        SopsYaml::parse(&edited).unwrap().hand_edited_groups(),
+        ["staging"]
+    );
+
+    let selector = text.replacen(
+        "klavo_group: staging\n",
+        "klavo_group: staging\n    encrypted_regex: ^x$\n",
+        1,
+    );
+    assert!(
+        SopsYaml::parse(&selector)
+            .unwrap()
+            .hand_edited_groups()
+            .is_empty()
+    );
+}
+
+#[test]
+fn hand_edited_rules_cover_count_order_and_unknown_groups() {
+    let text = fixture("managed.yaml");
+    // A rule of prod's missing.
+    let fewer = text.replacen(
+        "  - path_regex: '^deploy[/\\\\]prod[/\\\\][^/\\\\]*\\.yaml$'\n    klavo_group: prod\n    age: age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw\n",
+        "",
+        1,
+    );
+    assert_ne!(fewer, text);
+    assert_eq!(
+        SopsYaml::parse(&fewer).unwrap().hand_edited_groups(),
+        ["prod"]
+    );
+    // An untagged rule above a tagged one.
+    let late = text.replacen(
+        "creation_rules:\n",
+        &format!("creation_rules:\n  - age: {OTHER}\n"),
+        1,
+    );
+    assert_eq!(
+        SopsYaml::parse(&late).unwrap().hand_edited_groups(),
+        ["staging", "prod"]
+    );
+    // A tagged rule of a group that doesn't exist.
+    let unknown = text.replacen(
+        "  # everything else\n",
+        &format!("  - klavo_group: gone\n    age: {OTHER}\n  # everything else\n"),
+        1,
+    );
+    assert_eq!(
+        SopsYaml::parse(&unknown).unwrap().hand_edited_groups(),
+        ["gone"]
+    );
+}
+
+#[test]
+fn klavo_changes_keep_a_groups_custom_rules() {
+    let before = fixture("managed.yaml").replacen(
+        "klavo_group: staging\n",
+        "klavo_group: staging\n    encrypted_regex: ^(data|stringData)$\n    mac_only_encrypted: true\n",
+        1,
+    );
+    let s = SopsYaml::parse(&before).unwrap();
+    assert!(s.hand_edited_groups().is_empty());
+    let mut k = s.klavo().unwrap().clone();
+    k.grant("ben", "staging").unwrap();
+    k.add_group(klavo::config::Group {
+        name: "qa".into(),
+        paths: vec!["qa/**".into()],
+        members: vec!["ana".into()],
+    })
+    .unwrap();
+    let after = s.with_klavo(&k).unwrap();
+    let new = SopsYaml::parse(&after).unwrap();
+    let rule = |g: &str| {
+        new.rules()
+            .iter()
+            .find(|r| r.group.as_deref() == Some(g))
+            .unwrap()
+    };
+    assert_eq!(
+        rule("staging").rules,
+        klavo::sops::format::Rules {
+            encrypted_regex: Some("^(data|stringData)$".into()),
+            mac_only_encrypted: true,
+            ..Default::default()
+        }
+    );
+    assert!(rule("staging").age.contains(&BEN.to_string()));
+    assert_eq!(rule("qa").rules, klavo::sops::format::Rules::default());
+    assert!(new.hand_edited_groups().is_empty());
+    assert!(new.generated_up_to_date());
+}

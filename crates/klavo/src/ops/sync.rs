@@ -219,6 +219,8 @@ fn non_age(unchecked_syntax: bool) -> String {
 
 const RULES_UNCHECKABLE: &str = "its encryption rules differ from its group's, and Klavo can't check what new rules would expose in an INI or binary file: re-encrypt it with `sops` by hand, or move it out of the group's paths";
 
+const OTHER_RULE_FIRST: &str = "the first creation rule in .sops.yaml that matches it isn't its group's, so sops would encrypt it with that rule: move that rule below Klavo's rules, or move the file out of the group's paths";
+
 const NOT_AN_AGE_KEY: &str = "it lists a recipient that isn't a valid age key: fix or remove it with `sops`, then run `klavo sync` again";
 
 const NOT_MINE: &str =
@@ -550,6 +552,10 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
             }
             FileState::NonAge { unchecked_syntax } if f.group.is_some() => {
                 out.blocked.push((path, non_age(unchecked_syntax)));
+                continue;
+            }
+            FileState::NotManaged if f.group.is_some() => {
+                out.blocked.push((path, again(OTHER_RULE_FIRST)));
                 continue;
             }
             FileState::Refused { reason } => {

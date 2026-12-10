@@ -258,14 +258,25 @@ fn klavo_section(node: &Node, overlaps: bool) -> Result<Klavo, Error> {
 
 /// The rules Klavo generates for its groups: one per group path, in order.
 pub fn generated_rules(klavo: &Klavo) -> Vec<CreationRule> {
+    generated_keeping(klavo, &[])
+}
+
+/// [`generated_rules`], where a group that has a tagged rule among `current`
+/// keeps that rule's encryption selectors and `mac_only_encrypted`.
+fn generated_keeping(klavo: &Klavo, current: &[CreationRule]) -> Vec<CreationRule> {
     let mut out = Vec::new();
     for g in &klavo.groups {
+        let kept = current
+            .iter()
+            .find(|r| r.group.as_deref() == Some(g.name.as_str()))
+            .map(|r| r.rules.clone())
+            .unwrap_or_default();
         for p in &g.paths {
             out.push(CreationRule {
                 path_regex: glob_to_regex(p).ok(),
                 age: klavo.recipients(&g.name),
                 other_keys: false,
-                rules: Rules::default(),
+                rules: kept.clone(),
                 group: Some(g.name.clone()),
             });
         }
@@ -365,16 +376,65 @@ impl SopsYaml {
         Ok(None)
     }
 
-    /// Whether the rules tagged with a group are exactly the ones Klavo
-    /// would generate, and come before every other rule.
+    /// Whether the rules tagged with a group are the ones Klavo would
+    /// generate, apart from the encryption selectors a team may set, and come
+    /// before every other rule.
     pub fn generated_up_to_date(&self) -> bool {
         let tagged = self.rules.iter().take_while(|r| r.group.is_some()).count();
         if self.rules[tagged..].iter().any(|r| r.group.is_some()) {
             return false;
         }
         let expected = self.klavo.as_ref().map(generated_rules).unwrap_or_default();
-        self.rules[..tagged] == expected[..]
+        tagged == expected.len() && self.rules[..tagged].iter().zip(&expected).all(same_keys)
     }
+
+    /// The groups whose tagged rules aren't what Klavo generates for them,
+    /// the encryption selectors apart (teams may set those): a different
+    /// path, recipient list or number of rules, or a tagged rule after an
+    /// untagged one. Then the names of tagged rules for groups that don't
+    /// exist. Plain `sops` would encrypt new files differently.
+    pub fn hand_edited_groups(&self) -> Vec<String> {
+        let Some(klavo) = &self.klavo else {
+            return Vec::new();
+        };
+        let expected = generated_rules(klavo);
+        let first_untagged = self.rules.iter().position(|r| r.group.is_none());
+        let mut out = Vec::new();
+        for g in &klavo.groups {
+            let name = Some(g.name.as_str());
+            let want = expected.iter().filter(|r| r.group.as_deref() == name);
+            let have = || {
+                self.rules
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, r)| r.group.as_deref() == name)
+            };
+            let late = have().any(|(i, _)| first_untagged.is_some_and(|u| i > u));
+            let same = have().count() == want.clone().count()
+                && have().map(|(_, r)| r).zip(want).all(same_keys);
+            if late || !same {
+                out.push(g.name.clone());
+            }
+        }
+        for r in &self.rules {
+            if let Some(g) = &r.group
+                && !klavo.groups.iter().any(|k| &k.name == g)
+                && !out.contains(g)
+            {
+                out.push(g.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Whether two rules have the same path, recipients and group: everything
+/// but the encryption selectors.
+fn same_keys((a, b): (&CreationRule, &CreationRule)) -> bool {
+    a.path_regex == b.path_regex
+        && a.age == b.age
+        && a.other_keys == b.other_keys
+        && a.group == b.group
 }
 
 fn check(reason: impl Into<String>) -> Error {
@@ -420,7 +480,7 @@ impl SopsYaml {
     /// checked before it's returned.
     pub fn with_klavo(&self, klavo: &Klavo) -> Result<String, Error> {
         klavo.validate()?;
-        let generated = generated_rules(klavo);
+        let generated = generated_keeping(klavo, &self.rules);
         let out = if self.is_blank() {
             let mut lines = klavo_lines(klavo);
             lines.push(String::new());
@@ -448,7 +508,7 @@ impl SopsYaml {
         if others(&new.tree) != others(&self.tree) {
             return Err(check("other settings in the file would change"));
         }
-        if !new.generated_up_to_date() {
+        if !new.generated_up_to_date() || new.rules[..generated.len()] != generated[..] {
             return Err(check("the generated rules didn't come out as intended"));
         }
         Ok(out)

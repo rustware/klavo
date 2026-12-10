@@ -1541,3 +1541,24 @@ fn onboard_help_offers_a_new_key() {
         out.stdout
     );
 }
+
+#[test]
+fn status_says_which_rules_were_edited_by_hand() {
+    let fx = Fx::with_config(|text| {
+        let rules = text.find("creation_rules:").unwrap();
+        let tag = rules + text[rules..].find("klavo_group: staging").unwrap();
+        let end = tag
+            + text[tag..]
+                .find("\n  - ")
+                .unwrap_or(text.trim_end().len() - tag);
+        let key = Identity::generate().to_public().to_string();
+        format!("{},\n      {key}{}", &text[..end], &text[end..])
+    });
+    let out = fx.klavo(&["status"]);
+    assert!(
+        out.stdout
+            .contains("Klavo's creation rules for staging in .sops.yaml were edited by hand"),
+        "{}",
+        out.all()
+    );
+}

@@ -264,6 +264,11 @@ fn file_line(f: &SecretFile) -> String {
             let keys: Vec<String> = keys.iter().map(|k| clean_line(k).into_owned()).collect();
             let _ = write!(line, ": {}", keys.join(", "));
         }
+        FileState::NotManaged if f.group.is_some() => {
+            line.push_str(
+                ": the first creation rule that matches it in .sops.yaml isn't its group's",
+            );
+        }
         FileState::Unreadable { reason } | FileState::Refused { reason } => {
             let _ = write!(line, ": {}", clean_line(reason));
         }
@@ -335,6 +340,13 @@ pub fn status(s: &Status, you: &str) -> String {
             } else {
                 "aren't"
             },
+        );
+    }
+    if !s.edited_rules.is_empty() {
+        let _ = writeln!(
+            out,
+            "Klavo's creation rules for {} in .sops.yaml were edited by hand: they don't list their group's keys and paths, so plain `sops` would encrypt new files differently. Check who changed them; Klavo writes them again with its next change to .sops.yaml.",
+            and_list(&s.edited_rules)
         );
     }
     if s.files.iter().any(|f| {

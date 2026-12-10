@@ -25,6 +25,7 @@ const TEXT_LIMIT: usize = 4096;
 
 /// What the view found when it looked at the repository.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // one value, held while the view is open
 pub enum Loaded {
     Ready(Status),
     NoSopsYaml,

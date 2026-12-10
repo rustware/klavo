@@ -23,6 +23,9 @@ pub struct Status {
     pub unproven: Vec<String>,
     /// Creation rules in `.sops.yaml` that Klavo doesn't manage.
     pub unmanaged_rules: usize,
+    /// Groups whose creation rules in `.sops.yaml` were edited by hand in
+    /// their keys or paths, so plain `sops` would encrypt differently.
+    pub edited_rules: Vec<String>,
     pub files: Vec<SecretFile>,
 }
 
@@ -58,6 +61,7 @@ pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
         unproven: klavo.unproven(),
         klavo,
         unmanaged_rules,
+        edited_rules: cfg.hand_edited_groups(),
         files,
     })
 }

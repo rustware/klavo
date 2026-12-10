@@ -56,6 +56,7 @@ pub fn status_with(people: &[&str], files: Vec<SecretFile>) -> Status {
         },
         unproven: Vec::new(),
         unmanaged_rules: 0,
+        edited_rules: Vec::new(),
         files,
     }
 }

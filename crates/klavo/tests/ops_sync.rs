@@ -327,6 +327,61 @@ fn status_counts() {
 }
 
 #[test]
+fn status_reports_hand_edited_rules() {
+    let fx = Fx::new(&["ana", "ci"]);
+    let config = fx.read(".sops.yaml");
+    let stranger = fx.key_of("stranger");
+    let ci = fx.key_of("ci");
+    let (head, rules) = config.split_once("creation_rules:").unwrap();
+    let edited = format!(
+        "{head}creation_rules:{}",
+        rules.replacen(&ci, &format!("{ci},\n      {stranger}"), 1)
+    );
+    assert_ne!(edited, config);
+    fx.repo.write(".sops.yaml", &edited);
+    fx.commit("edit by hand");
+
+    let (mut unlock, _) = unlock_as(1);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    assert_eq!(status.edited_rules, ["staging"]);
+}
+
+#[test]
+fn a_group_file_another_rule_claims_is_reported() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/app.yaml", &["ana", "ben"]);
+    fx.commit("file");
+    fx.write_config(&["ana"], &[]);
+    let config = fx.read(".sops.yaml");
+    let claimed = config.replacen(
+        "creation_rules:\n",
+        &format!(
+            "creation_rules:\n  - path_regex: ^secrets/staging/app\\.yaml$\n    age: {}\n",
+            fx.key_of("ana")
+        ),
+        1,
+    );
+    assert_ne!(claimed, config);
+    fx.repo.write(".sops.yaml", &claimed);
+    fx.commit("claim");
+
+    let (mut unlock, _) = unlock_as(1);
+    let plan = plan(&fx, &mut unlock);
+    let blocked = plan
+        .blocked
+        .iter()
+        .find(|(p, _)| p == "secrets/staging/app.yaml")
+        .unwrap_or_else(|| panic!("{:?}", plan.blocked));
+    assert!(
+        blocked
+            .1
+            .contains("the first creation rule in .sops.yaml that matches it isn't its group's"),
+        "{}",
+        blocked.1
+    );
+}
+
+#[test]
 fn status_without_attention() {
     let fx = Fx::new(&["ana", "ci"]);
     fx.secret("secrets/staging/ok.yaml", &["ana", "ci"]);
