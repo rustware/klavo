@@ -1,0 +1,10 @@
+---
+// Starlight's head, plus a preload for the body font so docs text doesn't wait for it,
+// and prerendering of hovered links.
+import Default from '@astrojs/starlight/components/Head.astro';
+import SpeculationRules from './SpeculationRules.astro';
+import inter from '../assets/fonts/inter-latin-wght-normal.woff2?url';
+---
+<Default />
+<link rel="preload" href={inter} as="font" type="font/woff2" crossorigin />
+<SpeculationRules />

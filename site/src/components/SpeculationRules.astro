@@ -1,0 +1,7 @@
+---
+// Chrome and Edge render a page of this site in the background once its link has been
+// hovered for a moment, so the click shows it at once. Other browsers ignore this block
+// and fall back to Astro's hover prefetch (see astro.config.mjs).
+const rules = { prerender: [{ where: { href_matches: '/*' }, eagerness: 'moderate' }] };
+---
+<script type="speculationrules" set:html={JSON.stringify(rules)} />

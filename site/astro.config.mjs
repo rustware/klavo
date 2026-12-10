@@ -11,6 +11,8 @@ export default defineConfig({
   build: { format: 'directory' },
   // The homepage relies on whitespace in white-space: pre blocks that aren't <pre>s.
   compressHTML: false,
+  // Fetch a page as soon as its link is hovered or focused, so the click feels instant.
+  prefetch: { prefetchAll: true, defaultStrategy: 'hover' },
   markdown: {
     rehypePlugins: [
       // GitHub-style `> [!NOTE]` alerts, so the docs read the same on GitHub and here.
@@ -25,6 +27,7 @@ export default defineConfig({
       description: 'Team secrets in your repo, unlocked by your fingerprint.',
       plugins: [starlightLinksValidator()],
       components: {
+        Head: './src/components/Head.astro',
         SiteTitle: './src/components/SiteTitle.astro',
         // Docs follow the system color scheme, like the homepage.
         ThemeSelect: './src/components/Empty.astro',
