@@ -254,9 +254,9 @@ klavo status
 
 Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *linked or duplicated*, *up to date*, *not managed by Klavo*, or *no group*.
 
-Exits with 3 when something needs attention: a person whose entry has no valid salt or proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
+Exits with 3 when something needs attention: a person whose entry has no valid salt or proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, is linked or duplicated, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
 
-Klavo refuses symbolic links, and two paths that are the same file on disk: such files are shown as *linked or duplicated*, and no command reads or changes them. Put the file itself in the repository, and keep one path for it. `status` also names creation rules in `.sops.yaml` that were edited by hand. They don't list their group's keys and paths, so plain `sops` would encrypt new files differently. Check who changed them. Klavo writes them again with its next change to `.sops.yaml`.
+Klavo refuses symbolic links, and two paths that are the same file on disk: such files are shown as *linked or duplicated*, and no command reads or changes them. Put the file itself in the repository, and keep one path for it. A file in a group whose first matching creation rule in `.sops.yaml` isn't its group's shows as *not managed by Klavo*, with that reason; that alone doesn't make `status` exit 3. `status` also names creation rules in `.sops.yaml` that were edited by hand. They don't list their group's keys and paths, so plain `sops` would encrypt new files differently. Check who changed them. Klavo writes them again with its next change to `.sops.yaml`.
 
 Approvals: 0.
 
@@ -293,8 +293,8 @@ Decrypts the file to a temporary copy, opens your editor, and encrypts it again 
 The editor is `$VISUAL`, else `$EDITOR`, else `vi` (`notepad` on Windows). A value with arguments, such as `code -w`, works.
 
 - The temporary copy lives in a private directory only you can read. It's overwritten and deleted on every way out: saving, an error, Ctrl-C, or a closed terminal.
-- When the editor is vim or neovim, Klavo starts it with `-n -i NONE` and turns off undo and backup files, so it keeps no swap, viminfo, undo or backup copy of the text. A neovim plugin that turns undo files back on after startup can still write undo history: check your config.
-- Other editors may keep copies. VS Code's Local History keeps every file you save, so turn it off for the temporary folder, or use another editor.
+- When the editor is vim or neovim (a `vi` that links to vim counts), Klavo starts it with `-n -i NONE` and turns off undo and backup files, so it keeps no swap, viminfo, undo or backup copy of the text. A neovim plugin that turns undo files back on after startup can still write undo history: check your config.
+- Any other editor, including a `vi` that isn't vim, gets none of these protections, and may keep copies. VS Code's Local History keeps every file you save, so turn it off for the temporary folder, or use another editor.
 - A copy left behind by a crash is removed by a later `klavo` command once it's more than a day old. Only files and folders Klavo itself made, with names that start `klavo-`, are removed, and only your own, never links or files with other links to them. So an `edit` left open for more than a day may have its temporary file removed by another `klavo` command: save within a day.
 - When you save a new file, Klavo says who it is encrypted for. `edit` refuses to save when the group's encryption rules would leave every value of the file in plain text, and tells you to check the rule in `.sops.yaml`.
 - If you change nothing, nothing is written.
