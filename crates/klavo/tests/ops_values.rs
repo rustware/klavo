@@ -838,6 +838,22 @@ fn set_never_downloads_when_refused() {
 }
 
 #[test]
+fn edit_refuses_ini_rules_that_encrypt_only_comments() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_regex: \"^[A-Z]+$\"");
+    let path = "secrets/staging/new.ini";
+    let err = save_new(&fx, path, "[s]\n; a note\nA = 1\nB = 2\n").unwrap_err();
+    match &err {
+        Error::RulesEncryptNothing { path: p, group } => {
+            assert_eq!(p, path);
+            assert_eq!(group, "staging");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!fx.repo.path().join(path).exists());
+}
+
+#[test]
 fn edit_saves_ini_through_sops() {
     let fx = Fx::new();
     let path = "secrets/staging/app.ini";

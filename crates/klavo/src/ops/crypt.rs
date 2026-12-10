@@ -295,9 +295,9 @@ pub(super) fn encrypts_nothing(
             };
             Ok(has_value && !holds(&out.tree, &|s| matches!(s, Scalar::Str(v) if is_enc(v))))
         }
-        Format::Ini => {
-            Ok(ini_has_value(plain) && !before_sops_section(out).contains("ENC[AES256_GCM,"))
-        }
+        // Encrypted comments don't count: only key lines do.
+        Format::Ini => Ok(ini_values(plain).any(|v| !matches!(v, "" | "\"\"" | "''"))
+            && !ini_values(before_sops_section(out)).any(is_enc)),
         Format::Binary => Ok(false),
     }
 }
@@ -313,18 +313,18 @@ fn holds(node: &Node, wanted: &dyn Fn(&Scalar) -> bool) -> bool {
     }
 }
 
-/// Whether an INI text has a key with a non-empty value.
-fn ini_has_value(plain: &str) -> bool {
-    plain.lines().any(|line| {
+/// The values of an INI text's key lines, trimmed: what follows the first
+/// `=` or `:` of each line that isn't blank, a comment or a `[section]`.
+fn ini_values(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(|line| {
         let line = line.trim();
         if line.is_empty()
             || line.starts_with(['#', ';'])
             || (line.starts_with('[') && line.ends_with(']'))
         {
-            return false;
+            return None;
         }
-        line.find(['=', ':'])
-            .is_some_and(|at| !matches!(line[at + 1..].trim(), "" | "\"\"" | "''"))
+        line.find(['=', ':']).map(|at| line[at + 1..].trim())
     })
 }
 
@@ -457,6 +457,12 @@ mod tests {
         let meta = "\n[sops]\nmac = E\nlastmodified = x\nversion = 3.13.3\n";
         assert!(ini(&format!("[s]\nA = 1\n{meta}")).unwrap());
         assert!(!ini(&format!("[s]\nA = {E}\n{meta}")).unwrap());
+        // An encrypted comment isn't an encrypted value.
+        let commented = |out: &str| {
+            encrypts_nothing("s/a.ini", Format::Ini, "[s]\n; note\nA = 1\n", out).unwrap()
+        };
+        assert!(commented(&format!("[s]\n; {C}\nA = 1\n{meta}")));
+        assert!(!commented(&format!("[s]\n; {C}\nA = {E}\n{meta}")));
     }
 
     #[test]
