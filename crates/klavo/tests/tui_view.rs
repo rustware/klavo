@@ -222,7 +222,10 @@ fn repo_text_is_cleaned_and_cut() {
     );
     let a = App::new("re\x1bpo".into(), "y".into(), Loaded::Ready(s), true);
     let lines = render(&a, 100, 30);
-    assert!(lines.iter().all(|l| !l.contains('\x1b')));
+    let t = lines.join("\n");
+    assert!(t.contains("Klavo · re\\u{1B}po"), "{t}");
+    assert!(t.contains("ev\\u{1B}[31mil"), "{t}");
+    assert!(!t.contains('\x1b'));
     let l = line_with(&lines, "aaaa");
     let after = l.trim_start_matches(|c| c != 'a').trim_start_matches('a');
     assert!(after.starts_with('…'), "{l}");
@@ -264,15 +267,23 @@ fn selection_stays_visible() {
 fn help_lists_every_key() {
     let mut a = app();
     a.key(key('?'));
-    let lines = render(&a, 100, 30);
-    for k in "owagdsecvnrq".chars() {
-        assert!(
-            lines.iter().any(|l| l.contains(&format!("{k}  "))),
-            "no help for {k}:\n{}",
-            lines.join("\n")
-        );
+    let t = text(&a, 100, 30);
+    for want in [
+        "o   onboard: klavo onboard",
+        "w   whoami: klavo whoami",
+        "a   add: klavo add",
+        "g   groups: klavo grant / klavo revoke",
+        "d   remove: klavo remove",
+        "s   sync: klavo sync",
+        "e   edit: klavo edit",
+        "c   create: klavo edit",
+        "v   set: klavo set",
+        "n   new group: klavo group add",
+        "r   reload: ",
+        "q   quit",
+    ] {
+        assert!(t.contains(want), "no help line {want:?}:\n{t}");
     }
-    assert!(line_with(&lines, "groups:").contains("klavo grant / klavo revoke"));
 }
 
 #[test]
@@ -329,4 +340,79 @@ fn no_sops_yaml_and_failed_screens() {
     assert!(t.contains("Fix it."), "{t}");
     assert!(!t.contains('\x1b'), "{t}");
     assert!(t.contains("Press r to try again, or q to quit."), "{t}");
+}
+
+fn three_group_app() -> App {
+    let mut s = status_with(&["ana", "bob"], two_files());
+    s.klavo.groups.push(Group {
+        name: "staging".into(),
+        paths: vec!["stg/*".into()],
+        members: vec!["bob".into()],
+    });
+    s.me = Some(klavo::unlock::Me {
+        name: Some("ana".into()),
+        key: klavo::key::FoundKey {
+            agent: 0,
+            key: klavo::agent::AgentKey {
+                blob: Vec::new(),
+                comment: String::new(),
+            },
+        },
+    });
+    App::new("repo".into(), "ana".into(), Loaded::Ready(s), false)
+}
+
+#[test]
+fn names_survive_a_small_window_with_many_groups() {
+    let lines = render(&three_group_app(), 80, 24);
+    let t = lines.join("\n");
+    assert!(t.contains("ana (you)"), "{t}");
+    assert!(t.contains("bob"), "{t}");
+    assert!(t.contains("ci "), "{t}");
+    // The members pane ends where the secrets pane begins: nothing spills.
+    let row = line_with(&lines, "ana (you)");
+    let split = row.find("││").unwrap_or_else(|| panic!("{t}"));
+    assert!(row[..split].contains("person"), "{t}");
+    assert_eq!(row.chars().count(), 80);
+}
+
+#[test]
+fn both_selections_are_marked() {
+    use ratatui::style::Modifier;
+    let mut a = app();
+    assert_eq!((a.member_selected(), a.file_selected()), (Some(0), Some(0)));
+    a.key(code(KeyCode::Down));
+    a.key(code(KeyCode::Tab));
+    assert_eq!((a.member_selected(), a.file_selected()), (Some(1), Some(0)));
+    let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| draw(f, &a)).unwrap();
+    let buf = term.backend().buffer();
+    let find = |word: &str| {
+        (0..30u16)
+            .flat_map(|y| (0..100u16).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                let s: String = (x..x + word.len() as u16)
+                    .filter(|x| *x < 100)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                s == word
+            })
+            .unwrap()
+    };
+    let bob = find("bob");
+    assert!(buf[bob].modifier.contains(Modifier::UNDERLINED));
+    let ana = find("ana");
+    assert!(!buf[ana].modifier.contains(Modifier::UNDERLINED));
+    let file = find("secrets/a.yaml");
+    assert!(buf[file].modifier.contains(Modifier::REVERSED));
+    let t = text(&a, 100, 30);
+    assert!(t.contains("▸ Secrets") && !t.contains("▸ People"), "{t}");
+    let empty = App::new(
+        "r".into(),
+        "y".into(),
+        Loaded::Ready(status_with(&[], Vec::new())),
+        false,
+    );
+    assert_eq!(empty.file_selected(), None);
+    assert_eq!(empty.member_selected(), Some(0)); // the machine `ci`
 }

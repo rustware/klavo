@@ -190,7 +190,7 @@ fn offset_for(selected: usize, len: usize, rows: usize) -> usize {
 
 fn pane<'a>(title: &'a str, focused: bool, look: &Look) -> Block<'a> {
     let title = if focused {
-        Line::styled(title, Modifier::BOLD)
+        Line::styled(format!("▸ {title}"), Modifier::BOLD)
     } else {
         Line::from(title)
     };
@@ -198,6 +198,11 @@ fn pane<'a>(title: &'a str, focused: bool, look: &Look) -> Block<'a> {
         .title(title)
         .border_style(look.border(focused))
 }
+
+/// The widest a tick column is; its header is cut to fit.
+const TICK_WIDTH: usize = 3;
+/// The narrowest the name column is drawn before groups make way for it.
+const NAME_MIN: usize = 12;
 
 fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     let focused = app.focus() == Focus::Members;
@@ -207,10 +212,20 @@ fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     let members = app.members();
 
     let kind_w = "machine".len();
-    let group_ws: Vec<usize> = groups.iter().map(|g| width(g).clamp(1, 12)).collect();
-    let spacing = 1 + group_ws.len() + 1;
-    let name_w = (inner.width as usize)
-        .saturating_sub(kind_w + group_ws.iter().sum::<usize>() + spacing)
+    let avail = usize::from(inner.width);
+    // Name and kind, one gap; each group takes its own gap and a tick column.
+    let shown = avail
+        .saturating_sub(NAME_MIN + kind_w + 1)
+        .checked_div(TICK_WIDTH + 1)
+        .unwrap_or(0)
+        .min(groups.len());
+    let group_ws: Vec<usize> = groups[..shown]
+        .iter()
+        .map(|g| width(g).clamp(1, TICK_WIDTH))
+        .collect();
+    let gaps = 1 + shown;
+    let name_w = avail
+        .saturating_sub(kind_w + group_ws.iter().sum::<usize>() + gaps)
         .max(1);
     let mut widths = vec![name_w, kind_w];
     widths.extend(&group_ws);
@@ -225,20 +240,27 @@ fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     let rows: Vec<Row> = members
         .iter()
         .map(|m| {
-            let mut name = m.name.clone();
+            let mut suffix = String::new();
             if m.me {
-                name.push_str(" (you)");
+                suffix.push_str(" (you)");
             }
             if m.unproven {
-                name.push_str(" (needs onboard)");
+                suffix.push_str(" (needs onboard)");
             }
+            // Cut the name, not the markers, unless there is no room for both.
+            let name = if width(&suffix) + 4 <= name_w {
+                format!("{}{suffix}", cut(&m.name, name_w - width(&suffix)))
+            } else {
+                cut(&format!("{}{suffix}", m.name), name_w)
+            };
             let mut cells = vec![
-                Cell::from(cut(&name, name_w)),
+                Cell::from(name),
                 Cell::from(if m.machine { "machine" } else { "person" }),
             ];
             cells.extend(
                 m.groups
                     .iter()
+                    .take(shown)
                     .map(|on| Cell::from(if *on { "✓" } else { "" })),
             );
             Row::new(cells)
@@ -247,9 +269,9 @@ fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     let table = Table::new(rows, widths.iter().map(|w| Constraint::Length(*w as u16)))
         .header(Row::new(head).style(Modifier::BOLD))
         .block(block)
-        .row_highlight_style(SELECTED);
-    let visible = (inner.height as usize).saturating_sub(1);
-    let mut state = table_state(app, focused, members.len(), visible);
+        .row_highlight_style(highlight(focused));
+    let visible = usize::from(inner.height).saturating_sub(1);
+    let mut state = table_state(app.member_selected(), members.len(), visible);
     frame.render_stateful_widget(table, area, &mut state);
 }
 
@@ -274,7 +296,7 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
         .max()
         .unwrap_or(5)
         .min(24);
-    let path_w = (inner.width as usize)
+    let path_w = usize::from(inner.width)
         .saturating_sub(group_w + state_w + 2)
         .max(1);
 
@@ -294,20 +316,32 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     )
     .header(Row::new(["Path", "Group", "State"]).style(Modifier::BOLD))
     .block(block)
-    .row_highlight_style(SELECTED);
-    let visible = (inner.height as usize).saturating_sub(1);
-    let mut state = table_state(app, focused, files.len(), visible);
+    .row_highlight_style(highlight(focused));
+    let visible = usize::from(inner.height).saturating_sub(1);
+    let mut state = table_state(app.file_selected(), files.len(), visible);
     frame.render_stateful_widget(table, area, &mut state);
 }
 
-fn table_state(app: &App, focused: bool, len: usize, visible: usize) -> TableState {
-    if !focused || len == 0 {
-        return TableState::default();
+/// The focused pane's row is inverted; the other pane's selected row, which
+/// `e`, `v`, `g` and `d` still act on, is underlined.
+fn highlight(focused: bool) -> Style {
+    if focused {
+        SELECTED
+    } else {
+        Style::new().add_modifier(Modifier::UNDERLINED)
     }
-    let selected = app.selected().min(len - 1);
-    TableState::default()
-        .with_offset(offset_for(selected, len, visible))
-        .with_selected(Some(selected))
+}
+
+fn table_state(selected: Option<usize>, len: usize, visible: usize) -> TableState {
+    match selected {
+        Some(s) if len > 0 => {
+            let s = s.min(len - 1);
+            TableState::default()
+                .with_offset(offset_for(s, len, visible))
+                .with_selected(Some(s))
+        }
+        _ => TableState::default(),
+    }
 }
 
 /// How many lines text of these widths takes once wrapped to `inner` columns.

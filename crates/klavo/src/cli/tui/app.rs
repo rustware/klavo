@@ -330,6 +330,16 @@ impl App {
         }
     }
 
+    /// The selected person or machine, `None` when there are none.
+    pub fn member_selected(&self) -> Option<usize> {
+        (!self.member_names().is_empty()).then_some(self.member_sel)
+    }
+
+    /// The selected file, `None` when there are none.
+    pub fn file_selected(&self) -> Option<usize> {
+        (!self.file_paths().is_empty()).then_some(self.file_sel)
+    }
+
     pub fn dialog(&self) -> Option<&Dialog> {
         self.dialog.as_ref()
     }
