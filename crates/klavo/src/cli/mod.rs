@@ -5,6 +5,7 @@ pub mod editor;
 pub mod prompt;
 pub mod render;
 pub mod signals;
+pub mod tui;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};

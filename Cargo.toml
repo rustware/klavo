@@ -22,6 +22,7 @@ crossterm = { version = "0.29", default-features = false, features = ["bracketed
 hkdf = "0.12"
 home = "0.5"
 rand = "0.8"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 regex = "1"
 regex-automata = "0.4"
 # The ring provider is handed to ureq; roots come from the operating system.
