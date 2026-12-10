@@ -80,6 +80,14 @@ klavo run -- npm run dev
 
 Klavo asks for one approval, decrypts the secrets you can read, and starts your command with them as environment variables. Nothing is written to disk. See [Running your app](run.md) for the details.
 
+## See it all at once
+
+```sh
+klavo
+```
+
+`klavo` alone opens the full-screen view: the people, the groups and every secret file, with a key for each command.
+
 ## Next
 
 - Invite your team: [Working as a team](team.md).

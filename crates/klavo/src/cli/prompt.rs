@@ -230,7 +230,7 @@ fn terminal_ready(_timeout: Duration) -> Result<bool, Error> {
 
 /// Whether an event can be read within `timeout`. On Unix the terminal is
 /// checked before every call into crossterm; see [`wait_steps`].
-fn wait_event(timeout: Duration) -> Result<bool, Error> {
+pub(crate) fn wait_event(timeout: Duration) -> Result<bool, Error> {
     wait_steps(cfg!(unix), timeout, &mut terminal_ready, &mut |t| {
         event::poll(t).map_err(io_err)
     })

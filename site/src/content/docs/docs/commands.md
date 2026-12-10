@@ -25,6 +25,39 @@ Running `klavo` with no arguments opens a full-screen terminal view of people, g
 
 **Approvals** below says how many times your password manager asks you to approve.
 
+## The full-screen view
+
+```text
+klavo [--key <fingerprint>]
+```
+
+Plain `klavo` in a terminal opens a full-screen view of the repository: who you are and which password manager holds your key, the **People & machines** with a ✓ for each group they're in, and the **Secrets** with each file's group and state. A line above them says how many files need attention. When standard input, output or error isn't a terminal, `klavo` prints the help instead and exits with 0.
+
+| Key | What it does | The command it runs |
+|---|---|---|
+| `o` | Onboard yourself, into the groups you tick | `klavo onboard` |
+| `w` | Print your `whoami` line | `klavo whoami` |
+| `a` | Add someone from the line they pasted, into the groups you tick | `klavo add` |
+| `g` | Change the groups of the selected person or machine | `klavo grant`, `klavo revoke` |
+| `d` | Remove the selected person or machine, after you type `y` | `klavo remove` |
+| `s` | Re-encrypt what needs it | `klavo sync` |
+| `e` | Edit the selected file in your editor | `klavo edit` |
+| `c` | Create a file and edit it | `klavo edit` |
+| `v` | Set one value in the selected file | `klavo set` |
+| `n` | Create a group from a name and its patterns | `klavo group add` |
+| `i` | Set up Klavo, when the repository has no `.sops.yaml` | `klavo init` |
+| `r` | Look at the repository again | |
+| `?` | Show the keys | |
+| `q`, Ctrl-C | Quit | |
+
+Tab switches between the two lists, ↑ and ↓ (or `j` and `k`) move, and Esc closes a dialog. `e` and `v` act on the selected file, and `g` and `d` on the selected person or machine, whichever list you're in.
+
+Every action runs its command in the normal terminal: the view puts the full screen away, prints the command line, and runs it, so its questions, approvals and output are the command's own. Then it waits for Enter and comes back with a fresh look at the repository. A command that fails prints its error there; the view stays open. The value for `v` is typed in the view, hidden, one `•` per character, and goes straight to `klavo set`.
+
+Paths you type in the view, such as the file `c` creates, are relative to the folder that holds `.sops.yaml`.
+
+The view itself asks for no approval: it only reads `.sops.yaml` and the files. Klavo derives your key once per session, so after the first action that needs it, later actions don't ask again to derive it; quitting forgets it.
+
 ## Options every command takes
 
 ```text

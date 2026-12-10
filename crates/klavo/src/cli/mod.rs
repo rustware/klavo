@@ -246,17 +246,24 @@ pub fn main() -> i32 {
 }
 
 fn run(cli: Cli) -> Result<i32, Error> {
-    let Some(command) = cli.command else {
-        println!(
-            "The full-screen view comes in a later version. Until then, use these commands.\n"
-        );
-        let _ = Cli::command().print_help();
-        return Ok(0);
+    let command = match cli.command {
+        Some(Cmd::Completions { shell }) => {
+            clap_complete::generate(shell, &mut Cli::command(), "klavo", &mut std::io::stdout());
+            return Ok(0);
+        }
+        Some(command) => Some(command),
+        // The full-screen view needs a terminal on every stream.
+        None if std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal() =>
+        {
+            None
+        }
+        None => {
+            let _ = Cli::command().print_help();
+            return Ok(0);
+        }
     };
-    if let Cmd::Completions { shell } = command {
-        clap_complete::generate(shell, &mut Cli::command(), "klavo", &mut std::io::stdout());
-        return Ok(0);
-    }
     let cwd = std::env::current_dir().map_err(|source| Error::Io {
         path: "the current directory".into(),
         source,
@@ -289,7 +296,10 @@ fn run(cli: Cli) -> Result<i32, Error> {
         now: time::OffsetDateTime::now_utc(),
         sops: &mut sops,
     };
-    dispatch(&mut ctx, command, interactive, &cwd)
+    match command {
+        Some(command) => dispatch(&mut ctx, command, interactive, &cwd),
+        None => tui::run(&mut ctx),
+    }
 }
 
 /// The `sops` to use, saying on stderr when it has to be downloaded first.
@@ -514,19 +524,31 @@ fn group(ctx: &mut Ctx, command: GroupCmd) -> Result<i32, Error> {
 /// `status`, exiting 3 when something needs attention.
 fn status(ctx: &mut Ctx) -> Result<i32, Error> {
     let st = ops::status(ctx)?;
-    let you = you(ctx, &st);
+    let you = you(ctx, &st, false);
     print!("{}", render::status(&st, &you));
     Ok(if st.needs_attention() { 3 } else { 0 })
 }
 
-/// Who you are, for `status`: your name and key, the machine key, or why
-/// Klavo couldn't tell.
-fn you(ctx: &mut Ctx, st: &Status) -> String {
+/// Who you are, for the full-screen view: as `status` says it, and which
+/// agent holds your key.
+pub(crate) fn you_line(ctx: &mut Ctx, st: &Status) -> String {
+    you(ctx, st, true)
+}
+
+/// Who you are: your name and key, the machine key, or why Klavo couldn't
+/// tell. With `via`, also the agent that holds your key.
+fn you(ctx: &mut Ctx, st: &Status, via: bool) -> String {
     if let Some(me) = &st.me {
         let key = format!("ssh-ed25519 {}", me.key.key.fingerprint());
+        let agent = match agent_labels(ctx.unlock).get(me.key.agent) {
+            Some(label) if via => format!(" via {}", clean_line(label)),
+            _ => String::new(),
+        };
         return match &me.name {
-            Some(name) => format!("{} ({key})", clean_line(name)),
-            None => format!("not in .sops.yaml yet ({key}): run `klavo onboard` to add yourself"),
+            Some(name) => format!("{} ({key}){agent}", clean_line(name)),
+            None => {
+                format!("not in .sops.yaml yet ({key}){agent}: run `klavo onboard` to add yourself")
+            }
         };
     }
     if st.machine {

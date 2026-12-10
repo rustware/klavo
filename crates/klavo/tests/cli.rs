@@ -190,12 +190,9 @@ fn version_and_help() {
 fn no_arguments_prints_help() {
     let fx = Fx::new();
     let out = fx.klavo(&[]);
-    assert_eq!(out.code, 0);
-    assert!(
-        out.stdout
-            .contains("The full-screen view comes in a later version")
-    );
-    assert!(out.stdout.contains("completions"));
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(!out.stdout.contains("later version"), "{}", out.stdout);
+    assert!(out.stdout.contains("completions"), "{}", out.stdout);
 }
 
 #[test]
