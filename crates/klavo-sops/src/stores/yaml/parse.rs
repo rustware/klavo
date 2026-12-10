@@ -267,19 +267,21 @@ impl Builder {
                     value => entries.push(Entry::Item(value)),
                 }
             }
-            if let Some(c) = self.comments.front() {
-                if c.inline && c.line == start.line() && c.index > start.index() {
-                    let c = self.comments.pop_front().unwrap();
-                    match entries.last_mut() {
-                        // sops keeps `key: [] # note` as a comment inside the list.
-                        Some(Entry::Pair(_, Node::List(items))) if items.is_empty() => {
-                            items.push(comment(c))
-                        }
-                        _ => entries.push(Entry::Comment(Comment {
-                            text: c.text,
-                            inline: true,
-                        })),
+            if let Some(c) = self.comments.front()
+                && c.inline
+                && c.line == start.line()
+                && c.index > start.index()
+            {
+                let c = self.comments.pop_front().unwrap();
+                match entries.last_mut() {
+                    // sops keeps `key: [] # note` as a comment inside the list.
+                    Some(Entry::Pair(_, Node::List(items))) if items.is_empty() => {
+                        items.push(comment(c))
                     }
+                    _ => entries.push(Entry::Comment(Comment {
+                        text: c.text,
+                        inline: true,
+                    })),
                 }
             }
         }

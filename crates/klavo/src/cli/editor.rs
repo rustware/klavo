@@ -129,21 +129,20 @@ impl TempCopy {
 
 /// Overwrites a file with zeros, then deletes it. Best effort.
 fn wipe(path: &Path) {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.is_file() {
-            if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
-                let zeros = [0u8; 4096];
-                let mut left = meta.len();
-                while left > 0 {
-                    let n = left.min(zeros.len() as u64) as usize;
-                    if f.write_all(&zeros[..n]).is_err() {
-                        break;
-                    }
-                    left -= n as u64;
-                }
-                let _ = f.sync_all();
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.is_file()
+        && let Ok(mut f) = OpenOptions::new().write(true).open(path)
+    {
+        let zeros = [0u8; 4096];
+        let mut left = meta.len();
+        while left > 0 {
+            let n = left.min(zeros.len() as u64) as usize;
+            if f.write_all(&zeros[..n]).is_err() {
+                break;
             }
+            left -= n as u64;
         }
+        let _ = f.sync_all();
     }
     let _ = fs::remove_file(path);
 }
