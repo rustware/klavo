@@ -4,7 +4,6 @@ use crate::Error;
 use crate::agent::Agent;
 use crate::agent::discover::{Os, Unreachable, connect_all};
 use crate::config::Person;
-use crate::git::FormerMember;
 use crate::key::{
     Choice, DerivedKey, FoundKey, Salt, choose, derive, derive_checked_with, env_identities,
     sign_proof, user_config_dir, verify,
@@ -213,55 +212,6 @@ impl Unlock {
         Ok(derived)
     }
 
-    /// Your age key from before your entry got a new salt, to decrypt a
-    /// file encrypted for `recipients` that lists it and not the age key
-    /// `people` lists for you now. It is the one of the newest entry in
-    /// `former` (git's history, newest first) with your SSH key, a salt and
-    /// another age key than yours now; it is derived with that salt (one
-    /// approval the first time) and used only if it gives that entry's age
-    /// key. `None` without such an entry, when the file doesn't need it, in
-    /// machine mode, when you aren't listed, and when the derivation gives
-    /// another key. Never listed, proven or printed: it only decrypts.
-    pub fn previous_identity(
-        &mut self,
-        people: &[Person],
-        preferred: Option<&str>,
-        former: &[FormerMember],
-        recipients: &[String],
-    ) -> Result<Option<age::x25519::Identity>, Error> {
-        if self.machine {
-            return Ok(None);
-        }
-        let found = self.keys()?;
-        // Only a listed key: picking one would ask again.
-        let Ok(Choice::Listed { person, key }) = choose(&found, people, preferred) else {
-            return Ok(None);
-        };
-        let Some(current) = people.iter().find(|p| p.name == person) else {
-            return Ok(None);
-        };
-        if recipients.contains(&current.age) {
-            return Ok(None);
-        }
-        let previous = former.iter().find(|f| {
-            f.ssh.as_ref() == Some(&current.ssh) && f.salt.is_some() && f.age != current.age
-        });
-        let Some((salt, age)) = previous
-            .filter(|f| recipients.contains(&f.age))
-            .and_then(|f| f.salt.clone().map(|salt| (salt, f.age.clone())))
-        else {
-            return Ok(None);
-        };
-        let me = Me {
-            name: Some(person),
-            key,
-        };
-        // Checked against the former entry below, not against `people`.
-        let derived = self.derive(&me, &salt, &[], false)?;
-        Ok((derived.recipient == age && derived.ssh == current.ssh)
-            .then(|| derived.identity.clone()))
-    }
-
     /// The proof that your SSH key vouches for the age key `age`. The agent
     /// signs once more (one approval).
     pub fn proof(&mut self, me: &Me, age: &str) -> Result<String, Error> {
@@ -294,8 +244,6 @@ impl Unlock {
     /// default key file. A listed entry without a salt derives nothing; it
     /// is an error only when there are no environment keys. `preferred` is
     /// the fingerprint of the SSH key to use (`--key`), if one was named.
-    /// Your previous age key, for a file still encrypted only for it, is
-    /// [`Unlock::previous_identity`]'s.
     pub fn identities(
         &mut self,
         people: &[Person],

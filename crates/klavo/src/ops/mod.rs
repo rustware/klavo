@@ -5,7 +5,6 @@ mod config_change;
 mod crypt;
 mod join;
 mod manage;
-mod mine;
 pub mod run;
 mod status;
 mod sync;

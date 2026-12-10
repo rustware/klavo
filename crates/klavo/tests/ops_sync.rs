@@ -43,12 +43,16 @@ fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, Spy) {
 
 /// A person whose age key is the one their SSH key (seed) derives.
 fn person(name: &str, seed: u8) -> (Person, Identity) {
+    person_salted(name, seed, &Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap())
+}
+
+/// Like [`person`], with `salt` in the entry.
+fn person_salted(name: &str, seed: u8, salt: &Salt) -> (Person, Identity) {
     let key = seeded_key(seed);
     let (mut a, _) = agent_with(vec![key.clone()]);
-    let salt = Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap();
-    let derived = derive(&mut a, &agent_key(&key), &salt).unwrap();
+    let derived = derive(&mut a, &agent_key(&key), salt).unwrap();
     let person = Person {
-        salt: Some(salt),
+        salt: Some(salt.clone()),
         name: name.into(),
         proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,
@@ -401,6 +405,45 @@ fn plan_of_up_to_date_files_is_empty() {
     let (mut unlock, _) = unlock_as(1);
     let p = plan(&fx, &mut unlock);
     assert!(p.files.is_empty() && p.unreadable.is_empty() && p.blocked.is_empty());
+}
+
+/// Once ana's entry lists another age key, a file encrypted only for the
+/// one it listed before is unreadable to her: sync decrypts with the age
+/// key `.sops.yaml` lists now, never with one from git's history.
+#[test]
+fn sync_reads_only_with_the_listed_age_key() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/prod/a.yaml", &["ana"]);
+    fx.commit("files");
+    let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let mut k = sops.klavo().unwrap().clone();
+    k.people[0] = person_salted("ana", 1, &Salt::generate()).0;
+    fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
+    fx.commit("a new age key for ana");
+
+    let (mut unlock, calls) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.unreadable, ["secrets/prod/a.yaml"]);
+    assert!(p.files.is_empty(), "{p:?}");
+    // Only the age key ana's entry lists now.
+    assert_eq!(calls.lock().unwrap().sign, 1);
+}
+
+/// Without a change of key, a sync asks for your key once.
+#[test]
+fn sync_without_a_key_change_asks_once() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    fx.secret("secrets/prod/a.yaml", &["ana", "ben"]);
+    fx.commit("files");
+    let (mut unlock, calls) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 2, "{p:?}");
+    run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap();
+    assert_eq!(calls.lock().unwrap().sign, 1);
 }
 
 #[test]
@@ -1894,144 +1937,4 @@ fn ini_with_syntax_klavo_cant_check_is_blocked_for_that_reason() {
     assert!(reason.contains("INI syntax Klavo can't check"), "{reason}");
     assert!(!reason.contains("KMS"), "{reason}");
     assert_eq!(asked.get(), 0, "sops was asked for");
-}
-
-/// ana's age key with `salt`, as her SSH key (key 1) derives it.
-fn ana_with(salt: &Salt) -> Identity {
-    let key = seeded_key(1);
-    let (mut a, _) = agent_with(vec![key.clone()]);
-    derive(&mut a, &agent_key(&key), salt).unwrap().identity
-}
-
-/// ana's entry as `.sops.yaml` lists it now.
-fn ana_listed(fx: &Fx) -> Person {
-    let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
-    sops.klavo().unwrap().people[0].clone()
-}
-
-/// ana's files in prod, where she is the only person, re-encrypted for
-/// the age key her new entry lists, through her previous key from git's
-/// history. A plan and its apply take two approvals: the new key and the
-/// previous one.
-fn sync_after_new_key(fx: &Fx) {
-    let listed = ana_listed(fx);
-    assert_ne!(listed.age, fx.ana.age);
-    let new_id = ana_with(listed.salt.as_ref().unwrap());
-    assert_eq!(pub_of(&new_id), listed.age);
-    let (mut unlock, calls) = unlock_as(1);
-    let p = plan(fx, &mut unlock);
-    assert!(p.unreadable.is_empty(), "{p:?}");
-    assert_eq!(p.files.len(), 1, "{p:?}");
-    let f = &p.files[0];
-    assert_eq!(f.path, "secrets/prod/a.yaml");
-    assert_eq!(f.gains.len(), 1);
-    assert_eq!(f.gains[0].key, listed.age);
-    assert_eq!(f.loses.len(), 1);
-    assert_eq!(f.loses[0].key, fx.ana.age);
-    run(&fx.repo, &mut unlock, |ctx| {
-        ops::apply(ctx, &p, false, false)
-    })
-    .unwrap();
-    assert_eq!(calls.lock().unwrap().sign, 2);
-    assert_eq!(fx.plain_as("secrets/prod/a.yaml", &new_id), plain());
-    assert!(fx.locked_out("secrets/prod/a.yaml", &fx.ana_id));
-}
-
-#[test]
-fn sync_after_a_new_key_reencrypts_your_own_files() {
-    let fx = Fx::new(&["ana", "ben"]);
-    fx.secret("secrets/prod/a.yaml", &["ana"]);
-    fx.commit("files");
-    let (mut unlock, _) = unlock_as(1);
-    run(&fx.repo, &mut unlock, |ctx| {
-        ops::onboard(ctx, &[], None, false, true)
-    })
-    .unwrap();
-    sync_after_new_key(&fx);
-
-    // Once nothing is encrypted for the previous key, it isn't asked for.
-    let listed = ana_listed(&fx);
-    let new_id = ana_with(listed.salt.as_ref().unwrap());
-    let ben = fx.ben.age.clone();
-    let keys = vec![listed.age.clone()];
-    fx.repo.write(
-        "secrets/staging/b.yaml",
-        &encrypt_for_keys(Format::Yaml, SRC, &Rules::sops_default(), &keys),
-    );
-    fx.commit("a file for ana's new key");
-    let (mut unlock, calls) = unlock_as(1);
-    let p = plan(&fx, &mut unlock);
-    assert_eq!(p.files.len(), 1, "{p:?}");
-    assert_eq!(p.files[0].gains[0].key, ben);
-    run(&fx.repo, &mut unlock, |ctx| {
-        ops::apply(ctx, &p, false, false)
-    })
-    .unwrap();
-    assert_eq!(calls.lock().unwrap().sign, 1);
-    assert_eq!(fx.plain_as("secrets/staging/b.yaml", &new_id), plain());
-}
-
-/// The repair Klavo's errors recommend for an entry without a valid
-/// proof: onboarding lists a new age key, and sync still re-encrypts the
-/// files only the previous one could read.
-#[test]
-fn sync_after_onboarding_an_unproven_entry_of_yours() {
-    let fx = Fx::new(&["ana", "ben"]);
-    fx.secret("secrets/prod/a.yaml", &["ana"]);
-    fx.commit("files");
-    let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
-    let mut k = sops.klavo().unwrap().clone();
-    k.people[0].proof = None;
-    fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
-    fx.commit("ana's proof, gone");
-    let (mut unlock, _) = unlock_as(1);
-    run(&fx.repo, &mut unlock, |ctx| {
-        ops::onboard(ctx, &[], None, false, false)
-    })
-    .unwrap();
-    sync_after_new_key(&fx);
-}
-
-/// A previous entry whose salt was edited doesn't give the age key it
-/// lists: that key is never used, and the file is only unreadable.
-#[test]
-fn an_edited_previous_salt_is_not_used() {
-    let fx = Fx::new(&["ana", "ben"]);
-    fx.secret("secrets/prod/a.yaml", &["ana"]);
-    fx.commit("files");
-    let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
-    let mut k = sops.klavo().unwrap().clone();
-    k.people[0].salt = Some(Salt::generate());
-    fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
-    fx.commit("ana's salt, edited");
-    let (mut unlock, _) = unlock_as(1);
-    run(&fx.repo, &mut unlock, |ctx| {
-        ops::onboard(ctx, &[], None, false, false)
-    })
-    .unwrap();
-    assert_ne!(ana_listed(&fx).age, fx.ana.age);
-
-    let (mut unlock, calls) = unlock_as(1);
-    let p = plan(&fx, &mut unlock);
-    assert_eq!(p.unreadable, ["secrets/prod/a.yaml"]);
-    assert!(p.files.is_empty(), "{p:?}");
-    // Your key, and the edited salt's, which doesn't match.
-    assert_eq!(calls.lock().unwrap().sign, 2);
-}
-
-/// Without a change of key, a sync asks for your key once.
-#[test]
-fn sync_without_a_key_change_asks_once() {
-    let fx = Fx::new(&["ana", "ben"]);
-    fx.secret("secrets/staging/a.yaml", &["ana"]);
-    fx.secret("secrets/prod/a.yaml", &["ana", "ben"]);
-    fx.commit("files");
-    let (mut unlock, calls) = unlock_as(1);
-    let p = plan(&fx, &mut unlock);
-    assert_eq!(p.files.len(), 2, "{p:?}");
-    run(&fx.repo, &mut unlock, |ctx| {
-        ops::apply(ctx, &p, false, false)
-    })
-    .unwrap();
-    assert_eq!(calls.lock().unwrap().sign, 1);
 }

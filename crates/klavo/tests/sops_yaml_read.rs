@@ -182,7 +182,7 @@ fn malformed_salt_is_refused_by_name() {
     assert!(err.contains(&name), "{err}");
     assert!(
         err.contains(&format!(
-            "klavo.people.{name}.salt isn't a Klavo salt (22 characters of base64url): put back that line as an earlier version of .sops.yaml has it (`git log -p -- .sops.yaml` shows them), which keeps {name}'s age key; if none has it, delete the line, then {name} runs `klavo onboard` to list a new one"
+            "klavo.people.{name}.salt isn't a Klavo salt (22 characters of base64url): restore that line if you have an earlier copy of .sops.yaml (git's history may have one), which keeps {name}'s age key; otherwise delete the line, then {name} runs `klavo onboard` to list a new one"
         )),
         "{err}"
     );
