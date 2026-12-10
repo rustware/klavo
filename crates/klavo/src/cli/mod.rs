@@ -272,6 +272,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
             return Ok(0);
         }
     };
+    editor::sweep_stale(&std::env::temp_dir(), std::time::SystemTime::now());
     let cwd = std::env::current_dir().map_err(|source| Error::Io {
         path: "the current directory".into(),
         source,

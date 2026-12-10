@@ -1587,3 +1587,103 @@ fn status_says_which_rules_were_edited_by_hand() {
         out.all()
     );
 }
+
+mod editor_hardening {
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    use klavo::cli::editor::{VIM_FLAGS, editor_args, hardening_args, sweep_stale};
+
+    #[test]
+    fn vim_and_neovim_get_flags() {
+        for p in [
+            "/usr/bin/vim",
+            "/opt/x/bin/nvim",
+            "/usr/bin/vim.basic",
+            "nvim.exe",
+        ] {
+            assert_eq!(hardening_args(Path::new(p)), &VIM_FLAGS[..], "{p}");
+        }
+    }
+
+    #[test]
+    fn other_editors_get_no_flags() {
+        for p in [
+            "/bin/busybox",
+            "/usr/bin/nvi",
+            "/usr/bin/nano",
+            "/usr/bin/vi",
+            "code",
+        ] {
+            assert!(hardening_args(Path::new(p)).is_empty(), "{p}");
+        }
+    }
+
+    #[test]
+    fn editor_args_put_the_flags_before_the_users_words() {
+        let mut want: Vec<String> = VIM_FLAGS.iter().map(|s| s.to_string()).collect();
+        want.extend(["-u".to_string(), "NONE".to_string()]);
+        let got = editor_args(
+            &["vim".into(), "-u".into(), "NONE".into()],
+            Some(Path::new("/usr/bin/vim")),
+        );
+        assert_eq!(got, want);
+        assert_eq!(
+            editor_args(&["code".into(), "--wait".into()], None),
+            vec!["--wait".to_string()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vi_is_followed_to_vim() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("vim"), "").unwrap();
+        std::os::unix::fs::symlink("vim", dir.path().join("vi")).unwrap();
+        let found =
+            klavo::cli::editor::resolve_program("vi", Some(dir.path().as_os_str())).unwrap();
+        assert!(found.ends_with("vim"), "{found:?}");
+        assert!(!hardening_args(&found).is_empty());
+    }
+
+    #[test]
+    fn sweep_removes_only_stale_klavo_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("klavo-abc")).unwrap();
+        std::fs::write(dir.path().join("klavo-abc/a.env"), "K=v").unwrap();
+        std::fs::write(dir.path().join("klavo-x"), "K=v").unwrap();
+        std::fs::create_dir(dir.path().join("other")).unwrap();
+        sweep_stale(dir.path(), SystemTime::now());
+        assert!(dir.path().join("klavo-abc/a.env").exists());
+        assert!(dir.path().join("klavo-x").exists());
+        sweep_stale(
+            dir.path(),
+            SystemTime::now() + Duration::from_secs(25 * 3600),
+        );
+        assert!(!dir.path().join("klavo-abc").exists());
+        assert!(!dir.path().join("klavo-x").exists());
+        assert!(dir.path().join("other").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_leaves_links_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.txt"), "keep").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("klavo-link")).unwrap();
+        sweep_stale(
+            dir.path(),
+            SystemTime::now() + Duration::from_secs(25 * 3600),
+        );
+        assert!(
+            dir.path()
+                .join("klavo-link")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(outside.path().join("keep.txt").exists());
+    }
+}

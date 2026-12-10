@@ -1,10 +1,12 @@
 //! `klavo edit`: the decrypted text in a private temp file, the person's
 //! editor, and the temp file wiped on every way out.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use zeroize::{Zeroize, Zeroizing};
 
@@ -241,14 +243,146 @@ impl Drop for Watcher {
     }
 }
 
+/// Flags that keep vim and neovim from writing copies of the text: no swap
+/// file, no viminfo, no undo file, no backup.
+pub const VIM_FLAGS: [&str; 7] = [
+    "-n",
+    "-i",
+    "NONE",
+    "-c",
+    "silent! set noundofile",
+    "-c",
+    "set nobackup nowritebackup",
+];
+
+/// The flags to add for the editor program at `resolved`: vim's for `vim`,
+/// `vim.basic`, `vim.tiny` and `nvim`, none for anything else (a `vi` that
+/// is busybox or nvi doesn't understand them).
+pub fn hardening_args(resolved: &Path) -> &'static [&'static str] {
+    let stem = resolved
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if stem == "vim" || stem.starts_with("vim.") || stem == "nvim" {
+        &VIM_FLAGS
+    } else {
+        &[]
+    }
+}
+
+/// The program `program` runs, with links followed, so `vi` that is a link
+/// to `vim` is known as `vim`. A name with a separator is taken as it is; a
+/// bare name is looked up in `path`.
+pub fn resolve_program(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let program = crate::ops::run::program_for(program.as_ref());
+    let program = Path::new(&program);
+    let has_separator = program.components().count() > 1 || program.has_root();
+    if has_separator {
+        return fs::canonicalize(program).ok();
+    }
+    std::env::split_paths(path?)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+        .and_then(|found| fs::canonicalize(found).ok())
+}
+
+/// The arguments before the file: the hardening flags for the resolved
+/// editor, then the person's own words after the program.
+pub fn editor_args(words: &[String], resolved: Option<&Path>) -> Vec<String> {
+    let mut args: Vec<String> = resolved
+        .map(hardening_args)
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    args.extend(words.iter().skip(1).cloned());
+    args
+}
+
+/// How long a temp copy of Klavo's must sit untouched before a later run
+/// removes it as left behind by a crash.
+pub const STALE_TEMP: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Wipes and removes temp copies in `dir` that an earlier run left behind:
+/// only `klavo-*` entries of the current user, never links, and only when
+/// nothing in them changed for `STALE_TEMP`. Errors are ignored.
+pub fn sweep_stale(dir: &Path, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("klavo-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !(meta.is_file() || meta.is_dir()) || !ours(&meta) {
+            continue;
+        }
+        let mut newest = meta.modified().ok();
+        if meta.is_dir()
+            && let Ok(inside) = fs::read_dir(&path)
+        {
+            for item in inside.flatten() {
+                let modified = fs::symlink_metadata(item.path())
+                    .ok()
+                    .and_then(|m| m.modified().ok());
+                newest = newest.max(modified);
+            }
+        }
+        let stale = newest
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > STALE_TEMP);
+        if !stale {
+            continue;
+        }
+        if meta.is_file() {
+            wipe(&path);
+        } else {
+            wipe_tree(&path);
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn ours(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    meta.uid() == unsafe { libc::geteuid() }
+}
+
+#[cfg(not(unix))]
+fn ours(_: &fs::Metadata) -> bool {
+    true
+}
+
+/// Wipes every regular file below `dir`, never following links.
+fn wipe_tree(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => wipe_tree(&path),
+            Ok(m) if m.is_file() => wipe(&path),
+            _ => {}
+        }
+    }
+}
+
 /// Runs the editor with the file as its last argument and waits for it.
 fn run_editor(words: &[String], file: &Path) -> Result<(), Error> {
     let fail = |reason: &str| Error::Editor {
         cmd: clean_line(&words.join(" ")).into_owned(),
         reason: reason.into(),
     };
+    let resolved = resolve_program(&words[0], std::env::var_os("PATH").as_deref());
     let status = Command::new(crate::ops::run::program_for(words[0].as_ref()))
-        .args(&words[1..])
+        .args(editor_args(words, resolved.as_deref()))
         .arg(file)
         .status()
         .map_err(|_| fail("wasn't found or can't be run"))?;
