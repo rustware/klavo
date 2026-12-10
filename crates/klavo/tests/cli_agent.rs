@@ -249,6 +249,31 @@ fn onboard_replacing_someones_keys_warns_first() {
     );
 }
 
+/// A new age key for your own entry isn't someone else's keys replaced: no
+/// warning, and the next step is a sync on this branch.
+#[test]
+fn onboard_new_key_for_yourself_says_to_sync() {
+    let repo = TempRepo::new();
+    let ana = Person::new(repo.path(), 1);
+    ana.klavo_ok(&["init", "--name", "ana", "--no-commit"], "");
+    ana.git(&["add", "-A"]);
+    ana.git(&["commit", "-m", "klavo"]);
+    let out = ana.klavo_ok(&["onboard", "--new-key", "--no-commit"], "");
+    assert!(!out.stdout.contains("Warning"), "{}", out.stdout);
+    assert!(
+        out.stdout.starts_with("Listed a new age key for ana.\n"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.ends_with(
+            "Run `klavo sync` on this branch to re-encrypt the files for the new age key.\n"
+        ),
+        "{}",
+        out.stdout
+    );
+}
+
 /// sops's own key variables don't turn the agent off: Klavo still knows
 /// who you are from your SSH key.
 #[test]

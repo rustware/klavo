@@ -288,9 +288,11 @@ enum Entry {
 
 /// Adds you, or lists a new salt and age key for you, and puts you in
 /// `groups`. An entry that is valid and gives the age key it lists is kept,
-/// unless `new_key` asks for a new salt. Three approvals: two to derive your
-/// age key, one to sign your entry; two more when a valid entry's salt gives
-/// another age key than the one it lists.
+/// unless `new_key` asks for a new salt. Two approvals to derive your age
+/// key, and one more to sign your entry when it changes; two more before
+/// that when a valid entry's salt gives another age key than the one it
+/// lists. Your own entry with a new age key is summed up as `listed a new
+/// age key for <name>`; another SSH key's as `replaced <name>'s keys`.
 pub fn onboard(
     ctx: &mut Ctx,
     groups: &[String],
@@ -358,9 +360,16 @@ pub fn onboard(
                 salt,
                 proof,
             } => {
-                if klavo.people.iter().any(|p| p.name == name) {
+                let listed = klavo.people.iter().find(|p| p.name == name);
+                if let Some(listed) = listed {
+                    // The same SSH key: you, with a new age key.
+                    let what = if listed.ssh == ssh {
+                        format!("listed a new age key for {name}")
+                    } else {
+                        format!("replaced {name}'s keys")
+                    };
                     klavo.set_person_keys(&name, ssh, age, salt, Some(proof))?;
-                    format!("replaced {name}'s keys")
+                    what
                 } else {
                     klavo.add_person(Person {
                         name: name.clone(),

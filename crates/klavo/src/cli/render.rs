@@ -75,8 +75,10 @@ pub fn published(p: &Published) -> (String, bool) {
     (text, false)
 }
 
-/// A change to `.sops.yaml`. When `onboard` replaced someone's keys, that
-/// comes first, on its own: a default name can be a teammate's.
+/// A change to `.sops.yaml`. When `onboard` replaced someone's keys (another
+/// SSH key), that comes first, on its own: a default name can be a
+/// teammate's. When it listed a new age key for you, the files are
+/// re-encrypted next, with `klavo sync`.
 pub fn changed(c: &Changed) -> (String, bool) {
     let mut out = String::new();
     if let Some(rest) = c.summary.strip_prefix("replaced ") {
@@ -89,6 +91,11 @@ pub fn changed(c: &Changed) -> (String, bool) {
     let _ = writeln!(out, "{}", sentence(&c.summary));
     let (text, failed) = published(&c.published);
     out.push_str(&text);
+    if c.summary.starts_with("listed a new age key for ") {
+        out.push_str(
+            "Run `klavo sync` on this branch to re-encrypt the files for the new age key.\n",
+        );
+    }
     (out, failed)
 }
 

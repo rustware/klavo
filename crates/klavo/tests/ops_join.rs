@@ -527,7 +527,7 @@ fn onboard_never_adopts_a_salt_it_did_not_pick() {
         ops::onboard(ctx, &[], None, false, false)
     })
     .unwrap();
-    assert_eq!(done.summary, "replaced ana's keys");
+    assert_eq!(done.summary, "listed a new age key for ana");
     // Two to derive (checked), one to sign the entry.
     assert_eq!(calls.lock().unwrap().sign, 3);
     let k = klavo_on_disk(&repo);
@@ -563,7 +563,7 @@ fn onboard_replaces_an_entry_whose_salt_was_edited() {
         ops::onboard(ctx, &[], None, false, false)
     })
     .unwrap();
-    assert_eq!(done.summary, "replaced ana's keys");
+    assert_eq!(done.summary, "listed a new age key for ana");
     // Two with the edited salt, two with a new one, one to sign the entry.
     assert_eq!(calls.lock().unwrap().sign, 5);
     let ana = klavo_on_disk(&repo).people[0].clone();
@@ -614,7 +614,7 @@ fn onboard_new_key_rotates() {
         ops::onboard(ctx, &[], None, false, true)
     })
     .unwrap();
-    assert_eq!(done.summary, "replaced ana's keys");
+    assert_eq!(done.summary, "listed a new age key for ana");
     assert_eq!(calls.lock().unwrap().sign, 3);
     let ana = klavo_on_disk(&repo).people[0].clone();
     assert_ne!(ana.salt, Some(test_salt()));
