@@ -23,9 +23,8 @@ pub struct Me {
 /// the agent is asked to sign, which may wait for the user's approval.
 pub type SignNotice = Box<dyn FnMut(usize)>;
 
-/// Where a derivation came from: the key's agent index and blob, and the
-/// salt.
-type Source = (usize, Vec<u8>, Salt);
+/// The SSH key that derives: its agent index and blob.
+type Source = (usize, Vec<u8>);
 
 /// The agents and environment keys, and the one SSH key they allow.
 pub struct Unlock {
@@ -35,9 +34,11 @@ pub struct Unlock {
     machine: bool,
     /// Whether `SOPS_AGE_KEY` or `SOPS_AGE_KEY_FILE` is set.
     sops_env: bool,
-    /// The last derivation, with where it came from. Only one SSH key
-    /// derives per process; another salt derives again and replaces it.
-    derived: Option<(Source, DerivedKey)>,
+    /// The SSH key that derived, once a derivation succeeded: only one
+    /// derives per process.
+    source: Option<Source>,
+    /// What that key derived, one per salt.
+    derived: Vec<DerivedKey>,
     notice: Option<SignNotice>,
 }
 
@@ -60,7 +61,8 @@ impl Unlock {
             env,
             machine,
             sops_env: false,
-            derived: None,
+            source: None,
+            derived: Vec::new(),
             notice: None,
         }
     }
@@ -156,8 +158,9 @@ impl Unlock {
     }
 
     /// Your age key for `salt`. The agent signs once (twice with `checked`)
-    /// the first time; later calls with the same salt reuse the result, and
-    /// another salt signs again. A listed person's key must match what
+    /// the first time for each salt; later calls with that salt reuse the
+    /// result. Once a derivation succeeded, another SSH key is refused
+    /// ([`Error::DifferentKey`]). A listed person's key must match what
     /// `people` lists for them.
     pub fn derive(
         &mut self,
@@ -166,37 +169,39 @@ impl Unlock {
         people: &[Person],
         checked: bool,
     ) -> Result<&DerivedKey, Error> {
-        let source: Source = (me.key.agent, me.key.key.blob.clone(), salt.clone());
-        let cached = match &self.derived {
-            Some(((agent, blob, _), _)) if (*agent, blob) != (source.0, &source.1) => {
-                return Err(Error::DifferentKey);
-            }
-            Some((from, _)) => *from == source,
-            None => false,
-        };
-        if !cached {
-            self.derived = None;
-            let agent = self
-                .agents
-                .get_mut(me.key.agent)
-                .ok_or_else(|| Error::KeyNotFound {
-                    fingerprint: me.key.key.fingerprint(),
-                })?;
-            let index = me.key.agent;
-            let mut before_sign = || {
-                if let Some(notice) = self.notice.as_mut() {
-                    notice(index);
-                }
-            };
-            let derived = if checked {
-                derive_checked_with(agent, &me.key.key, salt, &mut before_sign)?
-            } else {
-                before_sign();
-                derive(agent, &me.key.key, salt)?
-            };
-            self.derived = Some((source, derived));
+        let source: Source = (me.key.agent, me.key.key.blob.clone());
+        if self.source.as_ref().is_some_and(|s| *s != source) {
+            return Err(Error::DifferentKey);
         }
-        let derived = &self.derived.as_ref().expect("derived above").1;
+        let cached = self.derived.iter().position(|d| &d.salt == salt);
+        let at = match cached {
+            Some(at) => at,
+            None => {
+                let agent =
+                    self.agents
+                        .get_mut(me.key.agent)
+                        .ok_or_else(|| Error::KeyNotFound {
+                            fingerprint: me.key.key.fingerprint(),
+                        })?;
+                let index = me.key.agent;
+                let mut before_sign = || {
+                    if let Some(notice) = self.notice.as_mut() {
+                        notice(index);
+                    }
+                };
+                let derived = if checked {
+                    derive_checked_with(agent, &me.key.key, salt, &mut before_sign)?
+                } else {
+                    before_sign();
+                    derive(agent, &me.key.key, salt)?
+                };
+                // Only a derivation that succeeded settles the key.
+                self.source = Some(source);
+                self.derived.push(derived);
+                self.derived.len() - 1
+            }
+        };
+        let derived = &self.derived[at];
         if let Some(person) = me
             .name
             .as_ref()

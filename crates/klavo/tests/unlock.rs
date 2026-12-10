@@ -320,8 +320,46 @@ fn cache_is_per_salt() {
     assert_eq!(second.salt, other);
     assert_ne!(second.recipient, first);
     assert_eq!(calls.lock().unwrap().sign, 2);
-    // The first salt is derived again, not taken from a stale cache.
+    // Each salt keeps its own result: the first one asks for nothing again.
     assert_eq!(u.derive(&me, &one, &[], false).unwrap().recipient, first);
+    assert_eq!(u.derive(&me, &other, &[], false).unwrap().salt, other);
+    assert_eq!(calls.lock().unwrap().sign, 2);
+}
+
+/// A derivation that fails keeps the SSH key the process uses: another
+/// key is still refused afterwards.
+#[test]
+fn failed_derivation_keeps_the_key_of_the_process() {
+    let fake = FakeAgent::new(vec![seeded_key(1), seeded_key(2)]).nondeterministic();
+    let calls = fake.calls.clone();
+    let a = Agent::new(AgentKind::EnvSocket, "test".into(), Box::new(fake));
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let keys = u.keys().unwrap();
+    let me = |i: usize| klavo::unlock::Me {
+        name: None,
+        key: keys[i].clone(),
+    };
+    let first = u
+        .derive(&me(0), &test_salt(), &[], false)
+        .unwrap()
+        .recipient
+        .clone();
+    // Checked, with another salt: the second and third signatures differ.
+    let other = Salt::generate();
+    assert!(u.derive(&me(0), &other, &[], true).is_err());
+    assert_eq!(calls.lock().unwrap().sign, 3);
+    assert!(matches!(
+        u.derive(&me(1), &test_salt(), &[], false),
+        Err(Error::DifferentKey)
+    ));
+    assert_eq!(calls.lock().unwrap().sign, 3);
+    // The key that was derived before the failure is still there.
+    assert_eq!(
+        u.derive(&me(0), &test_salt(), &[], false)
+            .unwrap()
+            .recipient,
+        first
+    );
     assert_eq!(calls.lock().unwrap().sign, 3);
 }
 
