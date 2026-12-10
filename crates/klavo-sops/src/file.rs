@@ -81,9 +81,9 @@ fn parse(format: Format, src: &str) -> Result<(Node, Option<Node>), Error> {
 
 fn emit(format: Format, tree: &Node) -> String {
     match format {
-        Format::Yaml => yaml::emit(tree, None),
-        Format::Json => json::emit(tree, None),
-        Format::Dotenv => dotenv::emit(tree, None),
+        Format::Yaml => yaml::emit(tree),
+        Format::Json => json::emit(tree),
+        Format::Dotenv => dotenv::emit(tree),
         Format::Ini | Format::Binary => {
             unreachable!("INI and binary files are refused when parsed")
         }

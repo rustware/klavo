@@ -27,17 +27,10 @@ pub fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
     Ok((Node::Map(entries), metadata))
 }
 
-/// Writes a document (and, if given, its `sops` metadata as the last key).
-pub fn emit(doc: &Node, metadata: Option<&Node>) -> String {
+/// Writes a plaintext document the way `sops decrypt` prints it.
+pub fn emit(doc: &Node) -> String {
     let mut out = String::new();
-    match (doc, metadata) {
-        (Node::Map(entries), Some(meta)) => {
-            let mut all = entries.clone();
-            all.push(Entry::Pair("sops".into(), meta.clone()));
-            write(&Node::Map(all), 0, &mut out);
-        }
-        _ => write(doc, 0, &mut out),
-    }
+    write(doc, 0, &mut out);
     out.push('\n');
     out
 }
@@ -173,7 +166,7 @@ mod tests {
     #[test]
     fn empty_containers_inline() {
         let (doc, _) = parse(r#"{"a": {}, "b": []}"#).unwrap();
-        assert_eq!(emit(&doc, None), "{\n\t\"a\": {},\n\t\"b\": []\n}\n");
+        assert_eq!(emit(&doc), "{\n\t\"a\": {},\n\t\"b\": []\n}\n");
     }
 
     #[test]

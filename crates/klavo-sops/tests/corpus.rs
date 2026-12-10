@@ -1,26 +1,71 @@
 //! Klavo against real sops output (see tests/corpus/README.md).
 
-use klavo_sops::Node;
-use klavo_sops::stores::{dotenv, json, yaml};
+use klavo_sops::stores::yaml;
+use klavo_sops::{Entry, Format, Node, PlainDoc, SopsFile};
+use std::path::Path;
 mod common;
 
 use common::{corpus, read};
 
-#[test]
-fn json_reemits_byte_identical() {
-    for name in corpus(&[".json"]) {
-        let src = read("encrypted", &name);
-        let (doc, meta) = json::parse(&src).unwrap();
-        assert_eq!(json::emit(&doc, meta.as_ref()), src, "{name}");
-    }
+/// The public half of the test-only key in `tests/compat/test-key.txt`.
+const TEST_KEY: &str = "age1flnxqlq4ushvm2hxgkdavnxsgfzmh4qnacydrvcu4e89urz5e98s3l8tav";
+
+const FORMATS: [&str; 3] = [".yaml", ".json", ".env"];
+
+fn format_of(name: &str) -> Format {
+    Format::from_path(Path::new(name))
 }
 
 #[test]
-fn env_reemits_byte_identical() {
-    for name in corpus(&[".env"]) {
-        let src = read("encrypted", &name);
-        let (doc, meta) = dotenv::parse(&src).unwrap();
-        assert_eq!(dotenv::emit(&doc, meta.as_ref()), src, "{name}");
+fn decrypted_reemits_byte_identical() {
+    let names = corpus(&FORMATS);
+    let mut decrypted: Vec<String> = std::fs::read_dir(common::corpus_dir().join("decrypted"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    decrypted.sort();
+    assert_eq!(names, decrypted);
+    for name in names {
+        let src = read("decrypted", &name);
+        let doc = PlainDoc::parse(format_of(&name), &src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(doc.to_string(), src, "{name}");
+    }
+}
+
+/// The encrypted files sops wrote read back with their metadata, and with
+/// the same keys, lists and comments as what sops decrypts them to.
+#[test]
+fn encrypted_files_parse_with_their_metadata() {
+    for name in corpus(&FORMATS) {
+        let format = format_of(&name);
+        let file = SopsFile::parse(format, &read("encrypted", &name))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(file.recipients(), [TEST_KEY], "{name}");
+        assert_eq!(file.metadata.version, "3.13.3", "{name}");
+        assert!(file.metadata.age_only(), "{name}");
+        let decrypted = PlainDoc::parse(format, &read("decrypted", &name)).unwrap();
+        let (encrypted, enc_comments) = values_and_comments(&file.tree);
+        let (decrypted, comments) = values_and_comments(&decrypted.tree);
+        assert_eq!(blank(&encrypted), blank(&decrypted), "{name}");
+        assert_eq!(enc_comments.len(), comments.len(), "{name}");
+    }
+}
+
+/// A tree with every scalar replaced by null: its keys and lists alone.
+fn blank(node: &Node) -> Node {
+    let entries = |es: &[Entry]| {
+        es.iter()
+            .map(|e| match e {
+                Entry::Pair(k, v) => Entry::Pair(k.clone(), blank(v)),
+                Entry::Item(v) => Entry::Item(blank(v)),
+                Entry::Comment(c) => Entry::Comment(c.clone()),
+            })
+            .collect()
+    };
+    match node {
+        Node::Map(es) => Node::Map(entries(es)),
+        Node::List(es) => Node::List(entries(es)),
+        Node::Scalar(_) => Node::Scalar(klavo_sops::Scalar::Null),
     }
 }
 
@@ -32,16 +77,12 @@ fn values_and_comments(node: &Node) -> (Node, Vec<String>) {
                 let kept = es
                     .iter()
                     .filter_map(|e| match e {
-                        klavo_sops::Entry::Comment(c) => {
+                        Entry::Comment(c) => {
                             comments.push(c.text.clone());
                             None
                         }
-                        klavo_sops::Entry::Pair(k, v) => {
-                            Some(klavo_sops::Entry::Pair(k.clone(), strip(v, comments)))
-                        }
-                        klavo_sops::Entry::Item(v) => {
-                            Some(klavo_sops::Entry::Item(strip(v, comments)))
-                        }
+                        Entry::Pair(k, v) => Some(Entry::Pair(k.clone(), strip(v, comments))),
+                        Entry::Item(v) => Some(Entry::Item(strip(v, comments))),
                     })
                     .collect();
                 if matches!(n, Node::Map(_)) {
@@ -74,15 +115,6 @@ fn yaml_plain_fixtures_parse_like_sops_decrypted() {
 }
 
 #[test]
-fn yaml_reemits_byte_identical() {
-    for name in corpus(&[".yaml"]) {
-        let src = read("encrypted", &name);
-        let (doc, meta) = yaml::parse(&src).unwrap();
-        assert_eq!(yaml::emit(&doc, meta.as_ref()), src, "{name}");
-    }
-}
-
-#[test]
 fn refuses_what_sops_refuses() {
     let dir = common::corpus_dir().join("encrypted");
     let mut refused = 0;
@@ -92,8 +124,7 @@ fn refuses_what_sops_refuses() {
             continue;
         };
         refused += 1;
-        let format = klavo_sops::Format::from_path(std::path::Path::new(name));
-        let result = klavo_sops::PlainDoc::parse(format, &read("plain", name));
+        let result = PlainDoc::parse(format_of(name), &read("plain", name));
         assert!(result.is_err(), "{name}: sops refuses it, Klavo didn't");
     }
     assert!(refused > 0);
