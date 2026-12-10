@@ -1,0 +1,409 @@
+//! Draws an [`App`] into a terminal frame.
+//!
+//! Every string that came from the repository is made safe to print before
+//! it is drawn, and a cell that is too narrow for its text is cut with `…`.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
+
+use super::app::{App, Dialog, Focus, Loaded};
+use crate::term::clean_line;
+
+/// The smallest window the view is drawn in.
+pub const MIN_WIDTH: u16 = 60;
+pub const MIN_HEIGHT: u16 = 12;
+
+const KEYS: &str = "o onboard  w whoami  a add  g groups  d remove  s sync  e edit  c create  \
+                    v set  n new group  r reload  ? help  q quit";
+
+const NO_SOPS_YAML: &str = "This repository has no .sops.yaml yet. Press i to set up Klavo here \
+                            (klavo init), or q to quit.";
+
+const DIALOG_WIDTH: u16 = 72;
+
+/// What each key does, as the command it runs.
+const HELP: &[(&str, &str)] = &[
+    ("o", "onboard: klavo onboard"),
+    ("w", "whoami: klavo whoami"),
+    ("a", "add: klavo add"),
+    ("g", "groups: klavo grant / klavo revoke"),
+    ("d", "remove: klavo remove"),
+    ("s", "sync: klavo sync"),
+    ("e", "edit: klavo edit"),
+    ("c", "create: klavo edit, on a new file"),
+    ("v", "set: klavo set"),
+    ("n", "new group: klavo group add"),
+    ("r", "reload: look at the repository again"),
+    ("i", "init: klavo init, when there is no .sops.yaml"),
+    ("q", "quit"),
+    ("Tab", "switch panes; ↑/↓ or j/k move"),
+];
+
+/// How wide `s` is on the screen.
+fn width(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
+/// `s`, cut to `max` columns with a trailing `…` when it is wider.
+fn cut(s: &str, max: usize) -> String {
+    if width(s) <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    let mut buf = [0u8; 4];
+    for c in s.chars() {
+        let w = width(c.encode_utf8(&mut buf));
+        if used + w + 1 > max {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    if max > 0 {
+        out.push('…');
+    }
+    out
+}
+
+fn safe(s: &str) -> String {
+    clean_line(s).into_owned()
+}
+
+struct Look {
+    color: bool,
+}
+
+impl Look {
+    fn fg(&self, color: Color) -> Style {
+        if self.color {
+            Style::default().fg(color)
+        } else {
+            Style::default()
+        }
+    }
+
+    fn state(&self, state: &str) -> Style {
+        match state {
+            "up to date" => self.fg(Color::Green),
+            "needs sync" => self.fg(Color::Yellow),
+            "not encrypted" | "can't be read" => self.fg(Color::Red),
+            _ => Style::default(),
+        }
+    }
+
+    fn border(&self, focused: bool) -> Style {
+        match (focused, self.color) {
+            (true, true) => Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+            (true, false) => Style::default().add_modifier(Modifier::BOLD),
+            _ => Style::default(),
+        }
+    }
+}
+
+const SELECTED: Style = Style::new().add_modifier(Modifier::REVERSED);
+
+pub fn draw(frame: &mut Frame, app: &App) {
+    let area = frame.area();
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        let say = format!("Make the window at least {MIN_WIDTH}×{MIN_HEIGHT}.");
+        frame.render_widget(Paragraph::new(say).wrap(Wrap { trim: false }), area);
+        return;
+    }
+    let look = Look { color: app.color() };
+    let keys = match app.loaded() {
+        Loaded::Ready(_) => KEYS,
+        Loaded::NoSopsYaml => "i init  ? help  q quit",
+        Loaded::Failed(_) => "r reload  w whoami  ? help  q quit",
+    };
+    let keys_height = width(keys).div_ceil(usize::from(area.width)).clamp(1, 3) as u16;
+    let [head, you, attention, body, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(keys_height),
+    ])
+    .areas(area);
+
+    let title = Line::from(format!("Klavo · {}", safe(app.repo()))).style(Modifier::BOLD);
+    frame.render_widget(title, head);
+    frame.render_widget(Line::from(format!("You: {}", safe(app.you()))), you);
+    frame.render_widget(attention_line(app, &look), attention);
+    frame.render_widget(Paragraph::new(keys).wrap(Wrap { trim: false }), foot);
+
+    match app.loaded() {
+        Loaded::Ready(_) => {
+            let [left, right] =
+                Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
+                    .areas(body);
+            draw_members(frame, left, app, &look);
+            draw_files(frame, right, app, &look);
+        }
+        Loaded::NoSopsYaml => {
+            let text = Paragraph::new(NO_SOPS_YAML).wrap(Wrap { trim: false });
+            frame.render_widget(text, body);
+        }
+        Loaded::Failed(text) => {
+            let mut lines: Vec<Line> = text.lines().map(|l| Line::from(safe(l))).collect();
+            lines.push(Line::default());
+            lines.push(Line::from("Press r to try again, or q to quit."));
+            let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+            frame.render_widget(text, body);
+        }
+    }
+    if let Some(dialog) = app.dialog() {
+        draw_dialog(frame, body, dialog);
+    }
+}
+
+fn attention_line<'a>(app: &App, look: &Look) -> Line<'a> {
+    if !matches!(app.loaded(), Loaded::Ready(_)) {
+        return Line::default();
+    }
+    match app.attention() {
+        0 => Line::styled("Everything is up to date.", look.fg(Color::Green)),
+        1 => Line::styled(
+            "1 file needs attention: press s to sync",
+            look.fg(Color::Yellow),
+        ),
+        n => Line::styled(
+            format!("{n} files need attention: press s to sync"),
+            look.fg(Color::Yellow),
+        ),
+    }
+}
+
+/// The first row to show so the selected one is in view and, where there is
+/// room, in the middle.
+fn offset_for(selected: usize, len: usize, rows: usize) -> usize {
+    if rows == 0 || len <= rows {
+        return 0;
+    }
+    selected.saturating_sub(rows / 2).min(len - rows)
+}
+
+fn pane<'a>(title: &'a str, focused: bool, look: &Look) -> Block<'a> {
+    let title = if focused {
+        Line::styled(title, Modifier::BOLD)
+    } else {
+        Line::from(title)
+    };
+    Block::bordered()
+        .title(title)
+        .border_style(look.border(focused))
+}
+
+fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
+    let focused = app.focus() == Focus::Members;
+    let block = pane("People & machines", focused, look);
+    let inner = block.inner(area);
+    let groups = app.groups();
+    let members = app.members();
+
+    let kind_w = "machine".len();
+    let group_ws: Vec<usize> = groups.iter().map(|g| width(g).clamp(1, 12)).collect();
+    let spacing = 1 + group_ws.len() + 1;
+    let name_w = (inner.width as usize)
+        .saturating_sub(kind_w + group_ws.iter().sum::<usize>() + spacing)
+        .max(1);
+    let mut widths = vec![name_w, kind_w];
+    widths.extend(&group_ws);
+
+    let mut head = vec![Cell::from("Name"), Cell::from("Kind")];
+    head.extend(
+        groups
+            .iter()
+            .zip(&group_ws)
+            .map(|(g, w)| Cell::from(cut(g, *w))),
+    );
+    let rows: Vec<Row> = members
+        .iter()
+        .map(|m| {
+            let mut name = m.name.clone();
+            if m.me {
+                name.push_str(" (you)");
+            }
+            if m.unproven {
+                name.push_str(" (needs onboard)");
+            }
+            let mut cells = vec![
+                Cell::from(cut(&name, name_w)),
+                Cell::from(if m.machine { "machine" } else { "person" }),
+            ];
+            cells.extend(
+                m.groups
+                    .iter()
+                    .map(|on| Cell::from(if *on { "✓" } else { "" })),
+            );
+            Row::new(cells)
+        })
+        .collect();
+    let table = Table::new(rows, widths.iter().map(|w| Constraint::Length(*w as u16)))
+        .header(Row::new(head).style(Modifier::BOLD))
+        .block(block)
+        .row_highlight_style(SELECTED);
+    let visible = (inner.height as usize).saturating_sub(1);
+    let mut state = table_state(app, focused, members.len(), visible);
+    frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn draw_files(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
+    let focused = app.focus() == Focus::Files;
+    let block = pane("Secrets", focused, look);
+    let inner = block.inner(area);
+    let files = app.files();
+
+    let group_of = |g: &Option<String>| g.clone().unwrap_or_else(|| "no group".into());
+    let group_w = files
+        .iter()
+        .map(|f| width(&group_of(&f.group)))
+        .chain([width("Group")])
+        .max()
+        .unwrap_or(5)
+        .min(12);
+    let state_w = files
+        .iter()
+        .map(|f| width(f.state))
+        .chain([width("State")])
+        .max()
+        .unwrap_or(5)
+        .min(24);
+    let path_w = (inner.width as usize)
+        .saturating_sub(group_w + state_w + 2)
+        .max(1);
+
+    let rows: Vec<Row> = files
+        .iter()
+        .map(|f| {
+            Row::new([
+                Cell::from(cut(&f.path, path_w)),
+                Cell::from(cut(&group_of(&f.group), group_w)),
+                Cell::from(cut(f.state, state_w)).style(look.state(f.state)),
+            ])
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [path_w, group_w, state_w].map(|w| Constraint::Length(w as u16)),
+    )
+    .header(Row::new(["Path", "Group", "State"]).style(Modifier::BOLD))
+    .block(block)
+    .row_highlight_style(SELECTED);
+    let visible = (inner.height as usize).saturating_sub(1);
+    let mut state = table_state(app, focused, files.len(), visible);
+    frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn table_state(app: &App, focused: bool, len: usize, visible: usize) -> TableState {
+    if !focused || len == 0 {
+        return TableState::default();
+    }
+    let selected = app.selected().min(len - 1);
+    TableState::default()
+        .with_offset(offset_for(selected, len, visible))
+        .with_selected(Some(selected))
+}
+
+/// How many lines text of these widths takes once wrapped to `inner` columns.
+fn wrapped_lines(widths: &[usize], inner: u16) -> u16 {
+    let inner = usize::from(inner).max(1);
+    let total: usize = widths
+        .iter()
+        .map(|w| w.div_ceil(inner).max(1) + usize::from(*w > inner))
+        .sum();
+    u16::try_from(total).unwrap_or(u16::MAX)
+}
+
+fn draw_dialog(frame: &mut Frame, body: Rect, dialog: &Dialog) {
+    let box_w = DIALOG_WIDTH.min(body.width.saturating_sub(2)).max(1);
+    let inner_w = box_w.saturating_sub(2);
+    let hint = |s: &'static str| Line::styled(s, Modifier::DIM);
+
+    let (title, mut lines, hint, cursor): (String, Vec<Line>, Line, Option<usize>) = match dialog {
+        Dialog::Help => (
+            "Keys".into(),
+            HELP.iter()
+                .map(|(k, what)| Line::from(format!("{k:<3} {what}")))
+                .collect(),
+            hint("Enter or Esc closes this"),
+            None,
+        ),
+        Dialog::Message(text) => (
+            "Klavo".into(),
+            text.lines().map(|l| Line::from(safe(l))).collect(),
+            hint("Enter or Esc closes this"),
+            None,
+        ),
+        Dialog::Text { title, value } => (
+            safe(title),
+            vec![Line::from(format!("{}▌", safe(value)))],
+            hint("Enter accepts, Esc cancels"),
+            None,
+        ),
+        Dialog::Checklist {
+            title,
+            items,
+            cursor,
+        } => (
+            safe(title),
+            items
+                .iter()
+                .map(|(name, on)| {
+                    let mark = if *on { "[x]" } else { "[ ]" };
+                    Line::from(format!("{mark} {}", safe(name)))
+                })
+                .collect(),
+            hint("Space ticks, Enter accepts, Esc cancels"),
+            Some(*cursor),
+        ),
+        Dialog::Confirm { text } => (
+            "Are you sure?".into(),
+            text.lines().map(|l| Line::from(safe(l))).collect(),
+            hint("Esc cancels"),
+            None,
+        ),
+        Dialog::Secret { label, len } => (
+            "Value".into(),
+            vec![Line::from(format!("{}: {}", safe(label), "•".repeat(*len)))],
+            hint("Typed hidden. Enter accepts, Esc cancels"),
+            None,
+        ),
+    };
+
+    let widths: Vec<usize> = lines.iter().map(Line::width).collect();
+    let wanted = wrapped_lines(&widths, inner_w) + 1 + 2;
+    let box_h = wanted.min(body.height).max(1);
+    let rows = usize::from(box_h.saturating_sub(3));
+    if let Some(cursor) = cursor {
+        // One line each, so the cursor's line number is its index.
+        let skip = offset_for(cursor, lines.len(), rows);
+        if let Some(line) = lines.get_mut(cursor) {
+            *line = line.clone().style(SELECTED);
+        }
+        lines.drain(..skip);
+    }
+    lines.push(hint);
+
+    let area = Rect {
+        x: body.x + (body.width - box_w) / 2,
+        y: body.y + (body.height - box_h) / 2,
+        width: box_w,
+        height: box_h,
+    };
+    frame.render_widget(Clear, area);
+    let block = Block::bordered()
+        .title(title)
+        .border_style(Style::default().add_modifier(Modifier::BOLD));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
