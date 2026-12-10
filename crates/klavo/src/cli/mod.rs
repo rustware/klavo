@@ -7,7 +7,7 @@ pub mod render;
 pub mod signals;
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::ops::{self, Ctx, SaveOutcome, Status};
 use crate::prompt::{NoPrompt, Prompt};
+use crate::sops::LazySops;
 use crate::term::clean_line;
 use crate::unlock::Unlock;
 use crate::workspace::Workspace;
@@ -259,14 +260,41 @@ fn run(cli: Cli) -> Result<i32, Error> {
     } else {
         &mut none
     };
+    let mut sops = LazySops::new(Box::new(find_sops));
     let mut ctx = Ctx {
         ws: &ws,
         unlock: &mut unlock,
         prompt,
         key: cli.key.as_deref(),
         now: time::OffsetDateTime::now_utc(),
+        sops: &mut sops,
     };
     dispatch(&mut ctx, command, interactive, &cwd)
+}
+
+/// The `sops` to use, saying on stderr when it has to be downloaded first.
+fn find_sops() -> Result<crate::sops::Sops, Error> {
+    let mut downloading = false;
+    let found = crate::sops::resolve(&mut |pin, size| {
+        downloading = true;
+        eprint!("{}", download_line(pin.version, size));
+        let _ = std::io::stderr().flush();
+    });
+    if downloading {
+        // The error, if any, starts on a line of its own.
+        eprintln!("{}", if found.is_ok() { " done" } else { "" });
+    }
+    found
+}
+
+/// What Klavo says before it downloads `sops`; `size` in bytes, 0 if unknown.
+pub(crate) fn download_line(version: &str, size: u64) -> String {
+    if size == 0 {
+        format!("Downloading sops {version} for Klavo (one time)…")
+    } else {
+        let mb = size.div_ceil(1_000_000);
+        format!("Downloading sops {version} for Klavo (one time, {mb} MB)…")
+    }
 }
 
 /// Names the agents for the key list, indexed like `FoundKey::agent`.
@@ -528,8 +556,8 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
     if !text.is_empty() {
         println!("{text}");
     }
-    // Files sync can't re-encrypt are skipped, and make it exit 1 once the
-    // rest are done.
+    // Files you can't read, and files whose rules change sync can't check
+    // (INI and binary), are skipped, and make it exit 1 once the rest are done.
     let skipped = if plan.unreadable.is_empty() && plan.blocked.is_empty() {
         0
     } else {

@@ -1,7 +1,7 @@
 //! Writing YAML the way sops (go-yaml v3, 4-space indentation) writes it.
 
 use super::resolve::{Plain, resolve};
-use crate::cipher::is_enc;
+use crate::stores::is_enc;
 use crate::tree::{Comment, Entry, Node, Scalar};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -11,8 +11,7 @@ use std::sync::LazyLock;
 /// With metadata the file is encrypted, and comments are placed the way sops
 /// places them there: inline comments stay inline, and encrypted comments in a
 /// list become list items. Without metadata (decrypted output), inline comments
-/// in lists go above their item. (Decrypting a comment makes it own-line: see
-/// [`crate::walk::decrypt_tree`].)
+/// in lists go above their item.
 pub fn emit(doc: &Node, metadata: Option<&Node>) -> String {
     let sops = metadata.map(|m| Entry::Pair("sops".into(), m.clone()));
     let mut w = Writer {

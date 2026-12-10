@@ -4,7 +4,7 @@
 //! Every Klavo path is `/`-separated and relative to the directory holding
 //! `.sops.yaml` (the config dir), which is what generated rules match.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::Error;
@@ -20,6 +20,9 @@ pub struct Workspace {
     /// The directory holding the nearest `.sops.yaml` (or `root` if there is none).
     pub config_dir: PathBuf,
 }
+
+/// The largest file that is read as a possible sops file stored as INI or whole.
+pub(crate) const CANDIDATE_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn io_error(path: &Path, source: std::io::Error) -> Error {
     Error::Io {
@@ -102,6 +105,51 @@ impl Workspace {
         }
     }
 
+    /// The text of a file that may be a sops file stored as INI or whole (any
+    /// file can be one), or `None` if it can't be: it is gone, larger than
+    /// [`CANDIDATE_LIMIT`], not UTF-8 or, with `json_only`, doesn't start
+    /// with `{`. Reads the size and the first bytes before anything else.
+    pub(crate) fn read_candidate(
+        &self,
+        rel: &str,
+        json_only: bool,
+    ) -> Result<Option<String>, Error> {
+        let path = self.path_of(rel);
+        let skip = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err(io_error(&path, e)),
+        };
+        let mut file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) => return skip(e),
+        };
+        match file.metadata() {
+            Ok(m) if m.len() > CANDIDATE_LIMIT => return Ok(None),
+            Ok(_) => {}
+            Err(e) => return skip(e),
+        }
+        let mut bytes = Vec::new();
+        if json_only {
+            let mut head = [0u8; 512];
+            let n = match file.read(&mut head) {
+                Ok(n) => n,
+                Err(e) => return skip(e),
+            };
+            let first = head[..n].iter().find(|b| !b.is_ascii_whitespace());
+            if first != Some(&b'{') {
+                return Ok(None);
+            }
+            bytes.extend_from_slice(&head[..n]);
+        }
+        if let Err(e) = file.take(CANDIDATE_LIMIT + 1).read_to_end(&mut bytes) {
+            return skip(e);
+        }
+        if bytes.len() as u64 > CANDIDATE_LIMIT {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(bytes).ok())
+    }
+
     /// Replaces a file's content in one step: the text goes to a temporary
     /// file in the same directory, which is then renamed over the target.
     pub fn write(&self, rel: &str, text: &str) -> Result<(), Error> {
@@ -140,5 +188,45 @@ impl Workspace {
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workspace(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Workspace) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in files {
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        let ws = Workspace {
+            root: dir.path().to_path_buf(),
+            config_dir: dir.path().to_path_buf(),
+        };
+        (dir, ws)
+    }
+
+    #[test]
+    fn candidates_are_small_utf8_and_json_when_asked() {
+        let big = vec![b'{'; CANDIDATE_LIMIT as usize + 1];
+        let (_dir, ws) = workspace(&[
+            ("json", b"  \n{\"a\": 1}\n"),
+            ("ini", b"[a]\nb = c\n"),
+            ("png", b"\x89PNG\r\n\x1a\n\0\0"),
+            ("text", b"hello\n"),
+            ("blank", b" \n \n"),
+            ("latin1", b"{\xff}"),
+            ("big", &big),
+        ]);
+        let read = |name: &str, json_only| ws.read_candidate(name, json_only).unwrap();
+        assert_eq!(read("json", true).as_deref(), Some("  \n{\"a\": 1}\n"));
+        assert_eq!(read("ini", false).as_deref(), Some("[a]\nb = c\n"));
+        assert_eq!(read("ini", true), None);
+        for name in ["png", "text", "blank", "latin1", "big", "missing"] {
+            assert_eq!(read(name, true), None, "{name}");
+        }
+        assert_eq!(read("png", false), None);
+        assert_eq!(read("big", false), None);
     }
 }

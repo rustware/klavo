@@ -1,11 +1,11 @@
 # Compatibility corpus
 
 Real output of `sops` 3.13.3 for the fixtures in `plain/`, encrypted for the test-only
-key in `tests/compat/test-key.txt`. Klavo's tests treat it as the source of truth:
+key in `tests/compat/test-key.txt`. Klavo's parser tests treat it as the source of truth:
 
 - `encrypted/<name>`: `sops encrypt plain/<name>`. Klavo must read it and, writing it
   back unchanged, reproduce it byte for byte.
-- `decrypted/<name>`: `sops decrypt encrypted/<name>`. Klavo's decrypted output must match.
+- `decrypted/<name>`: `sops decrypt encrypted/<name>`. The plaintext fixtures must parse to the same values.
 - `encrypted/<name>.error`: present only when sops refused a fixture; Klavo must refuse it too.
 
 `.sops.yaml` here decides what sops encrypts:

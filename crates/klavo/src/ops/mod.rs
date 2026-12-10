@@ -2,6 +2,7 @@
 //! plain result structs and never print.
 
 mod config_change;
+mod crypt;
 mod join;
 mod manage;
 pub mod run;
@@ -22,15 +23,19 @@ pub use sync::{Access, FilePlan, MemberKind, SyncPlan, Synced, apply, plan};
 pub use values::{Editing, SaveOutcome, open, save, set};
 
 use crate::prompt::Prompt;
+use crate::sops::LazySops;
 use crate::unlock::Unlock;
 use crate::workspace::Workspace;
 
 /// Everything an operation needs from its surroundings.
-pub struct Ctx<'a> {
+pub struct Ctx<'a, 's> {
     pub ws: &'a Workspace,
     pub unlock: &'a mut Unlock,
     pub prompt: &'a mut dyn Prompt,
     /// The fingerprint of the SSH key to use (`--key`), if one was named.
     pub key: Option<&'a str>,
     pub now: time::OffsetDateTime,
+    /// The `sops` binary, found (or installed) only when an operation
+    /// first needs it.
+    pub sops: &'a mut LazySops<'s>,
 }

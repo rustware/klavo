@@ -81,7 +81,7 @@ fn states_by_recipients() {
         .find(|f| f.path == "secrets/staging/ok.yaml")
         .unwrap();
     assert_eq!(ok.group.as_deref(), Some("staging"));
-    assert_eq!(ok.format, Some(Format::Yaml));
+    assert_eq!(ok.format, Format::Yaml);
     assert_eq!(ok.recipients.len(), 2);
 }
 
@@ -151,10 +151,22 @@ fn non_age_files() {
     let files = scan_repo(&repo);
     assert_eq!(
         state_of(&files, "secrets/staging/kms.yaml"),
-        &FileState::NonAge
+        &FileState::NonAge {
+            unchecked_syntax: false
+        }
     );
-    assert_eq!(state_of(&files, "other/kms.yaml"), &FileState::NonAge);
-    assert!(!FileState::NonAge.needs_attention());
+    assert_eq!(
+        state_of(&files, "other/kms.yaml"),
+        &FileState::NonAge {
+            unchecked_syntax: false
+        }
+    );
+    assert!(
+        !FileState::NonAge {
+            unchecked_syntax: false
+        }
+        .needs_attention()
+    );
     // In a group's paths, it needs a person's attention; outside, it doesn't.
     let file = |p: &str| files.iter().find(|f| f.path == p).unwrap();
     assert_eq!(
@@ -258,50 +270,171 @@ fn unreadable_reason_holds_no_file_content() {
 }
 
 #[test]
-fn sops_files_in_other_formats_are_flagged() {
+fn ini_and_binary_files_get_normal_states() {
     let (repo, t) = repo_with_config();
     let both = [Team::pub_of(&t.ana), Team::pub_of(&t.ci)];
+    let only_ana = [Team::pub_of(&t.ana)];
+    repo.write("secrets/staging/app.ini", &sops_ini(&both));
     repo.write(
         "secrets/staging/tls.key",
-        &sops_binary("-----BEGIN PRIVATE KEY-----\n", &both),
+        &sops_binary("-----BEGIN\n", &both),
     );
+    repo.write("secrets/staging/short.ini", &sops_ini(&only_ana));
     repo.write(
         "secrets/staging/.env.production",
-        &sops_binary("A=1\n", &[Team::pub_of(&t.ana)]),
+        &sops_binary("A=1\n", &only_ana),
     );
-    repo.write("secrets/staging/app.ini", &sops_ini(&both));
-    // Not sops files: plain text, JSON without metadata, INI without [sops].
-    repo.write("secrets/staging/notes.txt", "hello\n");
-    repo.write("secrets/staging/data.txt", "{\"a\": 1}\n");
+    // In a group's paths, but without sops metadata: any file can be INI or
+    // binary to sops, so these are not secret files.
     repo.write("secrets/staging/plain.ini", "[db]\npassword = x\n");
-    // Outside every group, Klavo leaves them alone.
-    repo.write("other/tls.key", &sops_binary("x", &[Team::pub_of(&t.ana)]));
+    repo.write("secrets/staging/README.md", "hello\n");
+    repo.write("secrets/staging/data.key", "{\"a\": 1}\n");
+    // Outside every group they are classified like any other file.
+    repo.write("other/tls.key", &sops_binary("x", &only_ana));
+    repo.write("other/notes.txt", "hello\n");
 
     let files = scan_repo(&repo);
     let file = |p: &str| files.iter().find(|f| f.path == p).unwrap();
-    for path in [
-        "secrets/staging/tls.key",
-        "secrets/staging/.env.production",
-        "secrets/staging/app.ini",
+    for (path, format) in [
+        ("secrets/staging/app.ini", Format::Ini),
+        ("secrets/staging/tls.key", Format::Binary),
     ] {
-        assert_eq!(state_of(&files, path), &FileState::OtherFormat, "{path}");
-        assert!(file(path).needs_attention(), "{path}");
-        assert_eq!(file(path).format, None, "{path}");
+        assert_eq!(state_of(&files, path), &FileState::UpToDate, "{path}");
+        assert_eq!(file(path).format, format, "{path}");
         assert_eq!(file(path).group.as_deref(), Some("staging"), "{path}");
+        assert_eq!(file(path).recipients, both, "{path}");
+        assert!(!file(path).needs_attention(), "{path}");
     }
-    assert_eq!(file("secrets/staging/tls.key").recipients, both);
-    assert_eq!(file("secrets/staging/app.ini").recipients, both);
-    assert_eq!(
-        file("secrets/staging/.env.production").recipients,
-        [Team::pub_of(&t.ana)]
-    );
+    for path in [
+        "secrets/staging/short.ini",
+        "secrets/staging/.env.production",
+    ] {
+        assert_eq!(
+            state_of(&files, path),
+            &FileState::NeedsSync {
+                rules_differ: false
+            },
+            "{path}"
+        );
+        assert_eq!(file(path).recipients, only_ana, "{path}");
+        assert!(file(path).needs_attention(), "{path}");
+    }
+    assert_eq!(state_of(&files, "other/tls.key"), &FileState::NoGroup);
     let listed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     for hidden in [
-        "secrets/staging/notes.txt",
-        "secrets/staging/data.txt",
         "secrets/staging/plain.ini",
-        "other/tls.key",
+        "secrets/staging/README.md",
+        "secrets/staging/data.key",
+        "other/notes.txt",
     ] {
         assert!(!listed.contains(&hidden), "{hidden} is listed: {listed:?}");
     }
+}
+
+#[test]
+fn ini_and_binary_files_for_unknown_or_non_age_keys() {
+    let (repo, t) = repo_with_config();
+    let stranger = Team::pub_of(&t.stranger);
+    repo.write(
+        "secrets/staging/a.ini",
+        &sops_ini(&[Team::pub_of(&t.ana), stranger.clone()]),
+    );
+    repo.write(
+        "secrets/staging/b.key",
+        &sops_binary("x", &[Team::pub_of(&t.ana), stranger.clone()]),
+    );
+    repo.write(
+        "secrets/staging/kms.ini",
+        &sops_ini(&[Team::pub_of(&t.ana)]).replace(
+            "lastmodified ",
+            "kms__list_0__map_arn       = arn:aws:kms:x\nlastmodified ",
+        ),
+    );
+    let files = scan_repo(&repo);
+    for path in ["secrets/staging/a.ini", "secrets/staging/b.key"] {
+        assert_eq!(
+            state_of(&files, path),
+            &FileState::UnknownRecipients {
+                keys: vec![stranger.clone()]
+            },
+            "{path}"
+        );
+    }
+    assert_eq!(
+        state_of(&files, "secrets/staging/kms.ini"),
+        &FileState::NonAge {
+            unchecked_syntax: false
+        }
+    );
+}
+
+/// What real sops writes for an INI file with default rules, with its two
+/// recipients swapped for the group's members.
+#[test]
+fn ini_written_by_sops_with_default_rules_is_up_to_date() {
+    let (repo, t) = repo_with_config();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../klavo-sops/tests/metadata/default.ini");
+    let text = std::fs::read_to_string(fixture)
+        .unwrap()
+        .replace(
+            "age19knczmy3u95jdm3x3g2ghhr70ec4g75y5dd3artc2e0cnw40sazsdpxtem",
+            &Team::pub_of(&t.ana),
+        )
+        .replace(
+            "age1rzg9nf5epv8csjq29fdg4ym77jm2kq5ffsa660q4naq2k0lddfws0hl4pl",
+            &Team::pub_of(&t.ci),
+        );
+    repo.write("secrets/staging/app.ini", &text);
+    let files = scan_repo(&repo);
+    assert_eq!(
+        state_of(&files, "secrets/staging/app.ini"),
+        &FileState::UpToDate
+    );
+}
+
+#[test]
+fn large_and_non_json_files_are_skipped_without_reading() {
+    let (repo, t) = repo_with_config();
+    repo.write(
+        "secrets/staging/ok.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci]),
+    );
+    let dir = repo.path().join("secrets/staging");
+    // 20 MiB of `{`: over the limit, and it would parse as nothing useful.
+    std::fs::write(dir.join("big.bin"), vec![b'{'; 20 * 1024 * 1024]).unwrap();
+    std::fs::write(dir.join("logo.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+    std::fs::write(dir.join("big.ini"), vec![b'a'; 20 * 1024 * 1024]).unwrap();
+    let files = scan_repo(&repo);
+    let listed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(listed, ["secrets/staging/ok.yaml"]);
+}
+
+/// sops writes a plaintext value holding a backtick as `"""…"""` on one
+/// line: such a file is still read as age-only.
+#[test]
+fn ini_with_a_quoted_plaintext_value_is_up_to_date() {
+    let (repo, t) = repo_with_config();
+    let rules = Rules {
+        encrypted_regex: Some("^A$".into()),
+        ..Rules::default()
+    };
+    let text = encrypt(
+        Format::Ini,
+        "[db]\nA = secret\nB = has`tick\n",
+        &rules,
+        &[&t.ana, &t.ci],
+    );
+    assert!(text.contains("B = \"\"\"has`tick\"\"\""), "{text}");
+    let meta = klavo_sops::Metadata::read(Format::Ini, &text).unwrap();
+    assert!(meta.age_only(), "{meta:?}");
+    repo.write("secrets/staging/app.ini", &text);
+    let files = scan_repo(&repo);
+    assert!(
+        matches!(
+            state_of(&files, "secrets/staging/app.ini"),
+            FileState::NeedsSync { .. } | FileState::UpToDate
+        ),
+        "{files:?}"
+    );
 }

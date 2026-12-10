@@ -17,7 +17,7 @@ use klavo::cli::{ValueSource, render, value_source};
 use klavo::config::{Klavo, Machine};
 use klavo::ops::run::values_of;
 use klavo::ops::{Access, FilePlan, MemberKind, SyncPlan};
-use klavo_sops::{Format, Rules, SopsFile};
+use klavo_sops::{Format, PlainDoc, Rules};
 
 /// The test binary re-invoked by `run_passes_values_and_exit_code`.
 #[test]
@@ -98,7 +98,11 @@ impl Fx {
             .env_remove("SOPS_AGE_KEY_FILE")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("VISUAL")
-            .env_remove("EDITOR");
+            .env_remove("EDITOR")
+            .env_remove("KLAVO_SOPS")
+            .env_remove("KLAVO_SOPS_MIRROR");
+        let (var, value) = common::klavo_home_for_cli();
+        cmd.env(var, value);
         cmd
     }
 
@@ -138,8 +142,8 @@ impl Fx {
 
     /// The value of `name` in the dotenv file `rel`, decrypted with ci's key.
     fn decrypted(&self, rel: &str, name: &str) -> String {
-        let file = SopsFile::parse(Format::Dotenv, &self.read(rel)).unwrap();
-        let doc = file.decrypt(&self.team.ci).unwrap();
+        let plain = common::secrets::decrypt(&self.repo.path().join(rel), &self.team.ci);
+        let doc = PlainDoc::parse(Format::Dotenv, &plain).unwrap();
         let (vars, _) = values_of(&doc, rel).unwrap();
         vars.iter()
             .find(|(n, _)| n == name)
@@ -952,22 +956,33 @@ fn edit_again_in_a_terminal_reopens_the_editor() {
 }
 
 #[test]
-fn status_flags_sops_files_in_other_formats() {
+fn status_reads_sops_files_in_other_formats_like_any_other() {
     let fx = Fx::new();
     let keys = [Team::pub_of(&fx.team.ana), Team::pub_of(&fx.team.ci)];
     fx.repo.write(
         "secrets/staging/tls.key",
         &common::secrets::sops_binary("key\n", &keys),
     );
+    fx.repo.write(
+        "secrets/staging/short.key",
+        &common::secrets::sops_binary("key\n", &keys[..1]),
+    );
     let out = fx.klavo(&["status"]);
     assert_eq!(out.code, 3, "{}", out.all());
     assert!(
         out.stdout
-            .contains("uses a format Klavo 0.1 can't re-encrypt\n    secrets/staging/tls.key"),
+            .contains("needs sync\n    secrets/staging/short.key  (staging)"),
         "{}",
         out.stdout
     );
-    assert!(out.stdout.contains("sops updatekeys"), "{}", out.stdout);
+    let (_, up_to_date) = out.stdout.split_once("up to date\n").unwrap();
+    assert!(
+        up_to_date.contains("    secrets/staging/tls.key  (staging)"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("can't re-encrypt"), "{}", out.stdout);
+    assert!(!out.stdout.contains("sops updatekeys"), "{}", out.stdout);
 }
 
 /// With only `SOPS_AGE_KEY` and no agent, its key unlocks, as a machine key.
@@ -1239,4 +1254,139 @@ fn sync_rerun_with_only_leftovers_commits_them() {
     );
     let committed = fx.repo.git(&["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(committed.trim(), "secrets/staging/a.env");
+}
+
+/// The first command that needs `sops` downloads it, saying so on stderr;
+/// the next one finds it installed.
+#[test]
+fn first_use_prints_the_download_line_once() {
+    if std::env::var_os("KLAVO_TEST_SOPS").is_some() {
+        eprintln!("skipped: KLAVO_TEST_SOPS isn't the pinned release");
+        return;
+    }
+    let bytes = std::fs::read(common::sops_path()).unwrap();
+    let server = common::http::Server::start(common::http::Reply::Bytes(bytes));
+    let fx = Fx::new();
+    let klavo_home = tempfile::tempdir().unwrap();
+    let set = |name: &str| {
+        let mut cmd = fx.command(&["set", "secrets/staging/a.env", name]);
+        cmd.env("KLAVO_HOME", klavo_home.path())
+            .env("KLAVO_SOPS_MIRROR", server.url())
+            .env_remove("KLAVO_SOPS");
+        fx.run_with(cmd, "value")
+    };
+    let first = set("Y");
+    assert_eq!(first.code, 0, "{}", first.all());
+    assert_eq!(
+        first
+            .stderr
+            .matches("Downloading sops 3.13.3 for Klavo (one time, ")
+            .count(),
+        1,
+        "{}",
+        first.stderr
+    );
+    assert!(first.stderr.contains(" MB)… done\n"), "{}", first.stderr);
+    let second = set("Z");
+    assert_eq!(second.code, 0, "{}", second.all());
+    assert!(!second.stderr.contains("Downloading"), "{}", second.stderr);
+    assert_eq!(server.count(), 1);
+    assert_eq!(fx.decrypted("secrets/staging/a.env", "Z"), "value");
+}
+
+/// Without network access, the release file is downloaded by hand into a
+/// folder and `KLAVO_SOPS_MIRROR` points at it: Klavo checks and installs
+/// it, and the installed `sops` runs.
+#[test]
+fn sops_installs_from_a_folder_named_by_the_mirror() {
+    if std::env::var_os("KLAVO_TEST_SOPS").is_some() {
+        eprintln!("skipped: KLAVO_TEST_SOPS isn't the pinned release");
+        return;
+    }
+    let pin = klavo::sops::pin::current().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join(pin.asset);
+    std::fs::write(&file, std::fs::read(common::sops_path()).unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let fx = Fx::new();
+    let klavo_home = tempfile::tempdir().unwrap();
+    let mut cmd = fx.command(&["set", "secrets/staging/a.env", "Y"]);
+    cmd.env("KLAVO_HOME", klavo_home.path())
+        .env("KLAVO_SOPS_MIRROR", folder.path())
+        .env_remove("KLAVO_SOPS");
+    let out = fx.run_with(cmd, "value");
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(fx.decrypted("secrets/staging/a.env", "Y"), "value");
+}
+
+/// A file that also lists a KMS key: `status` says it uses other keys,
+/// without naming a Klavo version.
+#[test]
+fn status_names_files_with_other_keys() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/kms.yaml",
+        &common::secrets::encrypt_with_kms("a: 1\n", &[&fx.team.ana, &fx.team.ci]),
+    );
+    let out = fx.klavo(&["status"]);
+    assert!(
+        out.stdout
+            .contains("uses keys other than age (not managed by Klavo)"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("0.1"), "{}", out.stdout);
+}
+
+/// An INI file whose KMS key a later `[SOPS]` section seems to empty:
+/// sops reads `[SOPS]` as data, so `status` says the file uses other keys.
+#[test]
+fn status_sees_a_kms_key_behind_a_lookalike_ini_section() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/app.ini",
+        &common::secrets::sops_ini_with_hidden_kms(&[
+            Team::pub_of(&fx.team.ana),
+            Team::pub_of(&fx.team.ci),
+        ]),
+    );
+    let out = fx.klavo(&["status"]);
+    let line = out
+        .stdout
+        .lines()
+        .skip_while(|l| !l.contains("uses keys other than age"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(line.contains("app.ini"), "{}", out.stdout);
+}
+
+#[test]
+fn status_names_ini_files_with_syntax_klavo_cant_check() {
+    let fx = Fx::new();
+    fx.repo.write(
+        "secrets/staging/app.ini",
+        &common::secrets::sops_ini_with_multiline_value(&[
+            Team::pub_of(&fx.team.ana),
+            Team::pub_of(&fx.team.ci),
+        ]),
+    );
+    let out = fx.klavo(&["status"]);
+    let line = out
+        .stdout
+        .lines()
+        .skip_while(|l| !l.contains("uses INI syntax Klavo can't check"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(line.contains("app.ini"), "{}", out.stdout);
+    assert!(
+        !out.stdout.contains("keys other than age"),
+        "{}",
+        out.stdout
+    );
 }

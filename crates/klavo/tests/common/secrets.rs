@@ -1,8 +1,11 @@
-//! Encrypted fixtures written with test identities.
+//! Encrypted fixtures written by the real `sops` with test identities.
 
 use age::x25519::Identity;
+use std::path::Path;
+
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
-use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, Scalar, SopsFile};
+use klavo::sops::{AgeKeys, SopsFailure};
+use klavo_sops::{Format, Rules};
 
 use super::fake_agent::{proof, seeded_key};
 
@@ -77,7 +80,7 @@ fn other_age() -> String {
     Team::pub_of(&Identity::generate())
 }
 
-/// `src` encrypted for `recipients` with `rules`.
+/// `src` encrypted for `recipients` with `rules`, by the real `sops`.
 pub fn encrypt(format: Format, src: &str, rules: &Rules, recipients: &[&Identity]) -> String {
     let keys: Vec<String> = recipients.iter().map(|i| Team::pub_of(i)).collect();
     encrypt_for_keys(format, src, rules, &keys)
@@ -85,10 +88,9 @@ pub fn encrypt(format: Format, src: &str, rules: &Rules, recipients: &[&Identity
 
 /// Like [`encrypt`], for public keys only.
 pub fn encrypt_for_keys(format: Format, src: &str, rules: &Rules, keys: &[String]) -> String {
-    let doc = PlainDoc::parse(format, src).unwrap();
-    SopsFile::encrypt(&doc, rules, keys, time::OffsetDateTime::UNIX_EPOCH)
-        .unwrap()
-        .to_string()
+    super::sops()
+        .encrypt(src.as_bytes(), format, keys, rules)
+        .unwrap_or_else(|e| panic!("sops can't encrypt the fixture: {e}"))
 }
 
 /// A YAML file encrypted with sops's default rules.
@@ -96,64 +98,92 @@ pub fn encrypt_yaml(src: &str, recipients: &[&Identity]) -> String {
     encrypt(Format::Yaml, src, &Rules::sops_default(), recipients)
 }
 
-/// A YAML file whose metadata also holds a KMS key.
+/// A YAML file whose metadata also holds a KMS key. Only its metadata is
+/// read: the KMS entry is written in by hand, so nothing can decrypt it.
 pub fn encrypt_with_kms(src: &str, recipients: &[&Identity]) -> String {
-    let keys: Vec<String> = recipients.iter().map(|i| Team::pub_of(i)).collect();
-    let doc = PlainDoc::parse(Format::Yaml, src).unwrap();
-    let mut file = SopsFile::encrypt(
-        &doc,
-        &Rules::sops_default(),
-        &keys,
-        time::OffsetDateTime::UNIX_EPOCH,
+    let text = encrypt_yaml(src, recipients);
+    assert!(text.contains("\nsops:\n"), "sops wrote no sops block");
+    text.replacen(
+        "\nsops:\n",
+        "\nsops:\n    kms:\n        - arn: arn:aws:kms:eu-west-1:111122223333:key/x\n",
+        1,
     )
-    .unwrap();
-    file.metadata.non_age.push("kms".into());
-    file.metadata.extra.push((
-        "kms".into(),
-        Node::List(vec![Entry::Item(Node::Map(vec![Entry::Pair(
-            "arn".into(),
-            Node::Scalar(Scalar::Str(
-                "arn:aws:kms:eu-west-1:111122223333:key/x".into(),
-            )),
-        )]))]),
-    ));
-    file.to_string()
 }
 
 /// What sops writes for a file whose extension it doesn't know (`.key`,
 /// `.pem`, `.txt`, `.env.production`, …): its "binary" store, a JSON
 /// document with the whole content encrypted under `data`.
 pub fn sops_binary(content: &str, keys: &[String]) -> String {
-    let doc = PlainDoc {
-        format: Format::Json,
-        tree: Node::Map(vec![Entry::Pair(
-            "data".into(),
-            Node::Scalar(Scalar::Str(content.into())),
-        )]),
-    };
-    SopsFile::encrypt(
-        &doc,
-        &Rules::sops_default(),
-        keys,
-        time::OffsetDateTime::UNIX_EPOCH,
-    )
-    .unwrap()
-    .to_string()
+    // sops stores no encryption rules for a file it keeps whole.
+    encrypt_for_keys(Format::Binary, content, &Rules::default(), keys)
 }
 
 /// What sops writes for an `.ini` file: values encrypted in place, and the
-/// metadata flattened into a `[sops]` section, keys padded as sops pads them.
+/// metadata flattened into a `[sops]` section.
+///
+/// sops ends INI lines with `\r\n` on Windows; the text is returned with
+/// `\n` everywhere, so tests can edit it the same way on every system.
 pub fn sops_ini(keys: &[String]) -> String {
-    let enc = "ENC[AES256_GCM,data:eg==,iv:nAAc6cXDrz/PEIKc2qnW5zS22eRc4hlzpAqJdXY8Bko=,tag:5YtFr2TgwqIZU9B8+4nCaA==,type:str]";
-    let mut text = format!("[db]\npassword = {enc}\n\n[sops]\n");
-    for (i, key) in keys.iter().enumerate() {
-        text.push_str(&format!(
-            "age__list_{i}__map_enc       = -----BEGIN AGE ENCRYPTED FILE-----\\nYWdl\\n-----END AGE ENCRYPTED FILE-----\\n\n"
-        ));
-        text.push_str(&format!("age__list_{i}__map_recipient = {key}\n"));
-    }
-    text.push_str(&format!(
-        "lastmodified               = 2026-12-09T09:32:20Z\nmac                        = {enc}\nunencrypted_suffix         = _unencrypted\nversion                    = 3.13.3\n"
-    ));
-    text
+    encrypt_for_keys(
+        Format::Ini,
+        "[db]\npassword = x\n",
+        &Rules::sops_default(),
+        keys,
+    )
+    .replace("\r\n", "\n")
+}
+
+/// The file at `path` decrypted by the real `sops` with `id`, as text; the
+/// format comes from the file's name.
+pub fn decrypt(path: &Path, id: &Identity) -> String {
+    try_decrypt(path, id).unwrap_or_else(|e| panic!("sops can't decrypt {}: {e}", path.display()))
+}
+
+/// Like [`decrypt`], keeping `sops`'s failure.
+pub fn try_decrypt(path: &Path, id: &Identity) -> Result<String, SopsFailure> {
+    let keys = AgeKeys::from_identities(std::slice::from_ref(id));
+    let plain = super::sops().decrypt(path, Format::from_path(path), &keys)?;
+    Ok(String::from_utf8(plain.to_vec()).expect("the plaintext is text"))
+}
+
+/// `text`, a YAML sops file, with the value of the top-level `key` marked
+/// as an integer instead of a string: the MAC still matches, but sops then
+/// fails while decrypting it, quoting the plaintext in its message.
+pub fn retyped(text: &str, key: &str) -> String {
+    let start = format!("{key}: ENC[");
+    let mut done = false;
+    let out: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if !done && line.trim_start().starts_with(&start) {
+                done = true;
+                line.replace(",type:str]", ",type:int]")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    assert!(done, "no encrypted `{key}` in the file");
+    out.join("\n") + "\n"
+}
+
+/// What sops writes for an `.ini` file, with an AWS KMS key added to its
+/// `[sops]` section and emptied again in a later `[SOPS]` section. sops
+/// matches section names exactly, so it reads `[SOPS]` as data and would
+/// reach for the KMS key.
+pub fn sops_ini_with_hidden_kms(keys: &[String]) -> String {
+    let text = sops_ini(keys);
+    let kms = "kms__list_0__map_arn        = arn:aws:kms:us-east-1:111122223333:key/x\nkms__list_0__map_created_at = 2026-12-09T11:40:47Z\nkms__list_0__map_enc        = AQICAHhKMSDATAKEY\n";
+    assert!(text.contains("\n[sops]\n"), "sops wrote no [sops] section");
+    let text = text.replacen("\n[sops]\n", &format!("\n[sops]\n{kms}"), 1);
+    format!(
+        "{text}\n[SOPS]\nkms__list_0__map_arn =\nkms__list_0__map_created_at =\nkms__list_0__map_enc =\n"
+    )
+}
+
+/// Real `sops` INI output for `keys`, with a value spanning lines added in a
+/// data section: a file Klavo can't check, though it lists only age keys.
+#[allow(dead_code)]
+pub fn sops_ini_with_multiline_value(keys: &[String]) -> String {
+    format!("{}\n[notes]\ntext = `two\nlines`\n", sops_ini(keys))
 }

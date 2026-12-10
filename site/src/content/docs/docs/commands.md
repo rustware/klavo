@@ -139,7 +139,7 @@ klavo group remove <name> [--no-commit]
 
 `add` creates a group covering the given patterns. Its first member is you, or the people and machines named with `-m` (`--member`, repeatable) instead. If Klavo can't tell who you are and you gave no `-m`, it stops and asks for one. `edit` replaces a group's patterns. `remove` deletes a group.
 
-Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one encrypted with something other than age (KMS, PGP, …), or one sops stores as INI or whole (see [Files Klavo can't manage](existing-sops.md#files-klavo-cant-manage)).
+Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one that also uses something other than age (KMS, PGP, …). Groups may cover INI and binary files (see [Files Klavo can't manage](existing-sops.md#files-klavo-cant-manage)).
 
 Approvals: 0.
 
@@ -177,11 +177,15 @@ Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doe
 
 Before anything else, `sync` checks every person's proof. If an entry's proof is missing or doesn't match its keys, it refuses, naming the person: ask them to run `klavo onboard` on this branch, which signs their entry again.
 
-Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS or PGP keys, or is stored in a format Klavo 0.1 can't re-encrypt.
+Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, is an INI file with syntax Klavo can't check, or is an INI or binary file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand.
 
 `sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
 
 If a sync stops midway, the files it already re-encrypted stay in your working tree, uncommitted. The next `sync` lists them under `Also committing N files an earlier sync re-encrypted but didn't commit:` and commits them along with the rest, after the same question; if nothing else needs re-encrypting, it lists them as `Committing N files …` and commits just those. When `sync` is about to write or commit something, any other uncommitted change to a file in one of Klavo's groups, such as a value you set and haven't committed yet, makes it stop before it asks anything: commit or stash it first, or use `--no-commit`. When there is nothing to re-encrypt and nothing left over, it prints `Nothing to re-encrypt.` and leaves such changes alone.
+
+`sync` handles YAML, JSON, dotenv, INI and binary files. It keeps every value line of a file unchanged when it only adds people, so the diff touches only the `sops:` metadata; when it removes someone or changes the rules, the file gets a new data key.
+
+A `sync` that has nothing to do never needs `sops`, so it downloads nothing.
 
 Approvals: 1.
 
@@ -191,9 +195,9 @@ Approvals: 1.
 klavo status
 ```
 
-Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses a format Klavo 0.1 can't re-encrypt*, *uses KMS/PGP*, *up to date*, *not managed by Klavo*, or *no group*.
+Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *up to date*, *not managed by Klavo*, or *no group*.
 
-Exits with 3 when something needs attention: a person whose entry has no valid proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS or PGP or a format Klavo 0.1 can't re-encrypt. It exits with 0 otherwise, so you can use it as a CI check.
+Exits with 3 when something needs attention: a person whose entry has no valid proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
 
 Approvals: 0.
 
@@ -213,7 +217,7 @@ There's no flag for the value, so it never shows up in your process list or shel
 
 `<name>` is a top-level key. In a Kubernetes Secret (`kind: Secret`) it goes into `stringData`. An existing key keeps its place and its comments; a new one is added at the end. The value is always stored as a string. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it.
 
-The file gets a new data key. `set` refuses a file that isn't encrypted for exactly its group's members; run `klavo sync` first. A file in a group's paths that isn't encrypted at all is refused by `set`, `edit`, `run` and `sync` alike: its values may already be in git history, so change them, remove the file, and recreate the values with `klavo set`. It also refuses a key whose value the group's encryption rules would leave unencrypted, for example a name ending in `_unencrypted`, and tells you to use another name. Comments are never turned into plain text.
+`set` works on YAML, JSON and dotenv files, and refuses INI and binary ones. The file gets a new data key. `set` refuses a file that isn't encrypted for exactly its group's members; run `klavo sync` first. A file in a group's paths that isn't encrypted at all is refused by `set`, `edit`, `run` and `sync` alike: its values may already be in git history, so change them, remove the file, and recreate the values with `klavo set`. It also refuses a key whose value the group's encryption rules would leave unencrypted, for example a name ending in `_unencrypted`, and tells you to use another name. Comments are never turned into plain text.
 
 `<file>` is relative to the directory you run the command in.
 
@@ -225,7 +229,7 @@ Approvals: 1.
 klavo edit <file>
 ```
 
-Decrypts the file to a temporary copy, opens your editor, and encrypts it again when you close the editor, with a new data key. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it. Like `set`, refuses a file that needs a sync. `<file>` is relative to the directory you run the command in.
+Decrypts the file to a temporary copy, opens your editor, and encrypts it again when you close the editor, with a new data key. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it. Like `set`, refuses a file that needs a sync. `edit` handles YAML, JSON, dotenv and INI files; it refuses a binary file and suggests `sops edit` instead. Klavo finds `sops` before it opens the editor. `<file>` is relative to the directory you run the command in.
 
 The editor is `$VISUAL`, else `$EDITOR`, else `vi` (`notepad` on Windows). A value with arguments, such as `code -w`, works.
 
@@ -269,13 +273,25 @@ Prints shell completions for `bash`, `zsh`, `fish`, `elvish` or `powershell`. Fo
 klavo completions zsh > "${fpath[1]}/_klavo"
 ```
 
+## The `sops` download
+
+The first command that actually needs `sops` downloads the pinned release (3.13.3, about 50 MB) into `~/.klavo/sops/3.13.3/` and checks its SHA-256 against the value pinned in Klavo. On Windows that folder is `%USERPROFILE%\.klavo\sops\3.13.3\`. The command prints one line first: `Downloading sops 3.13.3 for Klavo (one time, N MB)…`.
+
+Commands that need no decryption or encryption never download: `status`, the access changes, and `sync` with nothing to do. `edit` finds `sops` before it opens the editor, and `set`, `edit` and `run` find it before they ask for your key's approval. If the download fails, the error names the release file's URL and its SHA-256. To install it without network access, download that file into a folder and run the command again with `KLAVO_SOPS_MIRROR` set to the folder's full path: Klavo checks the file's SHA-256 and installs a copy of it.
+
 ## Environment variables
 
 | Variable | Used for |
 |---|---|
 | `KLAVO_AGE_KEY` | An `AGE-SECRET-KEY-1…` line to use instead of a password manager, for machines. When it's set, Klavo uses only that key and asks no SSH agent. |
 | `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` | Extra keys to decrypt with, next to the key from your password manager, for compatibility with `sops`. Without an SSH agent, they stand in for you as a machine key does. |
+| `KLAVO_HOME` | The folder Klavo keeps its downloads in, instead of `~/.klavo` (`%USERPROFILE%\.klavo` on Windows). |
+| `KLAVO_SOPS` | The path of your own `sops`, version 3.13.2 or newer. Klavo uses it and never downloads one. Point it at the real binary, not at a version manager's shim (asdf, mise): Klavo runs `sops` with a cleared environment, in which such a shim fails. |
+| `KLAVO_SOPS_MIRROR` | Where to get `sops` instead of GitHub's releases: a base URL (Klavo fetches `<URL>/v3.13.3/<file>`), or the full path of a folder that holds the release file under its own name, such as `sops-v3.13.3.linux.amd64`. Either way the file is checked against the SHA-256 pinned in Klavo before it's installed. |
+| `HTTPS_PROXY`, `ALL_PROXY` | The proxy to download `sops` through. |
 | `SSH_AUTH_SOCK` | The first SSH agent Klavo asks. |
 | `VISUAL`, `EDITOR` | The editor `klavo edit` opens: `VISUAL` first, then `EDITOR`. |
 
 Klavo removes `KLAVO_AGE_KEY`, `SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` from the environment of commands started by `klavo run`.
+
+The `sops` program itself runs with a cleared environment, so `SOPS_*` settings you have are ignored; see [Security](security.md#the-sops-program).

@@ -21,7 +21,7 @@ sops:
             …
 ```
 
-Klavo reads and writes these files itself, the same way `sops` does. Anything that understands SOPS keeps working: CI, Flux, mise, Terraform's SOPS provider, and `sops` itself. You can stop using Klavo at any time and keep your files.
+Klavo does its encryption with the official `sops` program, which it downloads and checks the first time it needs it. Anything that understands SOPS keeps working: CI, Flux, mise, Terraform's SOPS provider, and `sops` itself. You can stop using Klavo at any time and keep your files.
 
 Each file has its own random **data key** that encrypts its values. The data key is then encrypted once for each person or machine that may read the file. Changing who can read a file means re-encrypting its data key, which is what `klavo sync` does.
 

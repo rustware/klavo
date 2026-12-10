@@ -1,8 +1,8 @@
 [package]
 name = "klavo-sops"
-description = "Read and write SOPS files encrypted for age recipients, compatible with sops"
-keywords = ["sops", "age", "encryption", "secrets"]
-categories = ["cryptography", "encoding"]
+description = "Read SOPS files' metadata and plaintext documents, and edit YAML without losing comments; encryption is left to sops"
+keywords = ["sops", "age", "secrets", "yaml"]
+categories = ["encoding"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,14 +11,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
-aes-gcm.workspace = true
-age.workspace = true
-base64.workspace = true
-rand.workspace = true
 regex.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
-time.workspace = true
-zeroize.workspace = true
 serde_json.workspace = true
 saphyr-parser.workspace = true

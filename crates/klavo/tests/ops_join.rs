@@ -103,6 +103,7 @@ fn run_key<T>(
         prompt: &mut prompt,
         key,
         now: time::OffsetDateTime::UNIX_EPOCH,
+        sops: &mut klavo::sops::LazySops::ready(common::sops()),
     };
     f(&mut ctx)
 }

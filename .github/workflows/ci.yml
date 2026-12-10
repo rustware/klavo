@@ -26,34 +26,24 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
 
-  live-sops:
-    name: Live sops ${{ matrix.sops.version }}
+  sops-minimum:
+    # The oldest sops Klavo accepts through KLAVO_SOPS.
+    name: Test (ubuntu-latest, sops 3.13.2)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        sops:
-          # Official release binaries, pinned by the SHA-256 from each
-          # release's published checksums file.
-          - version: 3.13.3
-            sha256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
-          - version: 3.12.2
-            sha256: 14e2e1ba3bef31e74b70cf0b674f6443c80f6c5f3df15d05ffc57c34851b4998
-          - version: 3.11.0
-            sha256: 775f1384d55decfad228e7196a3f683791914f92a473f78fc47700531c29dfef
+    env:
+      SOPS_VERSION: 3.13.2
+      # The official release's SHA-256 for sops-v3.13.2.linux.amd64.
+      SOPS_SHA256: 154dfe4cd70554bdd82b98e4cd4acf191d43d01ead6f00a73477aa44c4ac42ef
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - name: Install sops ${{ matrix.sops.version }}
+      - name: Install sops ${{ env.SOPS_VERSION }}
         run: |
-          curl -fsSL -o sops "https://github.com/getsops/sops/releases/download/v${{ matrix.sops.version }}/sops-v${{ matrix.sops.version }}.linux.amd64"
-          echo "${{ matrix.sops.sha256 }}  sops" | sha256sum --check
-          chmod +x sops
-          sudo mv sops /usr/local/bin/sops
-          sops --version --check-for-updates=false
-      - run: cargo test -p klavo-sops --test live_sops
-        env:
-          KLAVO_LIVE_SOPS: "1"
-      - run: cargo test -p klavo --test live_sops_config
-        env:
-          KLAVO_LIVE_SOPS: "1"
+          dir="$RUNNER_TEMP/sops-$SOPS_VERSION"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/sops" "https://github.com/getsops/sops/releases/download/v$SOPS_VERSION/sops-v$SOPS_VERSION.linux.amd64"
+          echo "$SOPS_SHA256  $dir/sops" | sha256sum -c -
+          chmod 755 "$dir/sops"
+          "$dir/sops" --version --disable-version-check
+          echo "KLAVO_TEST_SOPS=$dir/sops" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --no-fail-fast

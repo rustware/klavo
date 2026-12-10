@@ -112,10 +112,12 @@ fn every_error() -> Vec<Error> {
         Error::NonAgeInGroup {
             group: s("staging"),
             file: s("secrets/kms.yaml"),
+            why: klavo::files::non_age_reason(false),
         },
-        Error::OtherFormatInGroup {
+        Error::NonAgeInGroup {
             group: s("staging"),
-            file: s("secrets/tls.key"),
+            file: s("secrets/app.ini"),
+            why: klavo::files::non_age_reason(true),
         },
         Error::GroupHasFiles {
             group: s("staging"),
@@ -199,6 +201,10 @@ fn every_error() -> Vec<Error> {
             path: s("secrets/a.yaml"),
             reason: s("it changed while you were editing: run `klavo edit` again"),
         },
+        Error::SopsOutput {
+            path: s("secrets/a.yaml"),
+            reason: s("is for other recipients than the group's members"),
+        },
         Error::DeniedName {
             file: s("secrets/a.env"),
             name: s("PATH"),
@@ -230,6 +236,26 @@ fn every_error() -> Vec<Error> {
         Error::Io {
             path: s("secrets/a.yaml"),
             source: io(),
+        },
+        Error::SopsDownload {
+            version: s("3.13.3"),
+            from: s("https://example.com/v3.13.3/sops"),
+            url: s("https://github.com/getsops/sops/releases/download/v3.13.3/sops"),
+            sha256: s("abc123"),
+            cause: s("connection refused"),
+        },
+        Error::SopsChecksum {
+            url: s("https://example.com/v3.13.3/sops"),
+            expected: s("abc123"),
+            actual: s("def456"),
+        },
+        Error::SopsOverride {
+            path: s("/opt/sops"),
+            problem: s("its version is 3.12.9"),
+        },
+        Error::SopsUnsupportedPlatform {
+            os: s("freebsd"),
+            arch: s("x86_64"),
         },
     ]
 }
@@ -264,6 +290,9 @@ const NEXT_STEP: &[&str] = &[
     "remove ",
     "rewrite ",
     "use a name",
+    "download ",
+    "set klavo_sops",
+    "install sops",
 ];
 
 fn variant(e: &Error) -> String {

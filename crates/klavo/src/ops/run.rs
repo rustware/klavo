@@ -7,13 +7,14 @@ use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use klavo_sops::{Entry, Format, Node, PlainDoc, Scalar, SopsFile};
+use klavo_sops::{Entry, Format, Node, PlainDoc, Scalar};
 use zeroize::Zeroizing;
 
 use super::Ctx;
-use super::sync::{Problem, open as decrypt, sops_reason};
+use super::crypt::{self, Refused};
 use crate::Error;
 use crate::files::{self, FileState};
+use crate::sops::{AgeKeys, SopsFailure};
 use crate::suggest;
 use crate::term::clean_line;
 
@@ -276,10 +277,30 @@ fn stop(path: &str, reason: &str) -> Error {
 pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
     let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
     let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
+    let scanned = files::scan(ctx.ws, &cfg)?;
+    // `sops` may have to be downloaded: when a file may be decrypted, that
+    // comes before any approval.
+    let readable = |file: &files::SecretFile| {
+        file.group
+            .as_ref()
+            .is_some_and(|g| groups.is_empty() || groups.contains(g))
+            && matches!(file.format, Format::Yaml | Format::Json | Format::Dotenv)
+            && matches!(
+                file.state,
+                FileState::UpToDate
+                    | FileState::UnknownRecipients { .. }
+                    | FileState::NeedsSync { .. }
+            )
+    };
+    let sops = match scanned.iter().any(readable) {
+        true => Some(ctx.sops.get()?.clone()),
+        false => None,
+    };
     let ids = ctx
         .unlock
         .identities(&klavo.people, ctx.key, &mut *ctx.prompt)?;
     let mine: Vec<String> = ids.iter().map(|i| i.to_public().to_string()).collect();
+    let keys = AgeKeys::from_identities(&ids);
     let is_mine = |group: &str| klavo.recipients(group).iter().any(|r| mine.contains(r));
     let you = klavo
         .people
@@ -322,7 +343,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
 
     let mut vars = Vars::new();
     let mut origin: Vec<String> = Vec::new(); // the file of each var
-    for file in files::scan(ctx.ws, &cfg)? {
+    for file in scanned {
         let Some(group) = file
             .group
             .as_deref()
@@ -331,17 +352,13 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             continue;
         };
         let shown = clean_line(&file.path).into_owned();
+        let non_age = |unchecked_syntax| {
+            let why = crate::files::non_age_reason(unchecked_syntax);
+            format!("`{shown}` {why}, so it was skipped")
+        };
         match &file.state {
-            FileState::NonAge => {
-                notes.push(format!(
-                    "`{shown}` is also encrypted for keys that aren't age keys, so it was skipped"
-                ));
-                continue;
-            }
-            FileState::OtherFormat => {
-                notes.push(format!(
-                    "`{shown}` is a sops file in a format Klavo 0.1 can't read (only .yaml, .json and .env), so it was skipped"
-                ));
+            FileState::NonAge { unchecked_syntax } => {
+                notes.push(non_age(*unchecked_syntax));
                 continue;
             }
             FileState::NotManaged | FileState::NoGroup => continue,
@@ -358,6 +375,12 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             | FileState::UnknownRecipients { .. }
             | FileState::NeedsSync { .. } => {}
         }
+        if matches!(file.format, Format::Ini | Format::Binary) {
+            notes.push(format!(
+                "`{shown}` is an INI or binary sops file, which `klavo run` can't turn into variables (only YAML, JSON and dotenv), so it was skipped"
+            ));
+            continue;
+        }
         let needs_sync = matches!(file.state, FileState::NeedsSync { .. });
         let text = ctx.ws.read(&file.path)?.ok_or_else(|| {
             stop(
@@ -365,24 +388,47 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
                 "it disappeared while Klavo was reading it: run the command again",
             )
         })?;
-        let format = file.format.ok_or_else(|| {
-            stop(
-                &file.path,
-                "it isn't a format Klavo can read: convert it to .yaml, .json or .env",
-            )
-        })?;
-        let sops = SopsFile::parse(format, &text).map_err(|e| stop(&file.path, sops_reason(&e)))?;
-        let doc = match decrypt(&sops, &ids) {
-            Ok((doc, _)) => doc,
-            Err(Problem::NotMine) => {
+        let format = file.format;
+        let sops = match &sops {
+            Some(sops) => sops,
+            None => ctx.sops.get()?,
+        };
+        let plain = match crypt::decrypt(sops, format, &text, &keys) {
+            Ok(plain) => plain,
+            // The file changed since it was looked at.
+            Err(Refused::NonAge { unchecked_syntax }) => {
+                notes.push(non_age(unchecked_syntax));
+                continue;
+            }
+            Err(Refused::NotSops) => {
+                return Err(stop(
+                    &file.path,
+                    "it isn't a SOPS file Klavo can read; restore it with git",
+                ));
+            }
+            Err(Refused::Sops(SopsFailure::NotARecipient)) => {
                 return Err(Error::NeedsSyncForRun {
                     path: shown,
                     group: clean_line(group).into_owned(),
                     you,
                 });
             }
-            Err(Problem::Broken(reason)) => return Err(stop(&file.path, &reason)),
+            Err(Refused::Sops(failure)) => {
+                return Err(crypt::decrypt_error(&file.path, failure));
+            }
         };
+        let doc = std::str::from_utf8(&plain)
+            .ok()
+            .and_then(|text| PlainDoc::parse(format, text).ok())
+            .ok_or_else(|| {
+                stop(
+                    &file.path,
+                    &format!(
+                        "its decrypted content isn't {} Klavo can read: fix it with `klavo edit {shown}`",
+                        crypt::format_name(format)
+                    ),
+                )
+            })?;
         if needs_sync {
             notes.push(format!(
                 "`{shown}` isn't encrypted for everyone in {} yet; it was read with your key. Someone in {} should run `klavo sync`",

@@ -2,7 +2,6 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
-use std::str::FromStr;
 
 pub fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
@@ -22,20 +21,4 @@ pub fn corpus(exts: &[&str]) -> Vec<String> {
 
 pub fn read(dir: &str, name: &str) -> String {
     std::fs::read_to_string(corpus_dir().join(dir).join(name)).unwrap()
-}
-
-/// The test-only identity the corpus is encrypted for.
-pub fn test_identity() -> age::x25519::Identity {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/compat/test-key.txt");
-    let text = std::fs::read_to_string(path).unwrap();
-    let line = text
-        .lines()
-        .find(|l| l.starts_with("AGE-SECRET-KEY-"))
-        .unwrap();
-    age::x25519::Identity::from_str(line).unwrap()
-}
-
-/// The test identity's public key.
-pub fn test_recipient() -> String {
-    test_identity().to_public().to_string()
 }

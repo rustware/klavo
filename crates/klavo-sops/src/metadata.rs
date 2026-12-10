@@ -1,5 +1,6 @@
 //! The `sops` block of a file.
 
+use crate::stores::{Format, dotenv, json, yaml};
 use crate::tree::{Entry, Node, Scalar};
 use crate::{Error, Rules};
 
@@ -20,15 +21,21 @@ pub struct Metadata {
     pub mac: String,
     pub rules: Rules,
     pub version: String,
-    /// Names of non-empty key sections other than age (kms, pgp, …).
+    /// Names of non-empty key sections other than age (kms, pgp, …). In an
+    /// INI file, every non-empty field Klavo doesn't know is one.
     pub non_age: Vec<String>,
-    /// Entries Klavo doesn't interpret, kept as they are.
+    /// An INI file with a line Klavo can't be sure `sops` reads the same way
+    /// (a value that may span lines, a quoted key, a `sops` header with more
+    /// on its line): its key list can't be trusted.
+    pub unchecked_syntax: bool,
+    /// Entries Klavo doesn't interpret.
     pub extra: Vec<(String, Node)>,
 }
 
-const KEY_SECTIONS: [&str; 6] = [
+const KEY_SECTIONS: [&str; 7] = [
     "kms",
     "gcp_kms",
+    "hckms",
     "azure_kv",
     "hc_vault",
     "pgp",
@@ -36,6 +43,21 @@ const KEY_SECTIONS: [&str; 6] = [
 ];
 
 impl Metadata {
+    /// Reads the metadata of a sops file in any of the five formats, without
+    /// decrypting anything. [`Error::NoMetadata`] if the text isn't a sops file
+    /// of that format. A binary or INI file that doesn't hold sops metadata is
+    /// just another file, so it is never a parse error.
+    pub fn read(format: Format, text: &str) -> Result<Metadata, Error> {
+        let node = match format {
+            Format::Yaml => yaml::parse(text)?.1,
+            Format::Json => json::parse(text)?.1,
+            Format::Dotenv => dotenv::parse(text)?.1,
+            Format::Binary => json::parse(text).ok().and_then(|(_, meta)| meta),
+            Format::Ini => return ini(text),
+        };
+        Metadata::from_node(&node.ok_or(Error::NoMetadata)?)
+    }
+
     /// Reads a `sops` block.
     pub fn from_node(node: &Node) -> Result<Metadata, Error> {
         let Node::Map(entries) = node else {
@@ -79,58 +101,224 @@ impl Metadata {
             rules,
             version: version.unwrap_or_default(),
             non_age,
+            unchecked_syntax: false,
             extra,
         })
     }
 
-    /// The `sops` block, keys in alphabetical order as sops writes them.
-    pub fn to_node(&self) -> Node {
-        let s = |v: &str| Node::Scalar(Scalar::Str(v.to_string()));
-        let mut pairs: Vec<(String, Node)> = Vec::new();
-        if !self.age.is_empty() {
-            let items = self
-                .age
-                .iter()
-                .map(|a| {
-                    Entry::Item(Node::Map(vec![
-                        Entry::Pair("enc".into(), s(&a.enc)),
-                        Entry::Pair("recipient".into(), s(&a.recipient)),
-                    ]))
-                })
-                .collect();
-            pairs.push(("age".into(), Node::List(items)));
-        }
-        let r = &self.rules;
-        for (name, value) in [
-            ("unencrypted_suffix", &r.unencrypted_suffix),
-            ("encrypted_suffix", &r.encrypted_suffix),
-            ("unencrypted_regex", &r.unencrypted_regex),
-            ("encrypted_regex", &r.encrypted_regex),
-            ("unencrypted_comment_regex", &r.unencrypted_comment_regex),
-            ("encrypted_comment_regex", &r.encrypted_comment_regex),
-        ] {
-            if let Some(v) = value {
-                pairs.push((name.into(), s(v)));
-            }
-        }
-        if r.mac_only_encrypted {
-            pairs.push((
-                "mac_only_encrypted".into(),
-                Node::Scalar(Scalar::Bool(true)),
-            ));
-        }
-        pairs.push(("lastmodified".into(), s(&self.lastmodified)));
-        pairs.push(("mac".into(), s(&self.mac)));
-        pairs.push(("version".into(), s(&self.version)));
-        pairs.extend(self.extra.iter().cloned());
-        pairs.sort_by(|a, b| a.0.cmp(&b.0));
-        Node::Map(pairs.into_iter().map(|(k, v)| Entry::Pair(k, v)).collect())
+    /// Whether only age recipients hold the data key: no other kind of key
+    /// is listed, no section Klavo doesn't know holds anything, since it may
+    /// be a kind of key a newer sops reads, and the key list can be trusted.
+    pub fn age_only(&self) -> bool {
+        self.non_age.is_empty() && !self.unchecked_syntax && !self.unknown_sections()
     }
 
-    /// Whether only age recipients hold the data key.
-    pub fn age_only(&self) -> bool {
-        self.non_age.is_empty()
+    /// Whether the only reason the file isn't age-only is INI syntax Klavo
+    /// can't check.
+    pub fn unchecked_syntax_only(&self) -> bool {
+        self.unchecked_syntax && self.non_age.is_empty() && !self.unknown_sections()
     }
+
+    fn unknown_sections(&self) -> bool {
+        self.extra.iter().any(|(_, value)| match value {
+            Node::Map(entries) | Node::List(entries) => !entries.is_empty(),
+            Node::Scalar(_) => false,
+        })
+    }
+}
+
+/// The `[sops]` fields Klavo reads besides the age keys. Any other
+/// non-empty field may hold the data key for another kind of key.
+const INI_SCALARS: [&str; 10] = [
+    "lastmodified",
+    "mac",
+    "version",
+    "unencrypted_suffix",
+    "encrypted_suffix",
+    "unencrypted_regex",
+    "encrypted_regex",
+    "unencrypted_comment_regex",
+    "encrypted_comment_regex",
+    "mac_only_encrypted",
+];
+
+/// The `[sops]` section of an INI file, where sops flattens the metadata into
+/// keys such as `age__list_0__map_recipient` and `encrypted_regex`.
+///
+/// sops reads INI files with go-ini, and Klavo reads them the same way, line
+/// by line: a leading byte order mark is dropped, only a section named
+/// exactly `sops` holds the metadata, a key ends at the first `=` or `:`,
+/// names match in any letter case, and the last of a repeated key counts.
+/// Values are read as go-ini reads a value on one line. A key for another
+/// kind of key counts if any copy of it holds something, so an empty copy
+/// can't hide one.
+///
+/// Any line go-ini may read differently makes the syntax unchecked: a value
+/// that may go on to the next lines, a quoted key, a line go-ini refuses, or
+/// a `sops` header with more on its line.
+fn ini(text: &str) -> Result<Metadata, Error> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut found = false;
+    let mut in_sops = false;
+    let mut unchecked = false;
+    // Every copy of every key, in order.
+    let mut copies: Vec<(String, &str)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.starts_with('[') {
+            match line.rfind(']').map(|end| &line[1..end]) {
+                Some(name) if !name.is_empty() => {
+                    in_sops = name.trim() == "sops";
+                    unchecked |= in_sops && line != "[sops]";
+                    found |= in_sops;
+                }
+                _ => unchecked = true,
+            }
+            continue;
+        }
+        match ini_line(line) {
+            Some((key, value)) if in_sops => copies.push((key.to_ascii_lowercase(), value)),
+            Some(_) => {}
+            None => unchecked = true,
+        }
+    }
+    if !found {
+        return Err(Error::NoMetadata);
+    }
+    // The values Klavo reads: the last copy of each key.
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    for (key, value) in &copies {
+        match fields.iter_mut().find(|(k, _)| k == key) {
+            Some(field) => field.1 = value,
+            None => fields.push((key, value)),
+        }
+    }
+    let get = |name: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_string())
+    };
+
+    // Anything other than an age key or a known field that holds something,
+    // in any copy, may be another kind of key.
+    let mut non_age: Vec<String> = Vec::new();
+    for (key, value) in &copies {
+        if value.is_empty() || key.starts_with("age__") || INI_SCALARS.contains(&key.as_str()) {
+            continue;
+        }
+        let section = key.split("__").next().unwrap_or(key);
+        if !non_age.iter().any(|s| s == section) {
+            non_age.push(section.to_string());
+        }
+    }
+
+    // `age__list_<n>__map_recipient` and `..._enc`, in list order.
+    let mut stanzas: Vec<(usize, Option<&str>, Option<&str>)> = Vec::new();
+    for (key, value) in &fields {
+        let Some(rest) = key.strip_prefix("age__") else {
+            continue;
+        };
+        let Some((n, field)) = rest
+            .strip_prefix("list_")
+            .and_then(|rest| rest.split_once("__map_"))
+        else {
+            continue;
+        };
+        let Ok(n) = n.parse::<usize>() else {
+            continue;
+        };
+        let at = match stanzas.iter().position(|s| s.0 == n) {
+            Some(at) => at,
+            None => {
+                stanzas.push((n, None, None));
+                stanzas.len() - 1
+            }
+        };
+        match field {
+            "recipient" => stanzas[at].1 = Some(value),
+            "enc" => stanzas[at].2 = Some(value),
+            _ => {}
+        }
+    }
+    stanzas.sort_by_key(|s| s.0);
+    let age = stanzas
+        .into_iter()
+        .filter_map(|(_, recipient, enc)| {
+            Some(AgeStanza {
+                recipient: recipient?.to_string(),
+                // The key's lines are joined with a literal `\n`.
+                enc: enc?.replace("\\n", "\n"),
+            })
+        })
+        .collect();
+
+    let rules = Rules {
+        unencrypted_suffix: get("unencrypted_suffix"),
+        encrypted_suffix: get("encrypted_suffix"),
+        unencrypted_regex: get("unencrypted_regex"),
+        encrypted_regex: get("encrypted_regex"),
+        unencrypted_comment_regex: get("unencrypted_comment_regex"),
+        encrypted_comment_regex: get("encrypted_comment_regex"),
+        mac_only_encrypted: get("mac_only_encrypted").as_deref() == Some("true"),
+    };
+    Ok(Metadata {
+        age,
+        lastmodified: get("lastmodified").ok_or(Error::NoMetadata)?,
+        mac: get("mac").ok_or(Error::NoMetadata)?,
+        rules,
+        version: get("version").unwrap_or_default(),
+        non_age,
+        unchecked_syntax: unchecked,
+        extra: Vec::new(),
+    })
+}
+
+/// The key and value of a trimmed INI line, read as go-ini reads them, or
+/// `None` if go-ini may read the line another way: a quoted key, which
+/// go-ini reads to its closing quote; a key go-ini refuses; or a value that
+/// may span lines.
+fn ini_line(line: &str) -> Option<(&str, &str)> {
+    if line.starts_with(['"', '`']) {
+        return None;
+    }
+    let at = line.find(['=', ':'])?;
+    let key = line[..at].trim();
+    // go-ini refuses an empty key, and numbers a `-` key itself.
+    if key.is_empty() || key == "-" {
+        return None;
+    }
+    Some((key, ini_value(line[at + 1..].trim())?))
+}
+
+/// A trimmed INI value as go-ini reads it, or `None` if it may span lines.
+///
+/// A value opened by `"""` or a backtick ends at the last such quote on its
+/// line, and goes on to the next lines if there is none. Any other value
+/// that ends in `\` goes on to the next line. Otherwise an inline comment
+/// (from `#` or `;`) is dropped, and then one pair of `"` or `'` quotes
+/// around the whole value. sops quotes values that hold a backtick, `#` or
+/// `;` this way.
+fn ini_value(value: &str) -> Option<&str> {
+    for quote in ["\"\"\"", "`"] {
+        if let Some(rest) = value.strip_prefix(quote) {
+            return rest.rfind(quote).map(|end| &rest[..end]);
+        }
+    }
+    if value.ends_with('\\') {
+        return None;
+    }
+    let value = value
+        .find(['#', ';'])
+        .map_or(value, |at| value[..at].trim());
+    let around = |quote: char| {
+        let inner = value.strip_prefix(quote)?.strip_suffix(quote)?;
+        (!inner.contains(quote)).then_some(inner)
+    };
+    Some(around('"').or_else(|| around('\'')).unwrap_or(value))
 }
 
 fn scalar_text(n: &Node) -> Option<String> {
@@ -227,12 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn to_node_round_trips_in_alphabetical_order() {
-        let n = sample();
-        assert_eq!(Metadata::from_node(&n).unwrap().to_node(), n);
-    }
-
-    #[test]
     fn non_age_sections_are_kept_and_reported() {
         let mut n = sample();
         if let Node::Map(entries) = &mut n {
@@ -250,7 +432,52 @@ mod tests {
         let m = Metadata::from_node(&n).unwrap();
         assert!(!m.age_only());
         assert_eq!(m.non_age, vec!["kms".to_string()]);
-        assert_eq!(m.to_node(), n);
+    }
+
+    #[test]
+    fn ini_with_crlf_and_sops_section_not_last() {
+        let text = "[sops]\r\nage__list_0__map_recipient = age1abc\r\nage__list_0__map_enc = x\\ny\r\nencrypted_regex = `^(a#b)$`\r\nlastmodified = 2026-01-02T03:04:05Z\r\nmac = ENC[m]\r\nversion = 3.13.3\r\n\r\n[db]\r\nage__list_9__map_recipient = age1other\r\nA = 1\r\n";
+        let m = Metadata::read(Format::Ini, text).unwrap();
+        assert_eq!(m.age.len(), 1);
+        assert_eq!(m.age[0].recipient, "age1abc");
+        assert_eq!(m.age[0].enc, "x\ny");
+        assert_eq!(m.rules.encrypted_regex.as_deref(), Some("^(a#b)$"));
+        assert_eq!(m.version, "3.13.3");
+    }
+
+    #[test]
+    fn ini_values_are_read_as_go_ini_reads_them() {
+        assert_eq!(ini_value("`a#b`"), Some("a#b"));
+        assert_eq!(ini_value("\"\"\"a`b\"\"\""), Some("a`b"));
+        assert_eq!(ini_value("`a` b ` c"), Some("a` b "));
+        assert_eq!(ini_value("plain"), Some("plain"));
+        assert_eq!(ini_value("x ; note"), Some("x"));
+        assert_eq!(ini_value("#x"), Some(""));
+        assert_eq!(ini_value("\" x \""), Some(" x "));
+        assert_eq!(ini_value("'x'"), Some("x"));
+        assert_eq!(ini_value("\"a\"b\""), Some("\"a\"b\""));
+        assert_eq!(ini_value(""), Some(""));
+        for spans in [
+            "`", "`a", "\"\"\"", "\"\"\"\"", "\"\"\"a", "a \\", "a # b \\",
+        ] {
+            assert_eq!(ini_value(spans), None, "{spans}");
+        }
+    }
+
+    #[test]
+    fn ini_keys_go_ini_reads_another_way_are_unchecked() {
+        for line in [
+            "\"a=b\" = c",
+            "`a` = c",
+            "= c",
+            ": c",
+            "- = c",
+            "no delimiter",
+        ] {
+            assert_eq!(ini_line(line), None, "{line}");
+        }
+        assert_eq!(ini_line("a\"b = c"), Some(("a\"b", "c")));
+        assert_eq!(ini_line("a : b = c"), Some(("a", "b = c")));
     }
 
     #[test]

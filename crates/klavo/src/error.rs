@@ -130,14 +130,13 @@ pub enum Error {
     },
     /// A file with non-age keys would fall into a group Klavo manages.
     #[error(
-        "`{file}` is also encrypted for keys that aren't age keys (KMS, PGP), so Klavo can't manage it in the group {group}: move it out of {group}'s paths or narrow the paths, then run the command again"
+        "`{file}` {why}, so Klavo can't manage it in the group {group}: move it out of {group}'s paths or narrow the paths, then run the command again"
     )]
-    NonAgeInGroup { group: String, file: String },
-    /// A sops file in a format Klavo can't re-encrypt would fall into a group.
-    #[error(
-        "`{file}` is a sops file in a format Klavo 0.1 can't re-encrypt, so Klavo can't manage it in the group {group}: convert it to .yaml, .json or .env, or narrow {group}'s paths so they leave it out, then run the command again"
-    )]
-    OtherFormatInGroup { group: String, file: String },
+    NonAgeInGroup {
+        group: String,
+        file: String,
+        why: &'static str,
+    },
     /// Removing a group would leave its files with their old recipients.
     #[error(
         "the group {group} still has files ({}): move or delete these files first, or give another group their paths, then run the command again",
@@ -263,9 +262,10 @@ pub enum Error {
         "`{path}` isn't in one of Klavo's groups, so Klavo won't change it: Klavo only changes files in its groups (`klavo status` lists them); use sops for other files"
     )]
     NotKlavos { path: String },
-    /// The path has no format SOPS can store.
+    /// The path's name makes it a binary file, which `sops` stores whole,
+    /// so Klavo has no values to change in it.
     #[error(
-        "`{path}` isn't a format Klavo can edit: use a name ending in .yaml, .yml, .json or .env"
+        "`{path}` isn't a format Klavo can edit: use a name ending in .yaml, .yml, .json or .env, or .ini for `klavo edit`"
     )]
     UnsupportedFormat { path: String },
     /// The text typed in the editor can't be stored. `reason` holds no content.
@@ -276,6 +276,12 @@ pub enum Error {
     /// A file Klavo can't open or change, with a fixed reason (never content).
     #[error("can't use `{path}`: {reason}")]
     CantUse { path: String, reason: String },
+    /// What `sops` encrypted isn't for exactly the recipients and rules
+    /// Klavo asked for; nothing was written. `reason` is fixed text.
+    #[error(
+        "Klavo stopped before writing `{path}`: what sops encrypted {reason}. Nothing was written. This is a bug in Klavo: please report it at https://github.com/rustware/klavo/issues, and change the file with sops itself meanwhile"
+    )]
+    SopsOutput { path: String, reason: String },
     /// `run` found a variable that would change how programs start.
     #[error(
         "`{file}` sets `{name}`, which `klavo run` won't pass on because it changes how programs start or where they connect: rename it in the file with `klavo edit {file}`, or set it in your shell instead"
@@ -329,6 +335,38 @@ pub enum Error {
         "can't start `{cmd}`: it wasn't found or can't be run; check the command, then run `klavo run -- <command>` again"
     )]
     CommandNotFound { cmd: String },
+    /// The pinned `sops` couldn't be downloaded. `from` is where Klavo
+    /// tried, `url` the official release file.
+    #[error(
+        "Klavo needs sops {version} and couldn't get it from {from}: {cause}. Download {url} yourself, put it in a folder, and run the command again with KLAVO_SOPS_MIRROR=<that folder's full path>: Klavo checks its SHA-256 ({sha256}) and installs it. Or set KLAVO_SOPS to the path of your own sops 3.13.2 or newer."
+    )]
+    SopsDownload {
+        version: String,
+        from: String,
+        url: String,
+        sha256: String,
+        cause: String,
+    },
+    /// What was downloaded isn't the pinned release. `url` is where it came
+    /// from.
+    #[error(
+        "the sops download from {url} isn't the official release (SHA-256 {actual}, expected {expected}). Nothing was installed. If you set KLAVO_SOPS_MIRROR, check that mirror; otherwise try again later."
+    )]
+    SopsChecksum {
+        url: String,
+        expected: String,
+        actual: String,
+    },
+    /// `KLAVO_SOPS` doesn't name a usable `sops`.
+    #[error(
+        "KLAVO_SOPS points at {path}, which can't be used: {problem}. Set KLAVO_SOPS to a sops 3.13.2 or newer, or unset it so Klavo installs its own."
+    )]
+    SopsOverride { path: String, problem: String },
+    /// There is no pinned `sops` for this computer.
+    #[error(
+        "Klavo has no sops download for {os} on {arch}: install sops 3.13.2 or newer yourself, then set KLAVO_SOPS to its path."
+    )]
+    SopsUnsupportedPlatform { os: String, arch: String },
     /// Reading or writing a file failed.
     #[error(
         "can't access {path}: {source}. Check that it exists and that you may read and write it, then run the command again"

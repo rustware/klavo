@@ -63,19 +63,19 @@ fn scan_with(ws: &Workspace, klavo: &Klavo) -> Result<Vec<SecretFile>, Error> {
 }
 
 /// Refuses a group that would take over a file Klavo can't keep in line
-/// with it: one encrypted for non-age keys, or in a format Klavo can't
-/// re-encrypt.
+/// with it: one encrypted for non-age keys. Sops files in any format,
+/// INI and binary included, are re-keyed by `sync`.
 fn check_foreign(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<(), Error> {
     for f in scan_with(ws, klavo)? {
         if f.group.as_deref() != Some(group) {
             continue;
         }
-        let file = clean_line(&f.path).into_owned();
-        let group = group.to_string();
-        match f.state {
-            FileState::NonAge => return Err(Error::NonAgeInGroup { group, file }),
-            FileState::OtherFormat => return Err(Error::OtherFormatInGroup { group, file }),
-            _ => {}
+        if let FileState::NonAge { unchecked_syntax } = f.state {
+            return Err(Error::NonAgeInGroup {
+                group: group.to_string(),
+                file: clean_line(&f.path).into_owned(),
+                why: crate::files::non_age_reason(unchecked_syntax),
+            });
         }
     }
     Ok(())

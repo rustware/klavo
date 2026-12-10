@@ -3,7 +3,7 @@
 use super::comments::{self, Found};
 use super::resolve::Plain;
 use crate::Error;
-use crate::cipher::is_enc;
+use crate::stores::is_enc;
 use crate::tree::{Comment, Entry, Node, Scalar};
 use saphyr_parser::{Event, Parser, ScalarStyle, Span, SpannedEventReceiver};
 use std::collections::{HashMap, HashSet, VecDeque};
