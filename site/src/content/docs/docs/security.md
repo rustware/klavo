@@ -11,6 +11,8 @@ Your secrets are encrypted in your repository by the official `sops` program (AE
 
 A person's age key never exists outside memory. It's derived from a signature by their SSH key, which stays in their password manager. Each derivation needs their approval: Touch ID, Windows Hello or a master password. Malware running as you can still ask for a signature, but it can't do it silently.
 
+Each entry in `.sops.yaml` has a salt that goes into the signed message, so your age key is specific to one repository. A signature obtained elsewhere (through a forwarded agent, say) can't be turned into your age key without your salt in that repository, and a leaked age key opens one repository only. The salt isn't a secret, though: it sits in `.sops.yaml`, and software running as you can read it. It narrows what a leak gives away; it doesn't stop malware that can ask your password manager to sign. If an age key may have leaked, run `klavo onboard --new-key` for a new salt and a new age key, then have someone run `klavo sync`.
+
 ## What Klavo trusts
 
 - **Whoever re-encrypts can decrypt.** `klavo sync` needs a key that can already read the files. So only someone who already has access can give it to someone else.

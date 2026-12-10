@@ -40,7 +40,7 @@ Re-encrypt 2 files? [y/N]
 
 **This confirmation is the security review.** Check that the name and keys are the ones Ben gave you (Ben sees his fingerprint with `klavo key list` and his age key with `klavo key show`), and that the files are the ones Ben should read. Only an explicit `y` continues.
 
-Every person's entry in `.sops.yaml` carries a proof: their SSH key's signature of their age key, which only their password manager can make. `sync` checks every proof before it shows anything. If an entry was edited by hand, for example to put another age key next to someone's SSH key, its proof no longer matches, and `sync` refuses, naming the person. Ask them to run `klavo onboard` on that branch: it signs their entry again, and `sync` then goes through.
+Every person's entry in `.sops.yaml` carries a salt (which makes their age key specific to this repository) and a proof: their SSH key's signature of their age key, which only their password manager can make. `sync` checks every proof before it shows anything. If an entry was edited by hand, for example to put another age key next to someone's SSH key, its proof no longer matches, and `sync` refuses, naming the person. Ask them to run `klavo onboard` on that branch: it signs their entry again (with a fresh salt and a new age key if the entry wasn't valid), and `sync` then goes through.
 
 Because Ana is on a branch other than the default one, `sync` commits the re-encrypted files on **that** branch and pushes it. The pull request now holds both the membership change and the re-encrypted files.
 
@@ -56,10 +56,10 @@ If the newcomer can't push yet, they run:
 klavo whoami
 ```
 
-which prints one line, like `ben ssh-ed25519 AAAA… age1… U1NIU0lH…`, to send to a teammate. The last part is Ben's proof that his SSH key vouches for his age key. The teammate runs:
+which prints one line, like `ben ssh-ed25519 AAAA… age1… AAECAwQFBgcICQoLDA0ODw U1NIU0lH…`, to send to a teammate. The next to last part is Ben's salt and the last is Ben's proof that his SSH key vouches for his age key. The teammate runs:
 
 ```sh
-klavo add 'ben ssh-ed25519 AAAA… age1… U1NIU0lH…' -g staging
+klavo add 'ben ssh-ed25519 AAAA… age1… AAECAwQFBgcICQoLDA0ODw U1NIU0lH…' -g staging
 klavo sync
 ```
 

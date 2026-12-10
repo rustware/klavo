@@ -99,19 +99,21 @@ klavo init [--name <name>] [--no-commit]
 
 Sets up a repository: a `.sops.yaml` with a group named `default` covering `secrets/**`, you as its member, and a short `secrets/README.md` for your teammates. `--name` sets the name your team sees you by; without it Klavo uses your user name, and asks for `--name` if that isn't a valid name. In a repository that already has a `.sops.yaml`, adopts it instead; see [Adopting an existing `.sops.yaml`](existing-sops.md).
 
-Approvals: 3: two to derive your key and check it, one to sign your entry's [proof](concepts.md#what-klavo-writes-to-sopsyaml).
+Picks a random salt for your entry. Approvals: 3: two to derive your key and check it, one to sign your entry's [proof](concepts.md#what-klavo-writes-to-sopsyaml).
 
 ## `klavo onboard`
 
 ```text
-klavo onboard [-g <group>]… [--name <name>] [--no-commit]
+klavo onboard [-g <group>]… [--name <name>] [--new-key] [--no-commit]
 ```
 
 Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks your key from your password manager, checks that it signs consistently, and adds you to the groups given with `-g` (`--group`; repeat it or separate groups with commas). `--name` sets the name your team sees you by; without it Klavo uses the name you're already listed under, or your user name.
 
 If the name is already listed, `onboard` replaces that person's keys, and starts its output with a warning saying so. If you aren't that person, don't merge the pull request: close it and run `klavo onboard --name <your name>`.
 
-If you're listed with these keys but your entry's proof is missing or doesn't match, `onboard` signs your entry again. That's what to do when `sync` or `status` names you.
+If you're listed with these keys and your entry is valid, `onboard` keeps your salt and your age key. If your proof or your salt is missing or doesn't match, `onboard` picks a fresh salt, signs your entry again and lists a new age key; someone then runs `klavo sync` to re-encrypt for it. That's what to do when `sync` or `status` names you.
+
+`--new-key` always picks a new salt, so you get a new age key from the same SSH key, for example after an age key leaked. Run `klavo sync` afterwards: the old key loses access.
 
 Approvals: 3: two to derive your key and check it, one to sign your entry's proof. See [Working as a team](team.md#onboarding-a-teammate-in-one-pull-request).
 
@@ -121,13 +123,13 @@ Approvals: 3: two to derive your key and check it, one to sign your entry's proo
 klavo whoami [--name <name>]
 ```
 
-Prints one line with your name, SSH public key, age public key and proof, for a teammate to pass to `klavo add`:
+Prints one line with six parts: your name, `ssh-ed25519`, your SSH public key, age public key, salt and proof, for a teammate to pass to `klavo add`:
 
 ```text
-ben ssh-ed25519 AAAA… age1… U1NIU0lH…
+ben ssh-ed25519 AAAA… age1… AAECAwQFBgcICQoLDA0ODw U1NIU0lH…
 ```
 
-Contains no secret. If you aren't listed in `.sops.yaml` yet, `--name` sets the name it prints; otherwise Klavo uses your user name.
+Contains no secret. If you aren't listed yet, each run picks a new salt, so two runs print different lines; either works with `klavo add`. If you aren't listed in `.sops.yaml` yet, `--name` sets the name it prints; otherwise Klavo uses your user name.
 
 Approvals: 2: one to derive your key, one to sign the proof.
 
@@ -208,7 +210,7 @@ A file someone loses access to gets a new data key. The confirmation says why a 
 
 Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doesn't know?`. They stay in the files unless you answer yes or pass `--drop-unknown`. With `--yes`, or when you aren't in a terminal, Klavo asks nothing: it keeps them unless you pass `--drop-unknown`, and says so.
 
-Before anything else, `sync` checks every person's proof. If an entry's proof is missing or doesn't match its keys, it refuses, naming the person: ask them to run `klavo onboard` on this branch, which signs their entry again.
+Before anything else, `sync` checks every person's proof. If an entry's salt or proof is missing or doesn't match its keys, it refuses, naming the person: ask them to run `klavo onboard` on this branch, which signs their entry again (with a fresh salt if the entry wasn't valid).
 
 Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, is an INI file with syntax Klavo can't check, or is an INI or binary file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand.
 
@@ -230,7 +232,7 @@ klavo status
 
 Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *up to date*, *not managed by Klavo*, or *no group*.
 
-Exits with 3 when something needs attention: a person whose entry has no valid proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
+Exits with 3 when something needs attention: a person whose entry has no valid salt or proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
 
 Approvals: 0.
 
@@ -292,7 +294,7 @@ klavo key check
 klavo key show
 ```
 
-`list` shows the Ed25519 keys in every agent Klavo found, and whom each belongs to in `.sops.yaml`. `check` signs twice and compares, to confirm your password manager can hold an age key (approvals: 2). `show` prints your age public key (approvals: 1).
+`list` shows the Ed25519 keys in every agent Klavo found, and whom each belongs to in `.sops.yaml`. `check` signs twice and compares, to confirm your password manager can hold an age key (approvals: 2). `show` prints your age public key (approvals: 1); it needs your entry in this repository, because your age key here depends on your salt.
 
 ## `klavo completions`
 

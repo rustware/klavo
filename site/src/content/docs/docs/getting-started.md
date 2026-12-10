@@ -18,7 +18,7 @@ Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://gith
 
 ## Set up a key in your password manager
 
-Klavo doesn't store a key on your disk. Instead, your password manager holds an SSH key, and Klavo asks it to sign a fixed message. Your encryption key is calculated from that signature each time and only kept in memory. Your password manager asks you to approve every signature, with Touch ID, Windows Hello or your master password.
+Klavo doesn't store a key on your disk. Instead, your password manager holds an SSH key, and Klavo asks it to sign a message that includes a random salt stored in `.sops.yaml`. Your encryption key is calculated from that signature each time and only kept in memory. Your password manager asks you to approve every signature, with Touch ID, Windows Hello or your master password.
 
 Create a **new Ed25519 SSH key just for Klavo**:
 
