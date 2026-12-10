@@ -440,8 +440,11 @@ fn basis<'k>(
 /// with why.
 fn stranded(ctx: &Ctx, plan: &SyncPlan, old_age: &str) -> Result<Vec<(String, String)>, Error> {
     let lists = |path: &str| -> Result<bool, Error> {
-        let Some(text) = ctx.ws.read(path)? else {
-            return Ok(false);
+        let text = match ctx.ws.read(path) {
+            Ok(Some(text)) => text,
+            // A link is refused, as sync does: it holds nothing Klavo touches.
+            Ok(None) | Err(Error::Linked { .. }) => return Ok(false),
+            Err(e) => return Err(e),
         };
         // A file whose recipients can't be read holds nothing for any key.
         Ok(Metadata::read(Format::from_path(Path::new(path)), &text)
