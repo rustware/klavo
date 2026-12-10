@@ -42,7 +42,7 @@ Read `sync`'s confirmation carefully: it lists everyone who gains or loses acces
 
 Once the group covers everything the old rule did, you can delete the old rule from `.sops.yaml`.
 
-## Files Klavo can't manage
+## Which files Klavo manages
 
 Klavo only manages files encrypted for age keys. A file whose sops metadata also lists AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, HuaweiCloud KMS, PGP or any key type Klavo doesn't know stays under its own rules. Klavo never hands such a file to `sops`: it refuses to put it into a group, naming the file, and skips it in `klavo run` with an explanation. Every other file still works.
 

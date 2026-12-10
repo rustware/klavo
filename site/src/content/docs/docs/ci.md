@@ -47,7 +47,7 @@ jobs:
 
 `SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` work too, so the same secret serves `sops`-based tools. Klavo also decrypts with them on a laptop, next to your own key; where no SSH agent holds a key of yours, as in CI, they work like `KLAVO_AGE_KEY`.
 
-The first `klavo` command in a fresh runner that needs `sops` downloads it, checked against a hash pinned in Klavo (see [The `sops` download](commands.md#the-sops-download) for the version and size). To skip that download on every run, or to work without network access, pick one:
+The first `klavo` command in a fresh runner that needs `sops` downloads it, checked against a hash pinned in Klavo (see [The `sops` download](commands.md#the-sops-download) for the version and size). To avoid downloading from GitHub, or to work without network access, pick one:
 
 - Cache `~/.klavo` between runs.
 - Put the release file in a folder on the runner and set `KLAVO_SOPS_MIRROR` to that folder's full path. Klavo checks the file against the pinned hash and installs it.

@@ -27,7 +27,7 @@ If an age key or an SSH key may have leaked, see [Recovery](recovery.md#a-key-th
 
 - Klavo asks the SSH agent for an Ed25519 signature in OpenSSH's signature format (as `ssh-keygen -Y sign` makes, SHA-512), in the namespace `klavo.dev/age-key`.
 - The signed message is `klavo age key v2`, a new line, and your salt exactly as `.sops.yaml` writes it (22 characters of unpadded base64url), with no new line at the end.
-- HKDF-SHA256 turns the 64 bytes of the Ed25519 signature into 32 bytes, with an empty HKDF salt and the info `klavo age key v2`.
+- HKDF-SHA256 turns the 64 bytes of the raw Ed25519 signature the agent returns (the one inside the signature blob, not `ssh-keygen`'s armored output) into 32 bytes, with an empty HKDF salt and the info `klavo age key v2`.
 - Those 32 bytes are your age X25519 identity (`AGE-SECRET-KEY-1…`). Its public half is the `age1…` key in your entry.
 
 Your [proof](concepts.md#proofs) is a signature of another message, in another namespace:

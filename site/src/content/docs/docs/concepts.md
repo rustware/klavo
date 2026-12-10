@@ -7,7 +7,7 @@ Klavo manages who can decrypt which files in your repository, and makes everyday
 
 ## Your files stay plain SOPS
 
-Secrets live in your repository as ordinary [SOPS](https://github.com/getsops/sops) files encrypted for [age](https://age-encryption.org) keys. YAML, JSON and dotenv files work with every command; INI and binary files work with some limits (see [the formats table](existing-sops.md#files-klavo-cant-manage)). Keys and structure stay readable, so diffs and reviews still make sense; only values are encrypted:
+Secrets live in your repository as ordinary [SOPS](https://github.com/getsops/sops) files encrypted for [age](https://age-encryption.org) keys. YAML, JSON and dotenv files work with every command; INI and binary files work with some limits (see [which files Klavo manages](existing-sops.md#which-files-klavo-manages)). Keys and structure stay readable, so diffs and reviews still make sense; only values are encrypted:
 
 ```yaml
 database:

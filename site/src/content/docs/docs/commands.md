@@ -107,7 +107,7 @@ Picks a random salt for your entry. Approvals: 3: two to derive your key and che
 klavo onboard [-g <group>]… [--name <name>] [--new-key] [--yes] [--no-commit]
 ```
 
-Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks your key from your password manager, checks that it signs consistently, and adds you to the groups given with `-g` (`--group`; repeat it or separate groups with commas). `--name` sets the name your team sees you by; without it Klavo uses the name `.sops.yaml` lists for this SSH key, else your user name. With a new SSH key, pass the name you're listed under with `--name` to replace your entry.
+Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks your key from your password manager, checks that it signs consistently, and adds you to the groups given with `-g` (`--group`; repeat it or separate groups with commas). `--name` sets the name your team sees you by; without it Klavo uses the name `.sops.yaml` lists for this SSH key, else your user name. With a new SSH key, pass the name you're listed under with `--name` to replace your entry, and pick the new key with `--key <fingerprint>` while an agent still holds the old one: otherwise Klavo picks the key `.sops.yaml` lists for you, which is the old one.
 
 If the name is already listed with another SSH key, `onboard` replaces that person's keys, and starts its output with a warning saying so. If you aren't that person, don't merge the pull request: close it and run `klavo onboard --name <your name>`.
 
@@ -191,7 +191,7 @@ klavo group remove <name> [--no-commit]
 
 `add` creates a group covering the given patterns. Its first member is you, or the people and machines named with `-m` (`--member`, repeatable) instead. If Klavo can't tell who you are and you gave no `-m`, it stops and asks for one. `edit` replaces a group's patterns. `remove` deletes a group.
 
-Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one that also uses something other than age (KMS, PGP, …). Groups may cover INI and binary files (see [Files Klavo can't manage](existing-sops.md#files-klavo-cant-manage)).
+Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one that also uses something other than age (KMS, PGP, …). Groups may cover INI and binary files (see [Which files Klavo manages](existing-sops.md#which-files-klavo-manages)).
 
 Approvals: 0.
 
