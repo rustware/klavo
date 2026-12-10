@@ -5,8 +5,8 @@ mod common;
 #[cfg(unix)]
 use age::secrecy::ExposeSecret;
 use age::x25519::Identity;
+use klavo::sops::format::{Format, Rules, SopsFile};
 use klavo::sops::{AgeKeys, LazySops, Sops, SopsFailure};
-use klavo_sops::{Format, Rules, SopsFile};
 use std::cell::Cell;
 use std::path::PathBuf;
 

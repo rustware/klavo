@@ -1,6 +1,6 @@
 //! Which values and comments sops encrypts.
 
-use crate::Error;
+use crate::sops::format::Error;
 use regex::Regex;
 
 /// The rules deciding what sops encrypts, as stored in a file's metadata.
@@ -24,17 +24,17 @@ impl Rules {
         }
     }
 
-    /// Whether the value at `path` is encrypted, when no comment is above it.
-    pub fn value_encrypted(&self, path: &[String]) -> bool {
-        self.encrypted(path, &[Vec::new()], false)
-    }
-
     /// Whether a value (or, with `is_comment`, a comment) at `path` is
     /// encrypted. `comments` holds, per nesting level, the comments directly
     /// above the entry being walked there (sops's comments stack); for a
     /// comment, the last one is the comment itself. Mirrors sops's
     /// `shouldBeEncrypted`: each rule set overrides the ones before it.
-    pub fn encrypted(&self, path: &[String], comments: &[Vec<String>], is_comment: bool) -> bool {
+    pub(crate) fn encrypted(
+        &self,
+        path: &[String],
+        comments: &[Vec<String>],
+        is_comment: bool,
+    ) -> bool {
         let mut encrypted = true;
         if let Some(s) = &self.unencrypted_suffix
             && path.iter().any(|p| p.ends_with(s.as_str()))
@@ -118,12 +118,17 @@ mod tests {
         parts.iter().map(|s| s.to_string()).collect()
     }
 
+    /// Whether the value at `path` is encrypted, with no comment above it.
+    fn value(r: &Rules, path: &[&str]) -> bool {
+        r.encrypted(&p(path), &[Vec::new()], false)
+    }
+
     #[test]
     fn rules_suffix() {
         let r = Rules::sops_default();
-        assert!(!r.value_encrypted(&p(&["db", "user_unencrypted"])));
-        assert!(!r.value_encrypted(&p(&["cfg_unencrypted", "region"])));
-        assert!(r.value_encrypted(&p(&["db", "password"])));
+        assert!(!value(&r, &["db", "user_unencrypted"]));
+        assert!(!value(&r, &["cfg_unencrypted", "region"]));
+        assert!(value(&r, &["db", "password"]));
     }
 
     #[test]
@@ -132,8 +137,8 @@ mod tests {
             encrypted_regex: Some("^(data|stringData)$".into()),
             ..Rules::default()
         };
-        assert!(r.value_encrypted(&p(&["stringData", "TOKEN"])));
-        assert!(!r.value_encrypted(&p(&["metadata", "name"])));
+        assert!(value(&r, &["stringData", "TOKEN"]));
+        assert!(!value(&r, &["metadata", "name"]));
         assert!(!r.encrypted(&p(&[]), &stack(&[&[" top"]]), true));
         assert!(r.encrypted(&p(&["stringData"]), &stack(&[&[], &[" inside"]]), true));
     }
@@ -144,8 +149,8 @@ mod tests {
             encrypted_suffix: Some("_secret".into()),
             ..Rules::default()
         };
-        assert!(r.value_encrypted(&p(&["db_secret", "x"])));
-        assert!(!r.value_encrypted(&p(&["db", "x"])));
+        assert!(value(&r, &["db_secret", "x"]));
+        assert!(!value(&r, &["db", "x"]));
     }
 
     #[test]
@@ -154,8 +159,8 @@ mod tests {
             unencrypted_regex: Some("^public".into()),
             ..Rules::default()
         };
-        assert!(!r.value_encrypted(&p(&["public_key"])));
-        assert!(r.value_encrypted(&p(&["private_key"])));
+        assert!(!value(&r, &["public_key"]));
+        assert!(value(&r, &["private_key"]));
     }
 
     fn stack(levels: &[&[&str]]) -> Vec<Vec<String>> {

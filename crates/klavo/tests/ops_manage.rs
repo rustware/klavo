@@ -113,9 +113,9 @@ fn secret_for(repo: &TempRepo, path: &str, people: &[&Person]) {
     repo.write(
         path,
         &common::secrets::encrypt_for_keys(
-            klavo_sops::Format::Yaml,
+            klavo::sops::format::Format::Yaml,
             "a: b\n",
-            &klavo_sops::Rules::sops_default(),
+            &klavo::sops::format::Rules::sops_default(),
             &keys,
         ),
     );

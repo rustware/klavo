@@ -57,8 +57,9 @@ impl PartialEq for Scalar {
 }
 
 impl Scalar {
-    /// The bytes sops encrypts and hashes for this value.
-    pub fn sops_bytes(&self) -> Vec<u8> {
+    /// The value as text, formatted the way sops formats it before encrypting
+    /// it (Go's formatting): `True`/`False` for booleans, nothing for null.
+    pub(crate) fn sops_bytes(&self) -> Vec<u8> {
         match self {
             Scalar::Str(s) | Scalar::Time(s) => s.as_bytes().to_vec(),
             Scalar::Int(i) => i.to_string().into_bytes(),

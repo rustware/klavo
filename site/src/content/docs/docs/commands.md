@@ -31,7 +31,7 @@ Running `klavo` with no arguments opens a full-screen terminal view of people, g
 klavo [--key <fingerprint>]
 ```
 
-Plain `klavo` in a terminal opens a full-screen view of the repository: who you are and which password manager holds your key, the **People & machines** with a ✓ for each group they're in, and the **Secrets** with each file's group and state. A line above them says who still needs to run `klavo onboard` and how many files need attention, and offers `s` when a sync would fix them. Groups that don't fit the window are counted below the list; `g` shows them all. When standard input, output or error isn't a terminal, `klavo` prints the help instead and exits with 0.
+Plain `klavo` in a terminal opens a full-screen view of the repository: who you are and which password manager holds your key, the **People & machines** with a ✓ for each group they're in, and the **Secrets** with each file's group and state. A line above them says who still needs to run `klavo onboard` and how many files need attention, and offers `s` when a sync would fix them. Groups that don't fit the window are counted below the list; the dialog `g` opens lists every group. When standard input, output or error isn't a terminal, `klavo` prints the help instead and exits with 0.
 
 | Key | What it does | The command it runs |
 |---|---|---|
@@ -99,7 +99,7 @@ klavo init [--name <name>] [--no-commit]
 
 Sets up a repository: a `.sops.yaml` with a group named `default` covering `secrets/**`, you as its member, and a short `secrets/README.md` for your teammates. `--name` sets the name your team sees you by; without it Klavo uses your user name, and asks for `--name` if that isn't a valid name. In a repository that already has a `.sops.yaml`, adopts it instead; see [Adopting an existing `.sops.yaml`](existing-sops.md).
 
-Picks a random salt for your entry. Approvals: 3: two to derive your key and check it, one to sign your entry's [proof](concepts.md#what-klavo-writes-to-sopsyaml).
+Picks a random salt for your entry. Approvals: 3: two to derive your key and check it, one to sign your entry's [proof](concepts.md#proofs).
 
 ## `klavo onboard`
 
@@ -107,15 +107,28 @@ Picks a random salt for your entry. Approvals: 3: two to derive your key and che
 klavo onboard [-g <group>]… [--name <name>] [--new-key] [--yes] [--no-commit]
 ```
 
-Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks your key from your password manager, checks that it signs consistently, and adds you to the groups given with `-g` (`--group`; repeat it or separate groups with commas). `--name` sets the name your team sees you by; without it Klavo uses the name you're already listed under, or your user name.
+Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks your key from your password manager, checks that it signs consistently, and adds you to the groups given with `-g` (`--group`; repeat it or separate groups with commas). `--name` sets the name your team sees you by; without it Klavo uses the name `.sops.yaml` lists for this SSH key, else your user name. With a new SSH key, pass the name you're listed under with `--name` to replace your entry, and pick the new key with `--key <fingerprint>` while an agent still holds the old one: otherwise Klavo picks the key `.sops.yaml` lists for you, which is the old one.
 
 If the name is already listed with another SSH key, `onboard` replaces that person's keys, and starts its output with a warning saying so. If you aren't that person, don't merge the pull request: close it and run `klavo onboard --name <your name>`.
 
-If you're listed with these keys and your entry is valid, `onboard` keeps your salt and your age key. If your proof or your salt is missing or doesn't match, `onboard` picks a fresh salt, signs your entry again and lists a new age key. That's what to do when `sync` or `status` names you.
+If you're listed with these keys and your entry is valid, `onboard` keeps your salt and your age key. If your proof or your salt is missing or doesn't match, `onboard` picks a fresh salt, signs a new proof and lists a new age key. That's what to do when `sync` or `status` names you.
 
 `--new-key` always picks a new salt, so you get a new age key from the same SSH key, for example after an age key leaked.
 
-When `onboard` lists a new age key for you, it first derives your age key with the salt your entry has now. If that gives the age key your entry lists, `onboard` re-encrypts the files that key can read for the new one, in the same commit as your entry, the way `klavo sync` would: it shows who gains and who loses access (your new key gains it, `<name>'s previous key (age1…)` loses it), asks `List your new age key and re-encrypt N files for it?` (`…for it and for <names>?` when others gain access too), and continues only on an explicit `y`. `--yes` accepts without asking, for scripts; without a terminal and without `--yes`, `onboard` refuses as soon as it knows it will ask, before asking for more approvals, and says what `--yes` would do: the files it would re-encrypt, the groups whose files would become unreadable, and the files outside Klavo's groups it would leave behind. Your previous age key only decrypts, in memory; it's never listed or printed. Files outside Klavo's groups that your current age key reads aren't re-encrypted: `onboard` names them before it asks, so you can move them under one of your groups' paths first. Before it writes anything, `onboard` stops, changing nothing, when re-encrypting would give someone whose entry isn't valid access to a file that doesn't list their age key yet, when files to re-encrypt have uncommitted changes, when an earlier sync left re-encrypted files uncommitted (commit or discard them with git first), and when a file only your current age key reads couldn't be re-encrypted, naming each such file and why.
+When `onboard` lists a new age key for you, it first derives your age key with the salt your entry has now. If that gives the age key your entry lists, `onboard` re-encrypts the files that key can read for the new one, in the same commit as your entry, the way `klavo sync` would:
+
+- It shows who gains and who loses access: your new key gains it, and `<name>'s previous key (age1…)` loses it.
+- It asks `List your new age key and re-encrypt N files for it?` (`…for it and for <names>?` when others gain access too), and continues only on an explicit `y`.
+- `--yes` accepts without asking, for scripts. Without a terminal and without `--yes`, `onboard` refuses as soon as it knows it will ask, before asking for more approvals. It says what `--yes` would do: the files it would re-encrypt, the groups whose files would become unreadable, and the files outside Klavo's groups it would leave behind.
+- Your previous age key only decrypts, in memory; it's never listed or printed.
+- Files outside Klavo's groups that your current age key reads aren't re-encrypted. `onboard` names them before it asks, so you can move them under one of your groups' paths first.
+
+Before it writes anything, `onboard` stops, changing nothing, when:
+
+- re-encrypting would give someone whose entry isn't valid access to a file that doesn't list their age key yet,
+- files to re-encrypt have uncommitted changes,
+- an earlier sync left re-encrypted files uncommitted (commit or discard them with git first),
+- a file only your current age key reads couldn't be re-encrypted. It names each such file and why.
 
 If your entry has no salt, or its salt doesn't give the age key it lists, `onboard` can't read your files to re-encrypt them. In a group with files where you're the only person, nobody else can either: `onboard` says so and asks before it lists the new key (`--yes` accepts). If you have an earlier copy of your entry's `salt:` line, put it back and run `onboard` again instead. For the other groups, it says to have a teammate run `klavo sync` on the branch.
 
@@ -133,7 +146,7 @@ Prints one line with six parts: your name, `ssh-ed25519`, your SSH public key, a
 ben ssh-ed25519 AAAA… age1… AAECAwQFBgcICQoLDA0ODw U1NIU0lH…
 ```
 
-Contains no secret. If you aren't listed yet, each run picks a new salt, so two runs print different lines; either works with `klavo add`. If you aren't listed in `.sops.yaml` yet, `--name` sets the name it prints; otherwise Klavo uses your user name.
+Contains no secret. If you aren't listed yet, each run picks a new salt, so two runs print different lines; either works with `klavo add`. The name it prints is the one given with `--name`, else the name `.sops.yaml` lists for your SSH key, else your user name.
 
 Approvals: 2: one to derive your key, one to sign the proof.
 
@@ -178,7 +191,7 @@ klavo group remove <name> [--no-commit]
 
 `add` creates a group covering the given patterns. Its first member is you, or the people and machines named with `-m` (`--member`, repeatable) instead. If Klavo can't tell who you are and you gave no `-m`, it stops and asks for one. `edit` replaces a group's patterns. `remove` deletes a group.
 
-Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one that also uses something other than age (KMS, PGP, …). Groups may cover INI and binary files (see [Files Klavo can't manage](existing-sops.md#files-klavo-cant-manage)).
+Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one that also uses something other than age (KMS, PGP, …). Groups may cover INI and binary files (see [Which files Klavo manages](existing-sops.md#which-files-klavo-manages)).
 
 Approvals: 0.
 
@@ -210,13 +223,13 @@ klavo sync [--yes] [--drop-unknown] [--no-commit]
 
 Re-encrypts every file whose recipients differ from its group's members. Before changing anything it shows who gains and who loses access, per group and file, by name and key fingerprint, then asks `Re-encrypt N files?` and continues only on an explicit `y`. `--yes` accepts without asking, for scripts.
 
-A file someone loses access to gets a new data key. The confirmation says why a key loses access: a person removed from `.sops.yaml` appears as `(former member age1…) loses access`, and a key replaced by `klavo onboard` for someone who is still listed as `<name>'s previous key (age1…) loses access`.
+A file someone loses access to gets a new data key. The confirmation says why a key loses access: a person removed from `.sops.yaml` appears as `<name> (former member age1…) loses access`, and a key replaced by `klavo onboard` for someone who is still listed as `<name>'s previous key (age1…) loses access`.
 
 Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doesn't know?`. They stay in the files unless you answer yes or pass `--drop-unknown`. With `--yes`, or when you aren't in a terminal, Klavo asks nothing: it keeps them unless you pass `--drop-unknown`, and says so.
 
-Before anything else, `sync` checks every person's proof. If an entry's salt or proof is missing or doesn't match its keys, it refuses, naming the person: ask them to run `klavo onboard` on this branch, which lists a new age key for them and re-encrypts the files their current age key reads, then run `klavo sync` on that branch for any file it couldn't.
+Before anything else, `sync` checks every person's proof. If an entry's salt or proof is missing or doesn't match its keys, it refuses, naming the person; what they do then is in [Proofs](concepts.md#proofs).
 
-Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, is an INI file with syntax Klavo can't check, or is an INI or binary file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand.
+Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, is an INI file with syntax Klavo can't check, or is an INI file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand.
 
 `sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
 
@@ -314,7 +327,7 @@ klavo completions zsh > "${fpath[1]}/_klavo"
 
 ## The `sops` download
 
-The first command that actually needs `sops` downloads the pinned release (3.13.3, about 50 MB) into `~/.klavo/sops/3.13.3/` and checks its SHA-256 against the value pinned in Klavo. On Windows that folder is `%USERPROFILE%\.klavo\sops\3.13.3\`. The command prints one line first: `Downloading sops 3.13.3 for Klavo (one time, N MB)…`.
+The first command that actually needs `sops` downloads the pinned release, `sops` 3.13.3 (about 50 MB), into `~/.klavo/sops/3.13.3/` (`%USERPROFILE%\.klavo\sops\3.13.3\` on Windows) and checks its SHA-256 against the value pinned in Klavo. The command prints one line first: `Downloading sops 3.13.3 for Klavo (one time, N MB)…`. A `sops` of your own, set with `KLAVO_SOPS`, must be 3.13.2 or newer.
 
 Commands that need no decryption or encryption never download: `status`, the access changes, and `sync` with nothing to do. `edit` finds `sops` before it opens the editor, and `set`, `edit` and `run` find it before they ask for your key's approval. If the download fails, the error names the release file's URL and its SHA-256. To install it without network access, download that file into a folder and run the command again with `KLAVO_SOPS_MIRROR` set to the folder's full path: Klavo checks the file's SHA-256 and installs a copy of it.
 

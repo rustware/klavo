@@ -7,13 +7,13 @@ use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use klavo_sops::{Entry, Format, Node, PlainDoc, Scalar};
 use zeroize::Zeroizing;
 
 use super::Ctx;
 use super::crypt::{self, Refused};
 use crate::Error;
 use crate::files::{self, FileState};
+use crate::sops::format::{Entry, Format, Node, PlainDoc, Scalar};
 use crate::sops::{AgeKeys, SopsFailure};
 use crate::suggest;
 use crate::term::clean_line;

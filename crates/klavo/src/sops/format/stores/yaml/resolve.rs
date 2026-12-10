@@ -10,7 +10,7 @@ pub(super) enum Plain {
     Bool(bool),
     Int(i64),
     Float(f64),
-    /// A timestamp, as Go writes it back (see [`crate::timestamp::canonical`]).
+    /// A timestamp, as Go writes it back (see [`crate::sops::format::timestamp::canonical`]).
     Time(String),
     Str,
     /// An integer between `i64::MAX` and `u64::MAX`: sops refuses it.
@@ -39,7 +39,7 @@ pub(super) fn resolve(v: &str) -> Plain {
             None => Plain::Str,
         },
         b'0'..=b'9' | b'+' | b'-' => {
-            if let Some(t) = crate::timestamp::canonical(v) {
+            if let Some(t) = crate::sops::format::timestamp::canonical(v) {
                 return Plain::Time(t);
             }
             let plain = v.replace('_', "");

@@ -2,9 +2,9 @@
 
 use super::comments::{self, Found};
 use super::resolve::Plain;
-use crate::Error;
-use crate::stores::is_enc;
-use crate::tree::{Comment, Entry, Node, Scalar};
+use crate::sops::format::Error;
+use crate::sops::format::stores::is_enc;
+use crate::sops::format::tree::{Comment, Entry, Node, Scalar};
 use saphyr_parser::{Event, Parser, ScalarStyle, Span, SpannedEventReceiver};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 const MAX_ALIAS_EXPANSION: usize = 100_000;
 
 /// Parses a YAML document; returns it without its `sops` key, and that key's value.
-pub fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
+pub(crate) fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
     let mut collector = Collector::default();
     Parser::new_from_str(src)
         .load(&mut collector, true)
@@ -361,7 +361,7 @@ fn size(node: &Node) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::{Comment, Entry, Node, Scalar};
+    use crate::sops::format::tree::{Comment, Entry, Node, Scalar};
 
     fn s(v: &str) -> Node {
         Node::Scalar(Scalar::Str(v.into()))

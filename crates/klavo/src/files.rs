@@ -3,11 +3,10 @@
 
 use std::path::Path;
 
-use klavo_sops::{Format, Metadata, Rules};
-
 use crate::Error;
 use crate::config::{CreationRule, Klavo, SopsYaml};
 use crate::git::Git;
+use crate::sops::format::{Error as FormatError, Format, Metadata, Rules};
 use crate::term;
 use crate::workspace::Workspace;
 
@@ -125,8 +124,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
                 Err(Error::Io { source, .. })
                     if source.kind() == std::io::ErrorKind::InvalidData =>
                 {
-                    let reason =
-                        reason_of(format, &klavo_sops::Error::Unsupported("not text".into()));
+                    let reason = reason_of(format, &FormatError::Unsupported("not text".into()));
                     if group.is_none() {
                         continue;
                     }
@@ -152,7 +150,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
             // Any file can be INI or binary to sops, such as a README next to
             // the secrets: without sops metadata it isn't a secret file.
             Err(_) if matches!(format, Format::Ini | Format::Binary) => continue,
-            Err(klavo_sops::Error::NoMetadata) => (Vec::new(), FileState::Plaintext),
+            Err(FormatError::NoMetadata) => (Vec::new(), FileState::Plaintext),
             Err(e) => (
                 Vec::new(),
                 FileState::Unreadable {
@@ -197,7 +195,7 @@ fn recipients_of(meta: &Metadata) -> Vec<String> {
 
 /// Why a file can't be read, without anything from the file: the parser's
 /// messages can quote keys and values, so only its line number is kept.
-fn reason_of(format: Format, e: &klavo_sops::Error) -> String {
+fn reason_of(format: Format, e: &FormatError) -> String {
     let name = match format {
         Format::Yaml => "YAML",
         Format::Json => "JSON",
@@ -206,7 +204,7 @@ fn reason_of(format: Format, e: &klavo_sops::Error) -> String {
         Format::Binary => "binary",
     };
     let text = match e {
-        klavo_sops::Error::Parse { line, .. } => format!("line {line}: not valid {name}"),
+        FormatError::Parse { line, .. } => format!("line {line}: not valid {name}"),
         _ => format!("not a {name} file Klavo can read"),
     };
     cut(&text)

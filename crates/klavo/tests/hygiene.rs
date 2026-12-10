@@ -30,7 +30,6 @@ fn no_references_to_planning_documents() {
     for dir in [
         "crates/klavo/src",
         "crates/klavo/tests",
-        "crates/klavo-sops/src",
         "site/src/content/docs",
     ] {
         files_under(&root.join(dir), &mut files);

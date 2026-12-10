@@ -1253,7 +1253,6 @@ dependencies = [
  "ed25519-dalek",
  "hkdf",
  "home",
- "klavo-sops",
  "libc",
  "rand",
  "ratatui",
@@ -1261,6 +1260,7 @@ dependencies = [
  "regex-automata",
  "rustls",
  "saphyr-parser",
+ "serde_json",
  "sha2 0.10.9",
  "shell-words",
  "signal-hook",
@@ -1273,16 +1273,6 @@ dependencies = [
  "ureq",
  "windows-sys 0.61.2",
  "zeroize",
-]
-
-[[package]]
-name = "klavo-sops"
-version = "0.0.0"
-dependencies = [
- "regex",
- "saphyr-parser",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]

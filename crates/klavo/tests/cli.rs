@@ -17,7 +17,7 @@ use klavo::cli::{ValueSource, render, value_source};
 use klavo::config::{Klavo, Machine};
 use klavo::ops::run::values_of;
 use klavo::ops::{Access, FilePlan, MemberKind, SyncPlan};
-use klavo_sops::{Format, PlainDoc, Rules};
+use klavo::sops::format::{Format, PlainDoc, Rules};
 
 /// The test binary re-invoked by `run_passes_values_and_exit_code`.
 #[test]

@@ -1,8 +1,8 @@
 //! The `sops` block of a file.
 
-use crate::stores::{Format, dotenv, json, yaml};
-use crate::tree::{Entry, Node, Scalar};
-use crate::{Error, Rules};
+use crate::sops::format::stores::{Format, dotenv, json, yaml};
+use crate::sops::format::tree::{Entry, Node, Scalar};
+use crate::sops::format::{Error, Rules};
 
 /// One recipient's copy of the data key.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,7 +16,7 @@ pub struct AgeStanza {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Metadata {
     pub age: Vec<AgeStanza>,
-    pub lastmodified: String,
+    pub(crate) lastmodified: String,
     /// The encrypted MAC, `ENC[…]`.
     pub mac: String,
     pub rules: Rules,
@@ -29,7 +29,7 @@ pub struct Metadata {
     /// on its line): its key list can't be trusted.
     pub unchecked_syntax: bool,
     /// Entries Klavo doesn't interpret.
-    pub extra: Vec<(String, Node)>,
+    pub(crate) extra: Vec<(String, Node)>,
 }
 
 const KEY_SECTIONS: [&str; 7] = [
@@ -59,7 +59,7 @@ impl Metadata {
     }
 
     /// Reads a `sops` block.
-    pub fn from_node(node: &Node) -> Result<Metadata, Error> {
+    pub(crate) fn from_node(node: &Node) -> Result<Metadata, Error> {
         let Node::Map(entries) = node else {
             return Err(Error::NoMetadata);
         };
@@ -369,7 +369,7 @@ fn age_stanzas(n: &Node) -> Result<Vec<AgeStanza>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::{Entry, Node, Scalar};
+    use crate::sops::format::tree::{Entry, Node, Scalar};
 
     fn s(v: &str) -> Node {
         Node::Scalar(Scalar::Str(v.into()))

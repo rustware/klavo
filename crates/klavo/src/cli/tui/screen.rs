@@ -21,6 +21,7 @@ use ratatui::backend::Backend;
 use super::app::{App, Input, Request};
 use super::view;
 use crate::Error;
+use crate::cli::io_err;
 
 /// What the view needs from a terminal.
 pub trait Term {
@@ -163,13 +164,6 @@ pub fn event_loop<B: Backend>(
         if elsewhere {
             terminal.clear().map_err(backend_err)?;
         }
-    }
-}
-
-pub(crate) fn io_err(source: io::Error) -> Error {
-    Error::Io {
-        path: "the terminal".into(),
-        source,
     }
 }
 

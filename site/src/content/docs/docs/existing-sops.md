@@ -10,9 +10,10 @@ If your team already uses SOPS, you can start using Klavo without migrating anyt
 In a repository that already has a `.sops.yaml`, `klavo init`:
 
 - adds Klavo's `klavo:` section, with you as its first person,
+- creates no group yet, so Klavo manages no files until you [move some into a group](#moving-files-into-a-group),
 - leaves every existing creation rule exactly as it is, in its place.
 
-Add your teammates with `klavo onboard` (each in their own clone) or `klavo add` (from their `klavo whoami` line), not by writing their entries into the `klavo:` section by hand. Each person's entry carries a proof that only their password manager can sign, and `klavo sync` refuses to encrypt for anyone while an entry lacks a valid one.
+Add your teammates with `klavo onboard` (each in their own clone) or `klavo add` (from their `klavo whoami` line), not by writing their entries into the `klavo:` section by hand: each entry needs a [proof](concepts.md#proofs) that only that person's password manager can sign.
 
 Rules Klavo didn't generate are **not managed by Klavo**. `klavo status` and the full-screen view list them, and their files, under that name. Klavo never re-encrypts those files or edits those rules.
 
@@ -33,7 +34,7 @@ Then re-encrypt with `klavo sync`. Whoever runs it must be able to read the file
 SOPS_AGE_KEY_FILE=path/to/your/keys.txt klavo sync
 ```
 
-Klavo decrypts with that key as well as yours, and still asks your password manager who you are. If your old key is in sops's default key file (`~/.config/sops/age/keys.txt`, or `~/Library/Application Support/sops/age/keys.txt` on macOS), Klavo finds it without the variable.
+Klavo decrypts with that key as well as yours, and still asks your password manager who you are. If your old key is in sops's default key file (`~/.config/sops/age/keys.txt`, `~/Library/Application Support/sops/age/keys.txt` on macOS, or `%AppData%\sops\age\keys.txt` on Windows), Klavo finds it without the variable.
 
 From then on the files are encrypted for the group's members, and everyone uses their Klavo key.
 
@@ -41,13 +42,13 @@ Read `sync`'s confirmation carefully: it lists everyone who gains or loses acces
 
 Once the group covers everything the old rule did, you can delete the old rule from `.sops.yaml`.
 
-## Files Klavo can't manage
+## Which files Klavo manages
 
 Klavo only manages files encrypted for age keys. A file whose sops metadata also lists AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, HuaweiCloud KMS, PGP or any key type Klavo doesn't know stays under its own rules. Klavo never hands such a file to `sops`: it refuses to put it into a group, naming the file, and skips it in `klavo run` with an explanation. Every other file still works.
 
 The same goes for an INI file with a line Klavo can't be sure `sops` reads as Klavo does: a value that may span lines (an unclosed `"""` or backtick, or a line ending in `\`) or a quoted key. Klavo calls it *uses INI syntax Klavo can't check*. Rewrite that line, or manage the file with `sops` directly. `sops` 3.13.0 and 3.13.1 wrote an INI file's key list over several lines, so files they wrote get this message too: run `sops rotate -i <file>` with `sops` 3.13.2 or newer to rewrite one.
 
-Klavo hands every file it manages to the official `sops` program. `sync` handles every format `sops` does; the table shows what the other commands handle:
+Klavo hands every file it manages to the official [`sops` program](commands.md#the-sops-download). `sync` handles every format `sops` does; the table shows what the other commands handle:
 
 | Format | `sync` | `edit` | `set` and `run` |
 |---|---|---|---|
@@ -57,7 +58,7 @@ Klavo hands every file it manages to the official `sops` program. `sync` handles
 
 `klavo run` skips INI and binary files with a note, and `klavo set` refuses them, because they have no named values to read or change. A group's patterns may cover INI and binary files, and `klavo sync` re-keys them like any other file: it adds and removes recipients and gives the file a new data key when someone loses access.
 
-One thing `sync` won't do for INI and binary files is change their encryption rules. If such a file's rules differ from its group's, `sync` blocks it and exits with 1, telling you to re-encrypt it with `sops` by hand, because Klavo can't check what the new rules would expose. Re-encrypt it with `sops`, or move it out of the group's paths.
+One thing `sync` won't do for INI files is change their encryption rules. If an INI file's rules differ from its group's, `sync` skips it and exits with 1, because Klavo can't check what the new rules would expose. Re-encrypt it with `sops` by hand, or move it out of the group's paths. Binary files have no such rules: `sops` encrypts them whole.
 
 ## Your own settings stay yours
 

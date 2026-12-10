@@ -6,7 +6,6 @@
 //! untrusted, so what a file claims is never used to decide how to write it.
 //! `sops` does the decrypting and encrypting.
 
-use klavo_sops::{Entry, Format, Node, PlainDoc, Rules, Scalar, SopsFile};
 use zeroize::Zeroizing;
 
 use super::Ctx;
@@ -16,6 +15,9 @@ use crate::Error;
 use crate::config::Person;
 use crate::files::{self, FileState, effective_rules};
 use crate::sops::AgeKeys;
+use crate::sops::format::{
+    Entry, Error as FormatError, Format, Node, PlainDoc, Rules, Scalar, SopsFile,
+};
 use crate::term::clean_line;
 
 /// A file opened for editing.
@@ -419,8 +421,8 @@ fn parse_edited(format: Format, text: &str) -> Result<PlainDoc, Error> {
         Format::Binary => "binary",
     };
     let doc = PlainDoc::parse(format, text).map_err(|e| match e {
-        klavo_sops::Error::Parse { line, .. } => invalid(format!("line {line} isn't valid {name}")),
-        klavo_sops::Error::Unsupported(_) => {
+        FormatError::Parse { line, .. } => invalid(format!("line {line} isn't valid {name}")),
+        FormatError::Unsupported(_) => {
             invalid("the text contains a `sops` section: remove it, Klavo adds its own".to_string())
         }
         _ => invalid(format!("it isn't valid {name}")),

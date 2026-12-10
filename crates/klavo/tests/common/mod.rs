@@ -3,11 +3,13 @@
 #[cfg(unix)]
 pub mod agent_server;
 pub mod child;
+pub mod corpus;
 pub mod fake_agent;
 pub mod http;
 pub mod repo;
 pub mod secrets;
 pub mod sops;
+pub mod tui;
 
 use std::path::PathBuf;
 

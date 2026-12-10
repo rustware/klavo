@@ -2,7 +2,7 @@
 
 The website: an [Astro](https://astro.build) site with the docs on [Starlight](https://starlight.astro.build). Cloudflare Workers Builds builds it from this folder and deploys it as static assets on every push to `main`. Pull requests aren't built or previewed there.
 
-Needs Node 24 (see `.node-version`).
+Needs Node 22.23.4 or newer, as `package.json` says. Cloudflare builds with Node 24, the version in `.node-version`.
 
 ```sh
 npm ci

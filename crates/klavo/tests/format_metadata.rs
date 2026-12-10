@@ -1,7 +1,7 @@
 //! Reading who can open a file, and with which rules, from real `sops` output.
 //! The fixtures in `tests/metadata/` are described in its README.
 
-use klavo_sops::{Error, Format, Metadata, Rules};
+use klavo::sops::format::{Error, Format, Metadata, Rules};
 use std::path::{Path, PathBuf};
 
 const KEY_ONE: &str = "age19knczmy3u95jdm3x3g2ghhr70ec4g75y5dd3artc2e0cnw40sazsdpxtem";

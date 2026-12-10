@@ -7,8 +7,8 @@
 //! their home folder.
 
 use super::{install, pin};
+use crate::sops::format::{Format, Rules};
 use crate::{Error, term};
-use klavo_sops::{Format, Rules};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -281,6 +281,7 @@ impl Sops {
 
     fn base_args(&self, scratch: &Scratch, command: &str) -> Vec<std::ffi::OsString> {
         vec![
+            // sops checks for a newer release only on `--version`; passed on every call so none of them can go online.
             "--disable-version-check".into(),
             "--config".into(),
             scratch.config().into_os_string(),

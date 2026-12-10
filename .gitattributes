@@ -1,3 +1,5 @@
 # Fixtures are compared byte for byte, so Git must not convert their line endings.
 * text=auto eol=lf
-tests/corpus/** -text
+crates/klavo/tests/corpus/** -text
+crates/klavo/tests/metadata/** -text
+crates/klavo/tests/sops_yaml/** -text

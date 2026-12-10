@@ -8,7 +8,7 @@ test('homepage first screen', () => {
   const home = page('/');
   const text = textOf(home);
   assert.ok(home.includes('<h1>Team secrets that live in <em>your repo,</em> unlocked by <em>your fingerprint.</em></h1>'));
-  assert.ok(text.includes("Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves each use. No key files on disk."));
+  assert.ok(text.includes("Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves every unlock. No key files on disk."));
   assert.ok(home.includes('<code id="install-npm">npm i -g klavo</code>'), 'install command is selectable text');
   for (const label of [
     'In your repo', 'Secrets sit next to your code', 'On your laptop', 'Your password manager unlocks',
@@ -58,6 +58,8 @@ test('homepage accessibility basics', () => {
 test('not found page', () => {
   const p = page('/404.html');
   assert.ok(p.includes('<title>Page not found · Klavo</title>'));
+  assert.ok(!p.includes('rel="canonical"') && !p.includes('og:url'), 'no canonical URL');
+  assert.match(p, /<meta name="robots" content="noindex"\s*\/?>/, 'never indexed');
   assert.ok(p.includes('href="/"') && p.includes('href="/docs/"'));
   assert.ok(textOf(p).includes('This page doesn’t exist.'));
 });
@@ -81,9 +83,7 @@ test('robots follow the LAUNCHED switch', () => {
 });
 
 test('pages follow the LAUNCHED switch', () => {
-  for (const p of ['/', '/404.html']) {
-    assert.equal(/<meta name="robots" content="noindex"\s*\/?>/.test(page(p)), !LAUNCHED, p);
-  }
+  assert.equal(/<meta name="robots" content="noindex"\s*\/?>/.test(page('/')), !LAUNCHED);
   assert.equal(readFileSync(new URL('robots.txt', dist), 'utf8'), robotsTxt(LAUNCHED));
 });
 

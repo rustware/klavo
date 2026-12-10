@@ -37,7 +37,7 @@ fn selectors_read() {
     let r = &s.rules()[1].rules;
     assert_eq!(r.encrypted_regex.as_deref(), Some("^(data|stringData)$"));
     assert!(r.mac_only_encrypted);
-    assert_eq!(s.rules()[0].rules, klavo_sops::Rules::default());
+    assert_eq!(s.rules()[0].rules, klavo::sops::format::Rules::default());
 }
 
 #[test]

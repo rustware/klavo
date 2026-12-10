@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/klavo", "crates/klavo-sops"]
+members = ["crates/klavo"]
 
 [workspace.package]
 version = "0.0.0"
@@ -11,7 +11,6 @@ repository = "https://github.com/rustware/klavo"
 homepage = "https://klavo.dev"
 
 [workspace.dependencies]
-klavo-sops = { path = "crates/klavo-sops", version = "0.0.0" }
 bech32 = "0.11"
 age = { version = "0.11", features = ["armor"] }
 base64 = "0.22"
@@ -31,6 +30,7 @@ saphyr-parser = "0.4"
 shell-words = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+signature = "2"
 similar = "2"
 ssh-key = { version = "0.6", default-features = false, features = ["std"] }
 tempfile = "3"

@@ -57,10 +57,6 @@ impl Workspace {
         Ok(Workspace { root, config_dir })
     }
 
-    pub fn sops_yaml_path(&self) -> PathBuf {
-        self.config_dir.join(SOPS_YAML)
-    }
-
     /// The parsed `.sops.yaml`, or `None` if the file doesn't exist.
     pub fn load(&self) -> Result<Option<SopsYaml>, Error> {
         match self.read(SOPS_YAML)? {

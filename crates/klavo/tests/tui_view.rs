@@ -1,81 +1,14 @@
-#![allow(dead_code)]
+mod common;
 
-use std::time::Duration;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use klavo::cli::tui::app::{App, Input, Loaded};
+use common::tui::{code, file, key, status_with, two_files};
+use crossterm::event::KeyCode;
+use klavo::cli::tui::app::{App, Loaded};
 use klavo::cli::tui::view::{MIN_HEIGHT, MIN_WIDTH, draw};
-use klavo::config::{Group, Klavo, Machine, Person};
-use klavo::files::{FileState, SecretFile};
-use klavo::key::Salt;
-use klavo::ops::Status;
-use klavo_sops::Format;
+use klavo::config::Group;
+use klavo::files::FileState;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
-
-fn person(name: &str) -> Person {
-    Person {
-        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
-        name: name.into(),
-        ssh: format!("ssh-ed25519 AAAA{name}"),
-        age: format!("age1{name}"),
-        proof: None,
-    }
-}
-
-fn file(path: &str, group: &str, state: FileState) -> SecretFile {
-    SecretFile {
-        path: path.into(),
-        format: Format::Yaml,
-        group: Some(group.into()),
-        recipients: Vec::new(),
-        state,
-    }
-}
-
-fn status_with(people: &[&str], files: Vec<SecretFile>) -> Status {
-    Status {
-        me: None,
-        machine: false,
-        klavo: Klavo {
-            version: 1,
-            people: people.iter().map(|n| person(n)).collect(),
-            machines: vec![Machine {
-                name: "ci".into(),
-                age: "age1ci".into(),
-            }],
-            groups: vec![
-                Group {
-                    name: "default".into(),
-                    paths: vec!["secrets/*".into()],
-                    members: vec!["ana".into(), "bob".into()],
-                },
-                Group {
-                    name: "production".into(),
-                    paths: vec!["prod/*".into()],
-                    members: vec!["bob".into(), "ci".into()],
-                },
-            ],
-        },
-        unproven: Vec::new(),
-        unmanaged_rules: 0,
-        files,
-    }
-}
-
-fn two_files() -> Vec<SecretFile> {
-    vec![
-        file("secrets/a.yaml", "default", FileState::UpToDate),
-        file(
-            "secrets/b.yaml",
-            "production",
-            FileState::NeedsSync {
-                rules_differ: false,
-            },
-        ),
-    ]
-}
 
 fn app() -> App {
     App::new(
@@ -84,25 +17,6 @@ fn app() -> App {
         Loaded::Ready(status_with(&["ana", "bob"], two_files())),
         false,
     )
-}
-
-fn press(code: KeyCode, ms: u64) -> Input {
-    Input::Key {
-        event: KeyEvent::new(code, KeyModifiers::NONE),
-        gap: Duration::from_millis(ms),
-    }
-}
-
-fn key(c: char) -> Input {
-    press(KeyCode::Char(c), 200)
-}
-
-fn fast(code: KeyCode) -> Input {
-    press(code, 1)
-}
-
-fn code(code: KeyCode) -> Input {
-    press(code, 200)
 }
 
 fn type_all(app: &mut App, text: &str) {

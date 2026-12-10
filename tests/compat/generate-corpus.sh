@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate the compatibility corpus in crates/klavo-sops/tests/corpus from
+# Regenerate the compatibility corpus in crates/klavo/tests/corpus from
 # its plain/ fixtures, using the real sops binary and the test-only key.
 #
 #   encrypted/<name>        sops encrypt plain/<name>
@@ -9,11 +9,11 @@ set -euo pipefail
 
 want="3.13.3"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-corpus="$root/crates/klavo-sops/tests/corpus"
+corpus="$root/crates/klavo/tests/corpus"
 export SOPS_AGE_KEY_FILE="$root/tests/compat/test-key.txt"
 
 command -v sops >/dev/null || { echo "sops $want is required" >&2; exit 1; }
-have="$(sops --version --check-for-updates=false 2>/dev/null | head -1 | awk '{print $2}')"
+have="$(sops --version --disable-version-check 2>/dev/null | head -1 | awk '{print $2}')"
 [ "$have" = "$want" ] || { echo "sops $want is required, found $have" >&2; exit 1; }
 
 cd "$corpus"

@@ -1,13 +1,13 @@
 //! dotenv (`KEY=value` lines), written the way sops writes it.
 
-use crate::Error;
-use crate::tree::{Comment, Entry, Node, Scalar};
+use crate::sops::format::Error;
+use crate::sops::format::tree::{Comment, Entry, Node, Scalar};
 
 const META_PREFIX: &str = "sops_";
 
 /// Parses `KEY=value` lines. Values are kept raw (quotes included), with `\n`
 /// read as a newline. The `sops_*` lines are rebuilt into a metadata node.
-pub fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
+pub(crate) fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
     let mut entries = Vec::new();
     let mut meta = Node::Map(Vec::new());
     let mut has_meta = false;
@@ -45,8 +45,8 @@ pub fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
     Ok((Node::Map(entries), has_meta.then_some(meta)))
 }
 
-/// Writes `KEY=value` lines, then the metadata flattened into `sops_*` lines.
-pub fn emit(doc: &Node, metadata: Option<&Node>) -> String {
+/// Writes a plaintext document's `KEY=value` lines.
+pub(crate) fn emit(doc: &Node) -> String {
     let mut out = String::new();
     if let Node::Map(entries) = doc {
         for entry in entries {
@@ -54,13 +54,6 @@ pub fn emit(doc: &Node, metadata: Option<&Node>) -> String {
                 Entry::Comment(c) => line(&mut out, &format!("#{}", c.text)),
                 Entry::Pair(k, Node::Scalar(s)) => line(&mut out, &format!("{k}={}", text(s))),
                 Entry::Pair(..) | Entry::Item(_) => {}
-            }
-        }
-    }
-    if let Some(Node::Map(meta)) = metadata {
-        for entry in meta {
-            if let Entry::Pair(k, v) = entry {
-                flatten(&format!("{META_PREFIX}{k}"), v, &mut out);
             }
         }
     }
@@ -79,28 +72,6 @@ fn text(s: &Scalar) -> String {
         other => String::from_utf8_lossy(&other.sops_bytes()).into_owned(),
     };
     raw.replace('\n', "\\n")
-}
-
-fn flatten(prefix: &str, node: &Node, out: &mut String) {
-    match node {
-        Node::Scalar(s) => line(out, &format!("{prefix}={}", text(s))),
-        Node::Map(entries) => {
-            for e in entries {
-                if let Entry::Pair(k, v) = e {
-                    flatten(&format!("{prefix}__map_{k}"), v, out);
-                }
-            }
-        }
-        Node::List(entries) => {
-            let items = entries.iter().filter_map(|e| match e {
-                Entry::Item(v) => Some(v),
-                _ => None,
-            });
-            for (i, v) in items.enumerate() {
-                flatten(&format!("{prefix}__list_{i}"), v, out);
-            }
-        }
-    }
 }
 
 /// Inserts `age__list_0__map_enc` = value into a metadata map.
@@ -180,14 +151,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metadata_flattening_round_trips() {
+    fn metadata_lines_are_unflattened() {
         let src = "A=1\nsops_age__list_0__map_enc=x\\ny\nsops_age__list_0__map_recipient=age1\nsops_lastmodified=t\nsops_mac=m\nsops_version=3.13.3\n";
         let (doc, meta) = parse(src).unwrap();
-        let meta = meta.unwrap();
-        let m = crate::Metadata::from_node(&meta).unwrap();
+        let m = crate::sops::format::Metadata::from_node(&meta.unwrap()).unwrap();
         assert_eq!(m.age[0].enc, "x\ny");
         assert_eq!(m.age[0].recipient, "age1");
-        assert_eq!(emit(&doc, Some(&meta)), src);
+        assert_eq!(emit(&doc), "A=1\n");
     }
 
     #[test]
@@ -201,7 +171,7 @@ mod tests {
     #[test]
     fn blank_lines_are_skipped() {
         let (doc, _) = parse("\nA=1\n\n").unwrap();
-        assert_eq!(emit(&doc, None), "A=1\n");
+        assert_eq!(emit(&doc), "A=1\n");
     }
 
     #[test]

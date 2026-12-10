@@ -15,10 +15,10 @@ use klavo::ops::{self, Access, Ctx, MemberKind, SyncPlan};
 use klavo::prompt::NoPrompt;
 #[cfg(unix)]
 use klavo::sops::Sops;
+use klavo::sops::format::{Format, Metadata, PlainDoc, Rules};
 use klavo::sops::{LazySops, SopsFailure};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
-use klavo_sops::{Format, Metadata, PlainDoc, Rules};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;

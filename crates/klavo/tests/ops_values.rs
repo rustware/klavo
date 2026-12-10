@@ -12,10 +12,10 @@ use klavo::ops::{self, Ctx, SaveOutcome};
 use klavo::prompt::NoPrompt;
 #[cfg(unix)]
 use klavo::sops::Sops;
+use klavo::sops::format::{Format, Metadata, Rules};
 use klavo::sops::{LazySops, SopsFailure};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
-use klavo_sops::{Format, Metadata, Rules};
 use std::cell::Cell;
 use zeroize::Zeroizing;
 
