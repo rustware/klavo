@@ -244,3 +244,34 @@ fn sops_keys_stand_in_for_a_failing_agent_but_not_for_a_wrong_key() {
         found.map(|ids| ids.len())
     );
 }
+
+#[test]
+fn sign_notice_comes_before_each_signature() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let k = seeded_key(1);
+    let (a, calls) = agent_with(vec![k.clone()]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let me = u.me(&[], None, &mut NoPrompt).unwrap().unwrap();
+    let events: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = events.clone();
+    let seen = calls.clone();
+    u.on_sign(Box::new(move |agent| {
+        // The signature count at the time of the notice.
+        let n = seen.lock().unwrap().sign;
+        log.borrow_mut().push(format!("notice {agent} after {n}"));
+    }));
+    u.derive(&me, &[], true).unwrap();
+    assert_eq!(
+        *events.borrow(),
+        ["notice 0 after 0", "notice 0 after 1"],
+        "one notice right before each of the two signatures"
+    );
+    u.derive(&me, &[], true).unwrap();
+    assert_eq!(events.borrow().len(), 2, "the cached key asks for nothing");
+    let age = recipient_of(&k);
+    u.proof(&me, &age).unwrap();
+    assert_eq!(events.borrow().len(), 3);
+    assert_eq!(calls.lock().unwrap().sign, 3);
+}

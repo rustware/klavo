@@ -1390,3 +1390,11 @@ fn status_names_ini_files_with_syntax_klavo_cant_check() {
         out.stdout
     );
 }
+
+#[test]
+fn sign_line_names_the_agent_cleanly() {
+    let line = klavo::cli::sign_line("1Password at /tmp/a\x1b[2Jb");
+    assert!(line.contains("Approve Klavo's signature request in your password manager"));
+    assert!(line.contains("1Password at /tmp/a"));
+    assert!(!line.contains('\x1b'));
+}

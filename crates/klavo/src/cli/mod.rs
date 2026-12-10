@@ -253,6 +253,14 @@ fn run(cli: Cli) -> Result<i32, Error> {
     let mut unlock = Unlock::from_environment()?;
     // Questions go to stderr and answers come from stdin: both must be a terminal.
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let labels = agent_labels(&unlock);
+    if interactive {
+        unlock.on_sign(Box::new(move |i| {
+            if let Some(label) = labels.get(i) {
+                eprintln!("{}", sign_line(label));
+            }
+        }));
+    }
     let mut terminal = prompt::TerminalPrompt::new(agent_labels(&unlock));
     let mut none = NoPrompt;
     let prompt: &mut dyn Prompt = if interactive {
@@ -304,6 +312,14 @@ fn agent_labels(unlock: &Unlock) -> Vec<String> {
         .iter()
         .map(|a| format!("{} at {}", render::agent_kind(a.kind()), a.location()))
         .collect()
+}
+
+/// What Klavo says before an agent is asked to sign, which may wait for approval.
+pub fn sign_line(agent_label: &str) -> String {
+    format!(
+        "Approve Klavo's signature request in your password manager ({})…",
+        clean_line(agent_label)
+    )
 }
 
 /// Prints a result; a failed push goes to stderr and exits 1.

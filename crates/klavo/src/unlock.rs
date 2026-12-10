@@ -5,7 +5,7 @@ use crate::agent::Agent;
 use crate::agent::discover::{Os, Unreachable, connect_all};
 use crate::config::Person;
 use crate::key::{
-    Choice, DerivedKey, FoundKey, choose, derive, derive_checked, env_identities, sign_proof,
+    Choice, DerivedKey, FoundKey, choose, derive, derive_checked_with, env_identities, sign_proof,
     user_config_dir, verify,
 };
 use crate::prompt::Prompt;
@@ -19,6 +19,10 @@ pub struct Me {
     pub key: FoundKey,
 }
 
+/// Called with the agent's index (as in [`FoundKey::agent`]) just before
+/// the agent is asked to sign, which may wait for the user's approval.
+pub type SignNotice = Box<dyn FnMut(usize)>;
+
 /// The agents and environment keys, and the one derivation they allow.
 pub struct Unlock {
     agents: Vec<Agent>,
@@ -29,6 +33,7 @@ pub struct Unlock {
     sops_env: bool,
     /// The key's agent index and blob, with what it derived.
     derived: Option<((usize, Vec<u8>), DerivedKey)>,
+    notice: Option<SignNotice>,
 }
 
 /// The variables that hold age keys; `run` removes them from a child.
@@ -51,7 +56,13 @@ impl Unlock {
             machine,
             sops_env: false,
             derived: None,
+            notice: None,
         }
+    }
+
+    /// Registers what to call just before every signature request.
+    pub fn on_sign(&mut self, notice: SignNotice) {
+        self.notice = Some(notice);
     }
 
     /// Marks the environment keys as coming (also) from `SOPS_AGE_KEY` or
@@ -160,9 +171,16 @@ impl Unlock {
                 .ok_or_else(|| Error::KeyNotFound {
                     fingerprint: me.key.key.fingerprint(),
                 })?;
+            let index = me.key.agent;
+            let mut before_sign = || {
+                if let Some(notice) = self.notice.as_mut() {
+                    notice(index);
+                }
+            };
             let derived = if checked {
-                derive_checked(agent, &me.key.key)?
+                derive_checked_with(agent, &me.key.key, &mut before_sign)?
             } else {
+                before_sign();
                 derive(agent, &me.key.key)?
             };
             self.derived = Some((source, derived));
@@ -187,6 +205,9 @@ impl Unlock {
             .ok_or_else(|| Error::KeyNotFound {
                 fingerprint: me.key.key.fingerprint(),
             })?;
+        if let Some(notice) = self.notice.as_mut() {
+            notice(me.key.agent);
+        }
         sign_proof(agent, &me.key.key, age)
     }
 
