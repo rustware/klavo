@@ -1592,7 +1592,9 @@ mod editor_hardening {
     use std::path::Path;
     use std::time::{Duration, SystemTime};
 
-    use klavo::cli::editor::{VIM_FLAGS, editor_args, hardening_args, sweep_stale};
+    use klavo::cli::editor::{
+        VIM_FLAGS, editor_args, hardening_args, is_klavo_temp_name, sweep_stale,
+    };
 
     #[test]
     fn vim_and_neovim_get_flags() {
@@ -1649,20 +1651,55 @@ mod editor_hardening {
     #[test]
     fn sweep_removes_only_stale_klavo_entries() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("klavo-abc")).unwrap();
-        std::fs::write(dir.path().join("klavo-abc/a.env"), "K=v").unwrap();
-        std::fs::write(dir.path().join("klavo-x"), "K=v").unwrap();
+        std::fs::create_dir(dir.path().join("klavo-abc123")).unwrap();
+        std::fs::write(dir.path().join("klavo-abc123/a.env"), "K=v").unwrap();
+        std::fs::write(dir.path().join("klavo-x1y2z3"), "K=v").unwrap();
+        std::fs::create_dir(dir.path().join("klavo-fix")).unwrap();
         std::fs::create_dir(dir.path().join("other")).unwrap();
         sweep_stale(dir.path(), SystemTime::now());
-        assert!(dir.path().join("klavo-abc/a.env").exists());
-        assert!(dir.path().join("klavo-x").exists());
+        assert!(dir.path().join("klavo-abc123/a.env").exists());
+        assert!(dir.path().join("klavo-x1y2z3").exists());
         sweep_stale(
             dir.path(),
             SystemTime::now() + Duration::from_secs(25 * 3600),
         );
-        assert!(!dir.path().join("klavo-abc").exists());
-        assert!(!dir.path().join("klavo-x").exists());
+        assert!(!dir.path().join("klavo-abc123").exists());
+        assert!(!dir.path().join("klavo-x1y2z3").exists());
+        assert!(dir.path().join("klavo-fix").exists());
         assert!(dir.path().join("other").exists());
+    }
+
+    #[test]
+    fn only_names_klavo_creates_are_swept() {
+        for name in ["klavo-a1B2c3", "klavo-sops-Z9y8X7"] {
+            assert!(is_klavo_temp_name(name), "{name}");
+        }
+        for name in [
+            "klavo-fix",
+            "klavo-a1B2c3d",
+            "klavo-",
+            "klavo-sops-abc",
+            "klavo-a1B2c!",
+        ] {
+            assert!(!is_klavo_temp_name(name), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_leaves_hard_links_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let theirs = outside.path().join("keys.txt");
+        std::fs::write(&theirs, "AGE-SECRET-KEY").unwrap();
+        std::fs::hard_link(&theirs, dir.path().join("klavo-abc123")).unwrap();
+        std::fs::create_dir(dir.path().join("klavo-def456")).unwrap();
+        std::fs::hard_link(&theirs, dir.path().join("klavo-def456/a.env")).unwrap();
+        sweep_stale(
+            dir.path(),
+            SystemTime::now() + Duration::from_secs(25 * 3600),
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "AGE-SECRET-KEY");
     }
 
     #[cfg(unix)]
@@ -1671,14 +1708,14 @@ mod editor_hardening {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("keep.txt"), "keep").unwrap();
-        std::os::unix::fs::symlink(outside.path(), dir.path().join("klavo-link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("klavo-lnk123")).unwrap();
         sweep_stale(
             dir.path(),
             SystemTime::now() + Duration::from_secs(25 * 3600),
         );
         assert!(
             dir.path()
-                .join("klavo-link")
+                .join("klavo-lnk123")
                 .symlink_metadata()
                 .unwrap()
                 .file_type()

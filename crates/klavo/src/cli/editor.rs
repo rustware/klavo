@@ -126,11 +126,14 @@ impl TempCopy {
     }
 }
 
-/// Overwrites a file with zeros, then deletes it. Best effort.
+/// Overwrites a file with zeros, then deletes it. Best effort. On Unix the
+/// zeros go only to a file that has no other name and is opened without
+/// following a link, and is the very file that was looked at first: a link
+/// to someone's real file is removed, never written through.
 fn wipe(path: &Path) {
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.is_file()
-        && let Ok(mut f) = OpenOptions::new().write(true).open(path)
+        && let Some(mut f) = open_for_wipe(path, &meta)
     {
         let zeros = [0u8; 4096];
         let mut left = meta.len();
@@ -144,6 +147,26 @@ fn wipe(path: &Path) {
         let _ = f.sync_all();
     }
     let _ = fs::remove_file(path);
+}
+
+#[cfg(unix)]
+fn open_for_wipe(path: &Path, seen: &fs::Metadata) -> Option<File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    if seen.nlink() != 1 {
+        return None;
+    }
+    let f = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let opened = f.metadata().ok()?;
+    (opened.dev() == seen.dev() && opened.ino() == seen.ino() && opened.nlink() == 1).then_some(f)
+}
+
+#[cfg(not(unix))]
+fn open_for_wipe(path: &Path, _seen: &fs::Metadata) -> Option<File> {
+    OpenOptions::new().write(true).open(path).ok()
 }
 
 /// Wipes every file in the directory, then removes it.
@@ -311,14 +334,18 @@ pub fn sweep_stale(dir: &Path, now: SystemTime) {
         return;
     };
     for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with("klavo-") {
+        if !is_klavo_temp_name(&entry.file_name().to_string_lossy()) {
             continue;
         }
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() || !(meta.is_file() || meta.is_dir()) || !ours(&meta) {
+        if meta.file_type().is_symlink()
+            || !(meta.is_file() || meta.is_dir())
+            || !ours(&meta)
+            || linked(&meta)
+        {
             continue;
         }
         let mut newest = meta.modified().ok();
@@ -345,6 +372,28 @@ pub fn sweep_stale(dir: &Path, now: SystemTime) {
             let _ = fs::remove_dir_all(&path);
         }
     }
+}
+
+/// Whether `name` is one Klavo's own temp files and folders get: `klavo-`
+/// or `klavo-sops-` and six letters or digits.
+pub fn is_klavo_temp_name(name: &str) -> bool {
+    let random = name
+        .strip_prefix("klavo-sops-")
+        .or_else(|| name.strip_prefix("klavo-"));
+    random.is_some_and(|r| r.len() == 6 && r.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// A regular file with another name too (a hard link) may be someone
+/// else's file: it is left alone.
+#[cfg(unix)]
+fn linked(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file() && meta.nlink() != 1
+}
+
+#[cfg(not(unix))]
+fn linked(_: &fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]
