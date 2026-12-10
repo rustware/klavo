@@ -25,6 +25,39 @@ Running `klavo` with no arguments opens a full-screen terminal view of people, g
 
 **Approvals** below says how many times your password manager asks you to approve.
 
+## The full-screen view
+
+```text
+klavo [--key <fingerprint>]
+```
+
+Plain `klavo` in a terminal opens a full-screen view of the repository: who you are and which password manager holds your key, the **People & machines** with a ✓ for each group they're in, and the **Secrets** with each file's group and state. A line above them says who still needs to run `klavo onboard` and how many files need attention, and offers `s` when a sync would fix them. Groups that don't fit the window are counted below the list; `g` shows them all. When standard input, output or error isn't a terminal, `klavo` prints the help instead and exits with 0.
+
+| Key | What it does | The command it runs |
+|---|---|---|
+| `o` | Onboard yourself, into the groups you tick | `klavo onboard` |
+| `w` | Print your `whoami` line | `klavo whoami` |
+| `a` | Add someone from the line they pasted, into the groups you tick | `klavo add` |
+| `g` | Add the selected person or machine to the groups you tick, or take them out of the groups you untick (one or the other per step) | `klavo grant`, `klavo revoke` |
+| `d` | Remove the selected person or machine, after you type `y` | `klavo remove` |
+| `s` | Re-encrypt what needs it | `klavo sync` |
+| `e` | Edit the selected file in your editor | `klavo edit` |
+| `c` | Create a file and edit it | `klavo edit` |
+| `v` | Set one value in the selected file | `klavo set` |
+| `n` | Create a group from a name and its patterns | `klavo group add` |
+| `i` | Set up Klavo, when the repository has no `.sops.yaml` or one that isn't set up for Klavo yet | `klavo init` |
+| `r` | Look at the repository again | |
+| `?` | Show the keys | |
+| `q`, Ctrl-C | Quit | |
+
+Tab switches between the two lists, ↑ and ↓ (or `j` and `k`) move, and Esc closes a dialog. `e` and `v` act on the selected file, and `g` and `d` on the selected person or machine, whichever list you're in.
+
+Every action runs its command in the normal terminal: the view puts the full screen away, prints the command line, and runs it, so its questions, approvals and output are the command's own. Then it waits for Enter and comes back with a fresh look at the repository. A command that fails prints its error there; the view stays open. The value for `v` is typed in the view, hidden, one `•` per character, and goes straight to `klavo set`.
+
+Paths you type in the view, such as the file `c` creates, are relative to the folder that holds `.sops.yaml`. Keys that arrive faster than anyone types, as a paste does in a terminal without bracketed paste, never act on their own: pasted text goes into the line you're typing, and you press Enter yourself.
+
+The view itself asks for no approval: it only reads `.sops.yaml` and the files. Klavo derives your key once per session, so after the first action that needs it, later actions don't ask again to derive it; quitting forgets it.
+
 ## Options every command takes
 
 ```text
@@ -121,11 +154,11 @@ Approvals: 0.
 ## `klavo grant` and `klavo revoke`
 
 ```text
-klavo grant <name> <group> [--no-commit]
-klavo revoke <name> <group> [--no-commit]
+klavo grant <name> <group>… [--no-commit]
+klavo revoke <name> <group>… [--no-commit]
 ```
 
-Adds a person or machine to a group, or takes them out of it. Files are re-encrypted by the next `klavo sync`. Refuses to remove the last member of a group.
+Adds a person or machine to one or more groups, or takes them out of them. Several groups make one change: one commit on one branch, named after all of them (`klavo/grant-<name>-<group>-<group>`). Nothing changes unless every group can take the change: a group that doesn't exist, someone who is already in a group they're being added to (or isn't in one they're being taken out of), or the last member of a group stops the whole command. Files are re-encrypted by the next `klavo sync`.
 
 Approvals: 0.
 

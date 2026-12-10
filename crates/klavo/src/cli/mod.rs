@@ -5,6 +5,7 @@ pub mod editor;
 pub mod prompt;
 pub mod render;
 pub mod signals;
+pub mod tui;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
@@ -34,14 +35,14 @@ struct Cli {
 }
 
 #[derive(Args)]
-struct NoCommit {
+pub(crate) struct NoCommit {
     /// Leave the changes in the working tree: no branch, commit or push
     #[arg(long)]
     no_commit: bool,
 }
 
 #[derive(Args)]
-struct Groups {
+pub(crate) struct Groups {
     /// A group, repeated or comma-separated
     #[arg(
         short = 'g',
@@ -53,7 +54,7 @@ struct Groups {
 }
 
 #[derive(Subcommand)]
-enum Cmd {
+pub(crate) enum Cmd {
     /// Set up Klavo in a repository
     Init {
         /// The name your team sees you by
@@ -93,17 +94,19 @@ enum Cmd {
         #[command(flatten)]
         commit: NoCommit,
     },
-    /// Add a person or machine to a group
+    /// Add a person or machine to one or more groups
     Grant {
         name: String,
-        group: String,
+        #[arg(value_name = "GROUP", required = true)]
+        groups: Vec<String>,
         #[command(flatten)]
         commit: NoCommit,
     },
-    /// Take a person or machine out of a group
+    /// Take a person or machine out of one or more groups
     Revoke {
         name: String,
-        group: String,
+        #[arg(value_name = "GROUP", required = true)]
+        groups: Vec<String>,
         #[command(flatten)]
         commit: NoCommit,
     },
@@ -160,7 +163,7 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
-enum GroupCmd {
+pub(crate) enum GroupCmd {
     /// Create a group covering the given patterns
     Add {
         name: String,
@@ -191,7 +194,7 @@ enum GroupCmd {
 }
 
 #[derive(Subcommand)]
-enum MachineCmd {
+pub(crate) enum MachineCmd {
     /// Add a machine; without --age Klavo generates its key
     Add {
         name: String,
@@ -206,13 +209,24 @@ enum MachineCmd {
 }
 
 #[derive(Subcommand)]
-enum KeyCmd {
+pub(crate) enum KeyCmd {
     /// The Ed25519 keys in every agent, and whom each belongs to
     List,
     /// Sign twice and compare, to confirm your key can hold an age key
     Check,
     /// Your age public key
     Show,
+}
+
+/// The command in `args` (without the program name), as the command line would parse it.
+pub(crate) fn parse_command(args: &[String]) -> Result<Cmd, clap::Error> {
+    let cli = Cli::try_parse_from(std::iter::once("klavo").chain(args.iter().map(String::as_str)))?;
+    cli.command.ok_or_else(|| {
+        Cli::command().error(
+            clap::error::ErrorKind::MissingSubcommand,
+            "a klavo command is needed",
+        )
+    })
 }
 
 /// Runs the command line and returns the exit code.
@@ -234,17 +248,24 @@ pub fn main() -> i32 {
 }
 
 fn run(cli: Cli) -> Result<i32, Error> {
-    let Some(command) = cli.command else {
-        println!(
-            "The full-screen view comes in a later version. Until then, use these commands.\n"
-        );
-        let _ = Cli::command().print_help();
-        return Ok(0);
+    let command = match cli.command {
+        Some(Cmd::Completions { shell }) => {
+            clap_complete::generate(shell, &mut Cli::command(), "klavo", &mut std::io::stdout());
+            return Ok(0);
+        }
+        Some(command) => Some(command),
+        // The full-screen view needs a terminal on every stream.
+        None if std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal() =>
+        {
+            None
+        }
+        None => {
+            let _ = Cli::command().print_help();
+            return Ok(0);
+        }
     };
-    if let Cmd::Completions { shell } = command {
-        clap_complete::generate(shell, &mut Cli::command(), "klavo", &mut std::io::stdout());
-        return Ok(0);
-    }
     let cwd = std::env::current_dir().map_err(|source| Error::Io {
         path: "the current directory".into(),
         source,
@@ -253,6 +274,14 @@ fn run(cli: Cli) -> Result<i32, Error> {
     let mut unlock = Unlock::from_environment()?;
     // Questions go to stderr and answers come from stdin: both must be a terminal.
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let labels = agent_labels(&unlock);
+    if interactive {
+        unlock.on_sign(Box::new(move |i| {
+            if let Some(label) = labels.get(i) {
+                eprintln!("{}", sign_line(label));
+            }
+        }));
+    }
     let mut terminal = prompt::TerminalPrompt::new(agent_labels(&unlock));
     let mut none = NoPrompt;
     let prompt: &mut dyn Prompt = if interactive {
@@ -269,7 +298,10 @@ fn run(cli: Cli) -> Result<i32, Error> {
         now: time::OffsetDateTime::now_utc(),
         sops: &mut sops,
     };
-    dispatch(&mut ctx, command, interactive, &cwd)
+    match command {
+        Some(command) => dispatch(&mut ctx, command, interactive, &cwd),
+        None => tui::run(&mut ctx),
+    }
 }
 
 /// The `sops` to use, saying on stderr when it has to be downloaded first.
@@ -306,6 +338,14 @@ fn agent_labels(unlock: &Unlock) -> Vec<String> {
         .collect()
 }
 
+/// What Klavo says before an agent is asked to sign, which may wait for approval.
+pub fn sign_line(agent_label: &str) -> String {
+    format!(
+        "Approve Klavo's signature request in your password manager ({})…",
+        clean_line(agent_label)
+    )
+}
+
 /// Prints a result; a failed push goes to stderr and exits 1.
 fn finish((text, failed): (String, bool)) -> i32 {
     if failed {
@@ -317,7 +357,12 @@ fn finish((text, failed): (String, bool)) -> i32 {
     }
 }
 
-fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Result<i32, Error> {
+pub(crate) fn dispatch(
+    ctx: &mut Ctx,
+    command: Cmd,
+    interactive: bool,
+    cwd: &Path,
+) -> Result<i32, Error> {
     Ok(match command {
         Cmd::Init { name, commit } => finish(render::changed(&ops::init(
             ctx,
@@ -356,22 +401,22 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
         }
         Cmd::Grant {
             name,
-            group,
+            groups,
             commit,
         } => finish(render::changed(&ops::grant(
             ctx,
             &name,
-            &group,
+            &groups,
             commit.no_commit,
         )?)),
         Cmd::Revoke {
             name,
-            group,
+            groups,
             commit,
         } => finish(render::changed(&ops::revoke(
             ctx,
             &name,
-            &group,
+            &groups,
             commit.no_commit,
         )?)),
         Cmd::Group { command } => group(ctx, command)?,
@@ -411,7 +456,8 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
         } => sync(ctx, yes, drop_unknown, commit.no_commit)?,
         Cmd::Status => status(ctx)?,
         Cmd::Set { file, name } => {
-            let path = repo_path(ctx.ws, cwd, &file)?;
+            // A path outside the repository is refused before asking for the value.
+            repo_path(ctx.ws, cwd, &file)?;
             let stdin = std::io::stdin();
             let value = match value_source(stdin.is_terminal(), std::io::stderr().is_terminal())? {
                 ValueSource::Prompt => ctx
@@ -419,13 +465,7 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
                     .secret(&format!("Value for {}", clean_line(&name)))?,
                 ValueSource::Stdin => read_value(&mut stdin.lock())?,
             };
-            ops::set(ctx, &path, &name, value)?;
-            println!(
-                "Set {} in `{}`, with a new data key.",
-                clean_line(&name),
-                clean_line(&path)
-            );
-            0
+            set_value(ctx, cwd, &file, &name, value)?
         }
         Cmd::Edit { file } => {
             let path = repo_path(ctx.ws, cwd, &file)?;
@@ -486,19 +526,31 @@ fn group(ctx: &mut Ctx, command: GroupCmd) -> Result<i32, Error> {
 /// `status`, exiting 3 when something needs attention.
 fn status(ctx: &mut Ctx) -> Result<i32, Error> {
     let st = ops::status(ctx)?;
-    let you = you(ctx, &st);
+    let you = you(ctx, &st, false);
     print!("{}", render::status(&st, &you));
     Ok(if st.needs_attention() { 3 } else { 0 })
 }
 
-/// Who you are, for `status`: your name and key, the machine key, or why
-/// Klavo couldn't tell.
-fn you(ctx: &mut Ctx, st: &Status) -> String {
+/// Who you are, for the full-screen view: as `status` says it, and which
+/// agent holds your key.
+pub(crate) fn you_line(ctx: &mut Ctx, st: &Status) -> String {
+    you(ctx, st, true)
+}
+
+/// Who you are: your name and key, the machine key, or why Klavo couldn't
+/// tell. With `via`, also the agent that holds your key.
+fn you(ctx: &mut Ctx, st: &Status, via: bool) -> String {
     if let Some(me) = &st.me {
         let key = format!("ssh-ed25519 {}", me.key.key.fingerprint());
+        let agent = match agent_labels(ctx.unlock).get(me.key.agent) {
+            Some(label) if via => format!(" via {}", clean_line(label)),
+            _ => String::new(),
+        };
         return match &me.name {
-            Some(name) => format!("{} ({key})", clean_line(name)),
-            None => format!("not in .sops.yaml yet ({key}): run `klavo onboard` to add yourself"),
+            Some(name) => format!("{} ({key}){agent}", clean_line(name)),
+            None => {
+                format!("not in .sops.yaml yet ({key}){agent}: run `klavo onboard` to add yourself")
+            }
         };
     }
     if st.machine {
@@ -665,6 +717,24 @@ pub fn read_value(input: &mut dyn Read) -> Result<Zeroizing<String>, Error> {
     let mut value = Zeroizing::new(String::with_capacity(text.len()));
     value.push_str(text);
     Ok(value)
+}
+
+/// What `klavo set` does once it has the value: `file` is relative to `cwd`.
+pub(crate) fn set_value(
+    ctx: &mut Ctx,
+    cwd: &Path,
+    file: &str,
+    name: &str,
+    value: Zeroizing<String>,
+) -> Result<i32, Error> {
+    let path = repo_path(ctx.ws, cwd, file)?;
+    ops::set(ctx, &path, name, value)?;
+    println!(
+        "Set {} in `{}`, with a new data key.",
+        clean_line(name),
+        clean_line(&path)
+    );
+    Ok(0)
 }
 
 /// A path given on the command line (relative to the current directory) as

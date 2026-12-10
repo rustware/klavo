@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use super::Ctx;
 use super::config_change::{ChangeMeta, Changed, change_config, current_klavo};
-use super::join::resolve_me;
+use super::join::{grant_all, resolve_me};
 use crate::Error;
 use crate::config::{Group, Klavo, Machine, SopsYaml};
 use crate::files::{self, FileState, SecretFile};
@@ -144,31 +144,60 @@ pub fn remove(ctx: &mut Ctx, name: &str, no_commit: bool) -> Result<Removed, Err
     })
 }
 
-/// Puts a person or machine in a group.
-pub fn grant(ctx: &mut Ctx, name: &str, group: &str, no_commit: bool) -> Result<Changed, Error> {
+/// Each group once, in the order given.
+fn distinct(groups: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for g in groups {
+        if !out.contains(g) {
+            out.push(g.clone());
+        }
+    }
+    out
+}
+
+/// Puts a person or machine in one or more groups, as one change. Nothing
+/// changes unless every group can take them.
+pub fn grant(
+    ctx: &mut Ctx,
+    name: &str,
+    groups: &[String],
+    no_commit: bool,
+) -> Result<Changed, Error> {
+    let groups = distinct(groups);
+    let list = groups.join(", ");
     let m = meta(
         "grant",
-        format!("{name}-{group}"),
-        format!("Grant {name} access to {group}"),
+        format!("{name}-{}", groups.join("-")),
+        format!("Grant {name} access to {list}"),
         no_commit,
     );
     change_config(ctx, m, |klavo| {
-        klavo.grant(name, group)?;
-        Ok(format!("added {name} to {group}"))
+        grant_all(klavo, name, &groups)?;
+        Ok(format!("added {name} to {list}"))
     })
 }
 
-/// Takes a person or machine out of a group.
-pub fn revoke(ctx: &mut Ctx, name: &str, group: &str, no_commit: bool) -> Result<Changed, Error> {
+/// Takes a person or machine out of one or more groups, as one change.
+/// Nothing changes unless they can leave every group.
+pub fn revoke(
+    ctx: &mut Ctx,
+    name: &str,
+    groups: &[String],
+    no_commit: bool,
+) -> Result<Changed, Error> {
+    let groups = distinct(groups);
+    let list = groups.join(", ");
     let m = meta(
         "revoke",
-        format!("{name}-{group}"),
-        format!("Revoke {name}'s access to {group}"),
+        format!("{name}-{}", groups.join("-")),
+        format!("Revoke {name}'s access to {list}"),
         no_commit,
     );
     change_config(ctx, m, |klavo| {
-        klavo.revoke(name, group)?;
-        Ok(format!("removed {name} from {group}"))
+        for g in &groups {
+            klavo.revoke(name, g)?;
+        }
+        Ok(format!("removed {name} from {list}"))
     })
 }
 

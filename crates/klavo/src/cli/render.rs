@@ -129,7 +129,7 @@ pub fn write_machine_key(
 }
 
 /// The state words `status` uses.
-fn state_word(f: &SecretFile) -> &'static str {
+pub fn state_word(f: &SecretFile) -> &'static str {
     match f.state {
         FileState::UpToDate => "up to date",
         FileState::NeedsSync { .. } => "needs sync",

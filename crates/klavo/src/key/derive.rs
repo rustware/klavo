@@ -142,7 +142,18 @@ pub fn derive(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
 /// Like [`derive`], but signs twice (two approvals) and refuses an agent
 /// whose signatures differ. The key comes from the first signature.
 pub fn derive_checked(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
+    derive_checked_with(agent, key, &mut || {})
+}
+
+/// [`derive_checked`], calling `before_sign` just before each request.
+pub fn derive_checked_with(
+    agent: &mut Agent,
+    key: &AgentKey,
+    before_sign: &mut dyn FnMut(),
+) -> Result<DerivedKey, Error> {
+    before_sign();
     let one = sign_once(agent, key)?;
+    before_sign();
     let two = sign_once(agent, key)?;
     if *one != *two {
         return Err(Error::NotDeterministic {

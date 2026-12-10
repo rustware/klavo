@@ -163,7 +163,10 @@ fn remove_lists_readable_files() {
 fn grant_revoke_branches() {
     let repo = team();
     let mut u = unlock_with(&[1]);
-    let done = run(&repo, &mut u, |ctx| ops::grant(ctx, "ben", "prod", false)).unwrap();
+    let done = run(&repo, &mut u, |ctx| {
+        ops::grant(ctx, "ben", &groups(&["prod"]), false)
+    })
+    .unwrap();
     assert_eq!(
         done.published.branch.as_deref(),
         Some("klavo/grant-ben-prod")
@@ -176,10 +179,13 @@ fn grant_revoke_branches() {
     );
 
     let repo = team();
-    let err = run(&repo, &mut u, |ctx| ops::revoke(ctx, "ana", "prod", false)).unwrap_err();
+    let err = run(&repo, &mut u, |ctx| {
+        ops::revoke(ctx, "ana", &groups(&["prod"]), false)
+    })
+    .unwrap_err();
     assert!(matches!(err, Error::LastMember { .. }), "{err}");
     let done = run(&repo, &mut u, |ctx| {
-        ops::revoke(ctx, "ben", "staging", false)
+        ops::revoke(ctx, "ben", &groups(&["staging"]), false)
     })
     .unwrap();
     assert_eq!(
@@ -192,7 +198,10 @@ fn grant_revoke_branches() {
 fn unknown_names_suggest() {
     let repo = team();
     let mut u = unlock_with(&[1]);
-    let err = run(&repo, &mut u, |ctx| ops::grant(ctx, "ben", "stagin", false)).unwrap_err();
+    let err = run(&repo, &mut u, |ctx| {
+        ops::grant(ctx, "ben", &groups(&["stagin"]), false)
+    })
+    .unwrap_err();
     match err {
         Error::UnknownGroup { did_you_mean, .. } => {
             assert_eq!(did_you_mean.as_deref(), Some("staging"))
@@ -537,7 +546,10 @@ fn failed_commit_names_the_branch_and_the_way_back() {
     let repo = team();
     failing_hook(&repo);
     let mut u = unlock_with(&[1]);
-    let err = run(&repo, &mut u, |ctx| ops::grant(ctx, "ben", "prod", false)).unwrap_err();
+    let err = run(&repo, &mut u, |ctx| {
+        ops::grant(ctx, "ben", &groups(&["prod"]), false)
+    })
+    .unwrap_err();
     match &err {
         Error::NotCommitted {
             branch,
@@ -589,4 +601,120 @@ fn machine_key_survives_a_failed_commit() {
         "{done:?}"
     );
     assert!(!format!("{done:?}").contains(secret.as_str()));
+}
+
+fn groups(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// [`team`] with a third group, `qa`, holding ana.
+fn team_with_qa() -> TempRepo {
+    let repo = team();
+    let mut u = unlock_with(&[1]);
+    run(&repo, &mut u, |ctx| {
+        ops::group_add(ctx, "qa", &groups(&["qa/**"]), &groups(&["ana"]), true)
+    })
+    .unwrap();
+    repo.git(&["commit", "-qam", "qa"]);
+    repo
+}
+
+fn commits(repo: &TempRepo) -> usize {
+    repo.git(&["rev-list", "--count", "HEAD"])
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn grant_and_revoke_several_groups_in_one_commit() {
+    let repo = team_with_qa();
+    let mut u = unlock_with(&[1]);
+    let before = commits(&repo);
+    let done = run(&repo, &mut u, |ctx| {
+        ops::grant(ctx, "ben", &groups(&["prod", "qa"]), false)
+    })
+    .unwrap();
+    assert_eq!(
+        done.published.branch.as_deref(),
+        Some("klavo/grant-ben-prod-qa")
+    );
+    assert_eq!(done.summary, "added ben to prod, qa");
+    assert_eq!(commits(&repo), before + 1);
+    assert!(
+        repo.git(&["log", "-1", "--format=%s"])
+            .contains("Grant ben access to prod, qa")
+    );
+    let k = klavo_on_disk(&repo);
+    for g in ["prod", "qa"] {
+        let group = k.groups.iter().find(|x| x.name == g).unwrap();
+        assert!(group.members.contains(&"ben".to_string()), "{g}");
+    }
+
+    let before = commits(&repo);
+    let done = run(&repo, &mut u, |ctx| {
+        ops::revoke(ctx, "ben", &groups(&["prod", "qa"]), false)
+    })
+    .unwrap();
+    assert_eq!(
+        done.published.branch.as_deref(),
+        Some("klavo/revoke-ben-prod-qa")
+    );
+    assert_eq!(done.summary, "removed ben from prod, qa");
+    assert_eq!(commits(&repo), before + 1);
+    let k = klavo_on_disk(&repo);
+    for g in ["prod", "qa"] {
+        let group = k.groups.iter().find(|x| x.name == g).unwrap();
+        assert!(!group.members.contains(&"ben".to_string()), "{g}");
+    }
+}
+
+#[test]
+fn several_groups_are_all_checked_before_any_change() {
+    let repo = team_with_qa();
+    let mut u = unlock_with(&[1]);
+    let text = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+    let (branch, before) = (current(&repo), commits(&repo));
+    let unchanged = |repo: &TempRepo| {
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
+            text
+        );
+        assert_eq!(current(repo), branch);
+        assert_eq!(commits(repo), before);
+    };
+
+    let err = run(&repo, &mut u, |ctx| {
+        ops::grant(ctx, "ben", &groups(&["prod", "stagin"]), false)
+    })
+    .unwrap_err();
+    assert!(matches!(err, Error::UnknownGroup { .. }), "{err}");
+    unchanged(&repo);
+
+    let err = run(&repo, &mut u, |ctx| {
+        ops::grant(ctx, "ben", &groups(&["prod", "staging"]), false)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::AlreadyMember { group, .. } if group == "staging"),
+        "{err}"
+    );
+    unchanged(&repo);
+
+    let err = run(&repo, &mut u, |ctx| {
+        ops::revoke(ctx, "ben", &groups(&["staging", "prod"]), false)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::NotMember { group, .. } if group == "prod"),
+        "{err}"
+    );
+    unchanged(&repo);
+
+    let err = run(&repo, &mut u, |ctx| {
+        ops::revoke(ctx, "ana", &groups(&["staging", "prod"]), false)
+    })
+    .unwrap_err();
+    assert!(matches!(err, Error::LastMember { .. }), "{err}");
+    unchanged(&repo);
 }

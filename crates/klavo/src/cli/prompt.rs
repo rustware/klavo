@@ -108,7 +108,9 @@ fn typed_line(events: &[TermEvent]) -> Option<String> {
 }
 
 const SECRET_CAPACITY: usize = 4096;
-const MAX_EVENTS: usize = 8192;
+/// The most events a hidden answer can hold. The buffer never grows past it,
+/// because growing would leave a copy of what was typed behind.
+pub const MAX_EVENTS: usize = 8192;
 
 /// Appends without ever leaving an unscrubbed copy behind: when the buffer
 /// is full, the value moves to a bigger one and the old one is wiped.
@@ -141,7 +143,7 @@ pub fn read_secret_line(events: &[TermEvent]) -> Option<Zeroizing<String>> {
 }
 
 /// Overwrites what the events held so typed secrets don't linger.
-fn scrub(events: &mut [TermEvent]) {
+pub(crate) fn scrub(events: &mut [TermEvent]) {
     for e in events {
         match e {
             TermEvent::Paste(s) => s.zeroize(),
@@ -152,7 +154,7 @@ fn scrub(events: &mut [TermEvent]) {
     }
 }
 
-fn scrub_timed(timed: &mut [(TermEvent, Duration)]) {
+pub(crate) fn scrub_timed(timed: &mut [(TermEvent, Duration)]) {
     for (e, _) in timed {
         scrub(std::slice::from_mut(e));
     }
@@ -228,7 +230,7 @@ fn terminal_ready(_timeout: Duration) -> Result<bool, Error> {
 
 /// Whether an event can be read within `timeout`. On Unix the terminal is
 /// checked before every call into crossterm; see [`wait_steps`].
-fn wait_event(timeout: Duration) -> Result<bool, Error> {
+pub(crate) fn wait_event(timeout: Duration) -> Result<bool, Error> {
     wait_steps(cfg!(unix), timeout, &mut terminal_ready, &mut |t| {
         event::poll(t).map_err(io_err)
     })

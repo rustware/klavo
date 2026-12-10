@@ -36,26 +36,26 @@ impl Rules {
     /// `shouldBeEncrypted`: each rule set overrides the ones before it.
     pub fn encrypted(&self, path: &[String], comments: &[Vec<String>], is_comment: bool) -> bool {
         let mut encrypted = true;
-        if let Some(s) = &self.unencrypted_suffix {
-            if path.iter().any(|p| p.ends_with(s.as_str())) {
-                encrypted = false;
-            }
+        if let Some(s) = &self.unencrypted_suffix
+            && path.iter().any(|p| p.ends_with(s.as_str()))
+        {
+            encrypted = false;
         }
         if let Some(s) = &self.encrypted_suffix {
             encrypted = path.iter().any(|p| p.ends_with(s.as_str()));
         }
-        if let Some(r) = compile(&self.unencrypted_regex) {
-            if path.iter().any(|p| r.is_match(p)) {
-                encrypted = false;
-            }
+        if let Some(r) = compile(&self.unencrypted_regex)
+            && path.iter().any(|p| r.is_match(p))
+        {
+            encrypted = false;
         }
         if let Some(r) = compile(&self.encrypted_regex) {
             encrypted = path.iter().any(|p| r.is_match(p));
         }
-        if let Some(r) = compile(&self.unencrypted_comment_regex) {
-            if comments.iter().flatten().any(|c| r.is_match(c)) {
-                encrypted = false;
-            }
+        if let Some(r) = compile(&self.unencrypted_comment_regex)
+            && comments.iter().flatten().any(|c| r.is_match(c))
+        {
+            encrypted = false;
         }
         if let Some(r) = compile(&self.encrypted_comment_regex) {
             // The comment matching the regex isn't encrypted itself: when

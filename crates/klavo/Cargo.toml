@@ -31,6 +31,7 @@ hkdf.workspace = true
 home.workspace = true
 klavo-sops.workspace = true
 rand.workspace = true
+ratatui.workspace = true
 regex.workspace = true
 regex-automata.workspace = true
 rustls.workspace = true

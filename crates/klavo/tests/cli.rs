@@ -190,12 +190,9 @@ fn version_and_help() {
 fn no_arguments_prints_help() {
     let fx = Fx::new();
     let out = fx.klavo(&[]);
-    assert_eq!(out.code, 0);
-    assert!(
-        out.stdout
-            .contains("The full-screen view comes in a later version")
-    );
-    assert!(out.stdout.contains("completions"));
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(!out.stdout.contains("later version"), "{}", out.stdout);
+    assert!(out.stdout.contains("completions"), "{}", out.stdout);
 }
 
 #[test]
@@ -407,6 +404,33 @@ fn completions_zsh() {
     let out = fx.klavo(&["completions", "zsh"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.starts_with("#compdef klavo"), "{}", out.stdout);
+}
+
+#[test]
+fn grant_and_revoke_take_several_groups() {
+    let fx = Fx::new();
+    let g = fx.klavo(&[
+        "group",
+        "add",
+        "prod",
+        "prod/**",
+        "-m",
+        "ana",
+        "--no-commit",
+    ]);
+    assert_eq!(g.code, 0, "{}", g.all());
+    let before = fx.read(".sops.yaml");
+    let bad = fx.klavo(&["grant", "bob", "staging", "prd", "--no-commit"]);
+    assert_eq!(bad.code, 1, "{}", bad.all());
+    assert_eq!(fx.read(".sops.yaml"), before);
+
+    let g = fx.klavo(&["grant", "bob", "staging", "prod", "--no-commit"]);
+    assert_eq!(g.code, 0, "{}", g.all());
+    assert!(g.all().contains("bob to staging, prod"), "{}", g.all());
+    let r = fx.klavo(&["revoke", "bob", "staging", "prod", "--no-commit"]);
+    assert_eq!(r.code, 0, "{}", r.all());
+    assert!(r.all().contains("bob from staging, prod"), "{}", r.all());
+    assert_eq!(fx.read(".sops.yaml"), before);
 }
 
 #[test]
@@ -1389,4 +1413,12 @@ fn status_names_ini_files_with_syntax_klavo_cant_check() {
         "{}",
         out.stdout
     );
+}
+
+#[test]
+fn sign_line_names_the_agent_cleanly() {
+    let line = klavo::cli::sign_line("1Password at /tmp/a\x1b[2Jb");
+    assert!(line.contains("Approve Klavo's signature request in your password manager"));
+    assert!(line.contains("1Password at /tmp/a"));
+    assert!(!line.contains('\x1b'));
 }

@@ -17,6 +17,16 @@ checked against a pinned hash, the first time it needs it: there's no `sops` or 
 
 Coming soon: `npm i -g klavo` or `cargo install klavo`.
 
+## Quick start
+
+```sh
+klavo init                          # set up the repository, with you in the default group
+klavo edit secrets/app.env          # write secrets in your editor; Klavo encrypts them
+klavo run -- npm run dev            # run your app with them as environment variables
+```
+
+`klavo` alone opens the full-screen view: the people, the groups and every secret file, with a key for each command.
+
 ## Documentation
 
 Read the [documentation](site/src/content/docs/docs/README.md) here, or on [klavo.dev](https://klavo.dev) once it launches with 0.1.

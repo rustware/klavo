@@ -10,10 +10,10 @@ use std::str::FromStr;
 /// set (except on Windows), else Go's `os.UserConfigDir()`.
 pub fn user_config_dir(os: Os, var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let set = |name: &str| var(name).filter(|v| !v.is_empty());
-    if os != Os::Windows {
-        if let Some(xdg) = set("XDG_CONFIG_HOME") {
-            return Some(PathBuf::from(xdg));
-        }
+    if os != Os::Windows
+        && let Some(xdg) = set("XDG_CONFIG_HOME")
+    {
+        return Some(PathBuf::from(xdg));
     }
     match os {
         Os::Windows => set("AppData").map(PathBuf::from),
