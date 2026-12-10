@@ -7,6 +7,7 @@ use klavo::cli::tui::app::{App, Input, Loaded};
 use klavo::cli::tui::view::{MIN_HEIGHT, MIN_WIDTH, draw};
 use klavo::config::{Group, Klavo, Machine, Person};
 use klavo::files::{FileState, SecretFile};
+use klavo::key::Salt;
 use klavo::ops::Status;
 use klavo_sops::Format;
 use ratatui::Terminal;
@@ -15,6 +16,7 @@ use ratatui::style::Color;
 
 fn person(name: &str) -> Person {
     Person {
+        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         ssh: format!("ssh-ed25519 AAAA{name}"),
         age: format!("age1{name}"),

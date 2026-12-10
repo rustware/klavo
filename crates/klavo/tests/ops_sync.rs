@@ -10,7 +10,7 @@ use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo::files::FileState;
-use klavo::key::derive;
+use klavo::key::{Salt, derive};
 use klavo::ops::{self, Access, Ctx, MemberKind, SyncPlan};
 use klavo::prompt::NoPrompt;
 #[cfg(unix)]
@@ -43,12 +43,18 @@ fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, Spy) {
 
 /// A person whose age key is the one their SSH key (seed) derives.
 fn person(name: &str, seed: u8) -> (Person, Identity) {
+    person_salted(name, seed, &Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap())
+}
+
+/// Like [`person`], with `salt` in the entry.
+fn person_salted(name: &str, seed: u8, salt: &Salt) -> (Person, Identity) {
     let key = seeded_key(seed);
     let (mut a, _) = agent_with(vec![key.clone()]);
-    let derived = derive(&mut a, &agent_key(&key)).unwrap();
+    let derived = derive(&mut a, &agent_key(&key), salt).unwrap();
     let person = Person {
+        salt: Some(salt.clone()),
         name: name.into(),
-        proof: Some(proof(&key, &derived.recipient)),
+        proof: Some(proof(&key, &derived.recipient, &derived.salt)),
         ssh: derived.ssh,
         age: derived.recipient,
     };
@@ -399,6 +405,45 @@ fn plan_of_up_to_date_files_is_empty() {
     let (mut unlock, _) = unlock_as(1);
     let p = plan(&fx, &mut unlock);
     assert!(p.files.is_empty() && p.unreadable.is_empty() && p.blocked.is_empty());
+}
+
+/// Once ana's entry lists another age key, a file encrypted only for the
+/// one it listed before is unreadable to her: sync decrypts with the age
+/// key `.sops.yaml` lists now, never with one from git's history.
+#[test]
+fn sync_reads_only_with_the_listed_age_key() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/prod/a.yaml", &["ana"]);
+    fx.commit("files");
+    let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let mut k = sops.klavo().unwrap().clone();
+    k.people[0] = person_salted("ana", 1, &Salt::generate()).0;
+    fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
+    fx.commit("a new age key for ana");
+
+    let (mut unlock, calls) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.unreadable, ["secrets/prod/a.yaml"]);
+    assert!(p.files.is_empty(), "{p:?}");
+    // Only the age key ana's entry lists now.
+    assert_eq!(calls.lock().unwrap().sign, 1);
+}
+
+/// Without a change of key, a sync asks for your key once.
+#[test]
+fn sync_without_a_key_change_asks_once() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    fx.secret("secrets/prod/a.yaml", &["ana", "ben"]);
+    fx.commit("files");
+    let (mut unlock, calls) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 2, "{p:?}");
+    run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap();
+    assert_eq!(calls.lock().unwrap().sign, 1);
 }
 
 #[test]
@@ -904,6 +949,7 @@ fn replaced_key_is_a_loss() {
         "ben",
         new_ben.ssh.clone(),
         new_ben.age.clone(),
+        new_ben.salt.clone().unwrap(),
         new_ben.proof.clone(),
     )
     .unwrap();
@@ -1108,14 +1154,21 @@ fn hand_edited_age_key_is_refused() {
     // Refused before anything is decrypted.
     assert_eq!(calls.lock().unwrap().sign, 0);
 
-    // The way out works: ben lists the key his SSH key gives again.
+    // The way out works: ben lists a new salt and the age key it gives,
+    // and the file is re-encrypted for that key instead of his old one.
     let (mut bens, _) = unlock_as(2);
     run(&fx.repo, &mut bens, |ctx| {
-        ops::onboard(ctx, &[], None, false)
+        ops::onboard(ctx, &[], None, false, false)
     })
     .unwrap();
+    let listed = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let ben = listed.klavo().unwrap().people[1].clone();
+    assert_eq!(ben.name, "ben");
+    assert!(ben.proven(), "{ben:?}");
     let p = plan(&fx, &mut unlock);
-    assert!(p.files.is_empty(), "{p:?}");
+    assert_eq!(p.files.len(), 1, "{p:?}");
+    assert_eq!(p.files[0].gains, [ben_access(2, &ben.age)]);
+    assert_eq!(p.files[0].loses, [ben_access(2, &fx.ben.age)]);
 }
 
 #[test]
@@ -1129,13 +1182,18 @@ fn someone_elses_ssh_key_with_another_age_key_is_refused() {
     let theirs = pub_of(&fx.stranger);
     for proof in [
         None,
-        Some(proof(&seeded_key(6), &theirs)),
+        Some(proof(
+            &seeded_key(6),
+            &theirs,
+            &fx.ana.salt.clone().unwrap(),
+        )),
         fx.ana.proof.clone(),
     ] {
         let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
         let mut k = sops.klavo().unwrap().clone();
         k.people.retain(|p| p.name != "dave");
         k.add_person(Person {
+            salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
             name: "dave".into(),
             ssh: dave_ssh.clone(),
             age: theirs.clone(),
@@ -1162,7 +1220,7 @@ fn wrong_first_listing_is_fixed_by_onboarding() {
     let sops = SopsYaml::parse(&sops_yaml(&fx.klavo(&["ana", "ben"]), &[])).unwrap();
     let mut k = sops.klavo().unwrap().clone();
     let ben = k.people.iter_mut().find(|p| p.name == "ben").unwrap();
-    ben.age = stranger;
+    ben.age = stranger.clone();
     ben.proof = None;
     fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
     fx.commit("ben, listed by hand");
@@ -1179,13 +1237,19 @@ fn wrong_first_listing_is_fixed_by_onboarding() {
     // ben onboards on this branch; then the sync goes through.
     let (mut bens, _) = unlock_as(2);
     run(&fx.repo, &mut bens, |ctx| {
-        ops::onboard(ctx, &[], None, false)
+        ops::onboard(ctx, &[], None, false, false)
     })
     .unwrap();
+    // His entry now has a salt of its own, and the age key it gives.
+    let listed = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let ben = listed.klavo().unwrap().people[1].clone();
+    assert_eq!(ben.name, "ben");
+    assert_ne!(ben.age, stranger);
+    assert!(ben.proven(), "{ben:?}");
     let (mut unlock, _) = unlock_as(1);
     let p = plan(&fx, &mut unlock);
     assert_eq!(p.files.len(), 1, "{p:?}");
-    assert_eq!(p.files[0].gains, [ben_access(2, &fx.ben.age)]);
+    assert_eq!(p.files[0].gains, [ben_access(2, &ben.age)]);
     let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
     assert!(status.unproven.is_empty());
 }

@@ -50,6 +50,54 @@ pub enum Error {
         "the age key your SSH key gives isn't the one .sops.yaml lists for {name}, so .sops.yaml was changed by hand: run `klavo onboard` to list the right key"
     )]
     KeyMismatch { name: String },
+    /// A valid entry's salt gives another age key than the one it lists:
+    /// its proof was made by something other than Klavo.
+    #[error(
+        "the age key your SSH key gives with the salt in {name}'s entry isn't the age key it lists, though the entry's proof is valid, so something other than Klavo made that proof: run `klavo onboard --new-key` to list a new salt and age key"
+    )]
+    ProvenKeyMismatch { name: String },
+    /// `onboard` would ask before going on, and can't here: what `--yes`
+    /// would agree to. `reencrypt`: files in Klavo's groups your current
+    /// age key reads; `alone`: groups with files where you're the only
+    /// person, when Klavo can't derive your current age key; `outside`:
+    /// files outside Klavo's groups that list your current age key.
+    #[error("{}", onboard_needs_yes_text(.name, *.reencrypt, .alone, .outside))]
+    OnboardNeedsYes {
+        name: String,
+        reencrypt: usize,
+        alone: Vec<String>,
+        outside: Vec<String>,
+    },
+    /// Files an earlier `sync` re-encrypted and didn't commit.
+    #[error(
+        "an earlier `klavo sync` re-encrypted these files and didn't commit them: {}. Commit them (`git commit`) or discard them (`git restore`), then run the command again",
+        files.join(", ")
+    )]
+    SyncLeftovers { files: Vec<String> },
+    /// Your age key would change, and these files, which only the age key
+    /// listed now reads, couldn't be re-encrypted for the new one.
+    #[error("{}", would_strand_text(.files))]
+    WouldStrand { files: Vec<(String, String)> },
+    /// `onboard` stopped before writing everything. `left`: files written
+    /// for the new key that couldn't be put back.
+    #[error("{}", onboard_stopped_text(.failed, .reason, .left))]
+    OnboardStopped {
+        failed: String,
+        reason: String,
+        left: Vec<String>,
+    },
+    /// A listed person's entry has no salt, so their age key can't be
+    /// derived.
+    #[error(
+        "{name}'s entry in .sops.yaml has no salt, so their age key can't be derived: {name} runs `klavo onboard` on this branch, which lists a new age key for them"
+    )]
+    NoSalt { name: String },
+    /// Your SSH key isn't listed, so there is no salt to derive your age key
+    /// with.
+    #[error(
+        "your age key here depends on the salt in your entry, and this .sops.yaml doesn't list your SSH key: run `klavo onboard`, or `klavo whoami` for a teammate to add you"
+    )]
+    NotListedHere,
     /// A line that should be an age secret key isn't one.
     #[error(
         "{origin}, line {line}: not an age secret key (AGE-SECRET-KEY-1…): fix or remove that line, then run the command again"
@@ -216,8 +264,8 @@ pub enum Error {
         "that isn't a line `klavo whoami` prints ({reason}): ask them to run `klavo whoami` and send you the whole line"
     )]
     BadWhoami { reason: String },
-    /// People whose entry in `.sops.yaml` has no valid proof that their SSH
-    /// key vouches for their age key: missing, or the entry was edited.
+    /// People whose entry in `.sops.yaml` has no salt, or no valid proof
+    /// that their SSH key vouches for their age key and salt.
     #[error("{}", unproven_text(.names))]
     Unproven { names: Vec<String> },
     /// `sync` stopped before re-encrypting every file. The files it wrote
@@ -407,8 +455,76 @@ fn unproven_text(names: &[String]) -> String {
         ),
     };
     format!(
-        "{whose} in .sops.yaml {has} no valid proof that the SSH key vouches for the age key (it is missing, or the entry was edited by hand), so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which signs the entry again, then run your command again"
+        "{whose} in .sops.yaml {has} no salt, or no valid proof that the SSH key vouches for the age key and salt, so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
     )
+}
+
+fn onboard_needs_yes_text(
+    name: &str,
+    reencrypt: usize,
+    alone: &[String],
+    outside: &[String],
+) -> String {
+    let files = |n: usize| {
+        if n == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{n} files")
+        }
+    };
+    let mut out = format!(
+        "Klavo can't ask you this here (no terminal). `klavo onboard` would list a new age key for {name}"
+    );
+    if reencrypt > 0 {
+        out.push_str(&format!(
+            " and re-encrypt {} your current age key reads for it",
+            files(reencrypt)
+        ));
+    }
+    out.push('.');
+    if !alone.is_empty() {
+        out.push_str(&format!(
+            "\nKlavo can't derive the age key your entry lists now, and you're the only person in {}: the files there would become unreadable to everyone.",
+            alone.join(", ")
+        ));
+    }
+    if !outside.is_empty() {
+        out.push_str(&format!(
+            "\n{} outside Klavo's groups {} your current age key and wouldn't be re-encrypted, so {} be left unreadable: {}.",
+            files(outside.len()),
+            if outside.len() == 1 { "lists" } else { "list" },
+            if outside.len() == 1 { "it would" } else { "they would" },
+            outside.join(", ")
+        ));
+    }
+    out.push_str(
+        "\nRun it in a terminal to see the plan and answer, or again with --yes to go ahead.",
+    );
+    out
+}
+
+fn would_strand_text(files: &[(String, String)]) -> String {
+    let list: Vec<String> = files
+        .iter()
+        .map(|(path, why)| format!("{path} ({why})"))
+        .collect();
+    format!(
+        "your age key would change, but Klavo can't re-encrypt these files for the new one, and only the age key your entry lists now reads them: {}. Nothing was changed: fix them, then run `klavo onboard` again",
+        list.join("; ")
+    )
+}
+
+fn onboard_stopped_text(failed: &str, reason: &str, left: &[String]) -> String {
+    if left.is_empty() {
+        format!(
+            "onboard stopped at {failed}: {reason}. Nothing was changed: fix the problem, then run `klavo onboard` again"
+        )
+    } else {
+        format!(
+            "onboard stopped at {failed}: {reason}. These files are re-encrypted for an age key .sops.yaml doesn't list, and Klavo couldn't put them back: {}. Restore them from git (`git checkout -- <file>`) or a backup, fix the problem, then run `klavo onboard` again",
+            left.join(", ")
+        )
+    }
 }
 
 fn written_note(written: &[String]) -> String {

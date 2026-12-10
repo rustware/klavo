@@ -42,6 +42,7 @@ fn every_error() -> Vec<Error> {
             fingerprint: s("SHA256:abc"),
         },
         Error::KeyMismatch { name: s("ana") },
+        Error::ProvenKeyMismatch { name: s("ana") },
         Error::BadAgeKey {
             origin: s("KLAVO_AGE_KEY"),
             line: 1,
@@ -161,11 +162,13 @@ fn every_error() -> Vec<Error> {
         },
         Error::NoName,
         Error::BadWhoami {
-            reason: s("it should have five parts"),
+            reason: s("it should have six parts"),
         },
         Error::Unproven {
             names: vec![s("ben")],
         },
+        Error::NoSalt { name: s("ana") },
+        Error::NotListedHere,
         Error::Unproven {
             names: vec![s("ben"), s("dan")],
         },
@@ -173,6 +176,33 @@ fn every_error() -> Vec<Error> {
             written: vec![],
             failed: s("secrets/a.yaml"),
             reason: s("permission denied"),
+        },
+        Error::OnboardNeedsYes {
+            name: s("ana"),
+            reencrypt: 2,
+            alone: vec![s("default")],
+            outside: vec![s("other/b.yaml")],
+        },
+        Error::SyncLeftovers {
+            files: vec![s("secrets/a.yaml")],
+        },
+        Error::WouldStrand {
+            files: vec![(
+                s("secrets/kms.yaml"),
+                s(
+                    "it is also encrypted for KMS or PGP keys, which Klavo doesn't manage: update its recipients with sops, or move it out of its group's paths",
+                ),
+            )],
+        },
+        Error::OnboardStopped {
+            failed: s("secrets/a.yaml"),
+            reason: s("can't write it: permission denied"),
+            left: vec![],
+        },
+        Error::OnboardStopped {
+            failed: s(".sops.yaml"),
+            reason: s("can't write it: permission denied"),
+            left: vec![s("secrets/a.yaml")],
         },
         Error::PlanChanged,
         Error::NotCommitted {
@@ -405,4 +435,36 @@ fn specific_next_steps() {
     let none = text(Error::NoSopsYaml);
     assert!(none.contains("directories above it"), "{none}");
     assert!(none.contains("`klavo init`"), "{none}");
+}
+
+/// What a person without a usable entry is told, word for word.
+#[test]
+fn salt_and_entry_texts() {
+    assert_eq!(
+        Error::NoSalt { name: s("ana") }.to_string(),
+        "ana's entry in .sops.yaml has no salt, so their age key can't be derived: ana runs `klavo onboard` on this branch, which lists a new age key for them"
+    );
+    assert_eq!(
+        Error::NotListedHere.to_string(),
+        "your age key here depends on the salt in your entry, and this .sops.yaml doesn't list your SSH key: run `klavo onboard`, or `klavo whoami` for a teammate to add you"
+    );
+    assert_eq!(
+        Error::Unproven {
+            names: vec![s("ben")]
+        }
+        .to_string(),
+        "ben's entry in .sops.yaml has no salt, or no valid proof that the SSH key vouches for the age key and salt, so Klavo won't encrypt until that is fixed: ask ben to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
+    );
+    let many = Error::Unproven {
+        names: vec![s("ben"), s("dan")],
+    }
+    .to_string();
+    assert!(
+        many.starts_with("the entries of ben, dan in .sops.yaml have no salt, or no valid proof"),
+        "{many}"
+    );
+    assert!(
+        many.contains("ask each of them to run `klavo onboard` on this branch, which lists a new age key for them"),
+        "{many}"
+    );
 }

@@ -30,18 +30,20 @@ Each file has its own random **data key** that encrypts its values. The data key
 Every person has an age key, but nobody has an age key *file*. Instead:
 
 1. Your password manager holds a dedicated Ed25519 SSH key.
-2. Klavo asks your password manager's SSH agent to sign a fixed message. Your password manager asks you to approve it.
+2. Klavo asks your password manager's SSH agent to sign a message: `klavo age key v2`, a new line, and your **salt** from `.sops.yaml`, as an OpenSSH signature in the namespace `klavo.dev/age-key`. Your password manager asks you to approve it.
 3. Klavo turns the signature into your age key, uses it, and wipes it from memory.
 
-Ed25519 signatures are deterministic: the same key signing the same message always gives the same signature. So the same SSH key gives you the same age key on every computer, through any agent, without anything being stored. When you onboard, Klavo signs twice and compares the results (`klavo key check`), because an agent that signs differently each time can't hold an age key.
+Ed25519 signatures are deterministic: the same key signing the same message always gives the same signature. So the same SSH key gives you the same age key on every computer, through any agent, without anything being stored, as long as the salt is the same. When you onboard, Klavo signs twice and compares the results (`klavo key check`), because an agent that signs differently each time can't hold an age key.
 
-When you set up a repository, onboard or run `klavo whoami`, Klavo asks for one more signature: your SSH key signs a public message that names your age key. That signature is your **proof**. It goes into `.sops.yaml` next to your keys, and anyone can check it with the SSH public key listed beside it. It reveals nothing about your age key's private half, which comes from a signature of a different message.
+The salt is 16 random bytes that Klavo picks when you set up a repository or onboard, and writes into your entry in `.sops.yaml`. It isn't secret. It makes your age key specific to this repository: the same SSH key gives a different age key in each repository, and a new salt gives you a new age key without a new SSH key.
+
+When you set up a repository, onboard or run `klavo whoami`, Klavo asks for one more signature: your SSH key signs a public message that names your age key and your salt. That signature is your **proof**. It goes into `.sops.yaml` next to your keys, and anyone can check it with the SSH public key listed beside it. It reveals nothing about your age key's private half, which comes from a signature of a different message.
 
 Only Ed25519 keys work. Klavo looks for agents at `SSH_AUTH_SOCK`, 1Password's and Bitwarden's agent sockets, and on Windows the OpenSSH named pipe that 1Password and Bitwarden also use. If several keys are available, it uses the one listed for you in `.sops.yaml`, or the only Ed25519 key it finds, or asks you to pick.
 
 ## People, machines and groups
 
-- **People** have an SSH-derived age key and a proof, as above.
+- **People** have an SSH-derived age key, a salt and a proof, as above.
 - **Machines** (CI runners, clusters) have a plain age key, stored wherever that machine keeps secrets. See [Machines and CI](ci.md).
 - **Groups** cover parts of your repository with glob patterns, such as `secrets/staging/**`, and have people and machines as members.
 
@@ -56,8 +58,8 @@ Every file in a group is encrypted for exactly that group's members. **A file be
 klavo:
   version: 1
   people:
-    ana: { ssh: "ssh-ed25519 AAAA…", age: age1…, proof: U1NIU0lH… }
-    ben: { ssh: "ssh-ed25519 AAAA…", age: age1…, proof: U1NIU0lH… }
+    ana: { ssh: "ssh-ed25519 AAAA…", age: age1…, salt: AAECAwQFBgcICQoLDA0ODw, proof: U1NIU0lH… }
+    ben: { ssh: "ssh-ed25519 AAAA…", age: age1…, salt: gUsih-l7NngTqcyLpFCa6w, proof: U1NIU0lH… }
   machines:
     ci: { age: age1… }
   groups:
@@ -73,7 +75,7 @@ creation_rules:
     age: age1…,age1…,age1…
 ```
 
-A person's `proof` is the base64 of an OpenSSH signature (`ssh-keygen -Y sign -n klavo.dev/age-binding`) of the line `klavo age key binding v1` followed by their age key. Because of it, a hand edit of someone's age key, or listing someone else's SSH key with another age key, is caught before Klavo encrypts for it: `klavo status` flags an entry whose proof is missing or doesn't match, `klavo sync` refuses to run while any person's proof is invalid, and `klavo set` and `klavo edit` (for new and existing files alike) refuse when a member of the file's group has an invalid proof. The way out is the same each time: that person runs `klavo onboard` on the branch, which signs their entry anew. `klavo run` only decrypts, so it doesn't check proofs. Machines have no SSH key and no proof.
+A person's `proof` is the base64 of an OpenSSH signature (`ssh-keygen -Y sign -n klavo.dev/age-binding`) of three lines: `klavo age key binding v2`, their age key and their salt. With it, their SSH key vouches for both. Because of it, a hand edit of someone's age key or salt, or listing someone else's SSH key with another age key, is caught before Klavo encrypts for it: `klavo status` flags an entry whose proof is missing or doesn't match, `klavo sync` refuses to run while any person's proof is invalid, and `klavo set` and `klavo edit` (for new and existing files alike) refuse when a member of the file's group has an invalid proof. An entry without a salt counts the same way: it needs onboarding. The way out is the same each time: that person runs `klavo onboard` on the branch. If their entry isn't valid, `onboard` picks a fresh salt and lists a new age key. If the salt their entry has now still gives the age key it lists (only the proof was missing, say), `onboard` re-encrypts the files for the new key in the same commit; otherwise a teammate in their groups runs `klavo sync` on that branch. `klavo run` only decrypts, so it doesn't check proofs. Machines have no SSH key and no proof.
 
 Generated rules come first so they take precedence. Rules Klavo didn't generate keep their place and content; `klavo status` shows them as "not managed by Klavo". After every change Klavo reads the file back and checks that only the intended thing changed; otherwise it writes nothing.
 

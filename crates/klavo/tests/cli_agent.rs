@@ -191,19 +191,45 @@ fn whoami_and_key_commands() {
     let ana = Person::new(repo.path(), 1);
     let who = ana.klavo_ok(&["whoami", "--name", "ana"], "");
     assert!(who.stdout.starts_with("ana ssh-ed25519 "), "{}", who.stdout);
-    // name, ssh-ed25519, key, age key, proof: one line to paste.
+    // name, ssh-ed25519, key, age key, salt, proof: one line to paste.
     assert_eq!(who.stdout.lines().count(), 1, "{}", who.stdout);
     let parts: Vec<&str> = who.stdout.split_whitespace().collect();
-    assert_eq!(parts.len(), 5, "{}", who.stdout);
+    assert_eq!(parts.len(), 6, "{}", who.stdout);
     assert!(parts[3].starts_with("age1"), "{}", who.stdout);
+    assert!(
+        klavo::key::Salt::parse(parts[4]).is_some(),
+        "{}",
+        who.stdout
+    );
     // The base64 of an OpenSSH signature (`SSHSIG…`).
-    assert!(parts[4].starts_with("U1NIU0lH"), "{}", who.stdout);
+    assert!(parts[5].starts_with("U1NIU0lH"), "{}", who.stdout);
     let list = ana.klavo_ok(&["key", "list"], "");
     assert!(list.stdout.contains("SHA256:"), "{}", list.stdout);
     assert!(list.stdout.contains("key-1"), "{}", list.stdout);
+    // Not listed here: no salt to derive with yet.
+    let unlisted = ana.run(ana.command(&["key", "show"]), "");
+    assert_eq!(unlisted.code, 1, "{}{}", unlisted.stdout, unlisted.stderr);
+    assert!(
+        unlisted
+            .stderr
+            .contains("this .sops.yaml doesn't list your SSH key"),
+        "{}",
+        unlisted.stderr
+    );
+    ana.klavo_ok(&["key", "check"], "");
+
+    ana.klavo_ok(&["init", "--name", "ana", "--no-commit"], "");
     let show = ana.klavo_ok(&["key", "show"], "");
     assert!(show.stdout.trim().starts_with("age1"));
-    assert_eq!(parts[3], show.stdout.trim());
+    let sops = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+    assert!(
+        sops.contains(&format!("age: {}\n", show.stdout.trim())),
+        "{sops}"
+    );
+    // Listed now: whoami keeps the listed salt, so the age key is the same.
+    let again = ana.klavo_ok(&["whoami"], "");
+    let listed: Vec<&str> = again.stdout.split_whitespace().collect();
+    assert_eq!(listed[3], show.stdout.trim());
     ana.klavo_ok(&["key", "check"], "");
 }
 
@@ -218,6 +244,117 @@ fn onboard_replacing_someones_keys_warns_first() {
     let out = other.klavo_ok(&["onboard", "--name", "ana", "--no-commit"], "");
     assert!(
         out.stdout.starts_with("Warning: replaced ana's keys."),
+        "{}",
+        out.stdout
+    );
+}
+
+/// ana alone in a repository with a secret file, committed.
+fn solo_with_a_file(repo: &TempRepo) -> Person {
+    let ana = Person::new(repo.path(), 1);
+    ana.klavo_ok(&["init", "--name", "ana", "--no-commit"], "");
+    ana.klavo_ok(&["set", "secrets/app.env", "API_TOKEN"], "t0k3n\n");
+    ana.git(&["add", "-A"]);
+    ana.git(&["commit", "-m", "klavo"]);
+    ana
+}
+
+/// A new age key for your own entry isn't someone else's keys replaced: no
+/// warning. Your files are re-encrypted for it in the same run, once you
+/// confirm what changes (`--yes` without a terminal).
+#[test]
+fn onboard_new_key_for_yourself_reencrypts_your_files() {
+    let repo = TempRepo::new();
+    let ana = solo_with_a_file(&repo);
+    let before = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+
+    // Without a terminal, the question is refused as soon as it is sure,
+    // saying what `--yes` agrees to.
+    let asked = ana.run(ana.command(&["onboard", "--new-key"]), "");
+    assert_ne!(asked.code, 0, "{}{}", asked.stdout, asked.stderr);
+    assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
+    assert!(
+        asked
+            .stderr
+            .contains("would list a new age key for ana and re-encrypt 1 file"),
+        "{}",
+        asked.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
+        before
+    );
+
+    let out = ana.klavo_ok(&["onboard", "--new-key", "--yes"], "");
+    assert!(!out.stdout.contains("Warning"), "{}", out.stdout);
+    assert!(out.stdout.contains("gains access"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("ana's previous key (age1"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout
+            .contains("Listed a new age key for ana.\nRe-encrypted 1 file for the new age key.\n"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("klavo sync"), "{}", out.stdout);
+    let files = ana.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files, ".sops.yaml\nsecrets/app.env\n");
+    // The file lists ana's new age key, and her previous one no more.
+    let new_age = ana.klavo_ok(&["key", "show"], "").stdout.trim().to_string();
+    let file = std::fs::read_to_string(repo.path().join("secrets/app.env")).unwrap();
+    assert!(file.contains(&new_age), "{file}");
+    let old_age = before
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("age: "))
+        .unwrap();
+    assert!(!file.contains(old_age), "{file}");
+    let sync = ana.klavo_ok(&["sync", "--yes"], "");
+    assert!(
+        sync.stdout.contains("Nothing to re-encrypt."),
+        "{}",
+        sync.stdout
+    );
+}
+
+/// Without a salt, ana's age key now can't be derived, and nobody else is
+/// in her group: onboard says so and asks before listing a new key.
+#[test]
+fn onboard_without_your_current_key_warns_when_youre_alone() {
+    let repo = TempRepo::new();
+    let ana = solo_with_a_file(&repo);
+    let text = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+    let edited: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("salt:"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(repo.path().join(".sops.yaml"), &edited).unwrap();
+    ana.git(&["commit", "-am", "ana's salt, gone"]);
+
+    let asked = ana.run(ana.command(&["onboard"]), "");
+    assert_ne!(asked.code, 0, "{}{}", asked.stdout, asked.stderr);
+    assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
+    assert!(
+        asked.stderr.contains("only person in default"),
+        "{}",
+        asked.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
+        edited
+    );
+
+    let out = ana.klavo_ok(&["onboard", "--yes"], "");
+    assert!(
+        out.stdout.contains("You're the only person in default"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("Listed a new age key for ana."),
         "{}",
         out.stdout
     );
@@ -278,11 +415,10 @@ fn whoami_line_adds_a_person_who_can_be_synced() {
     // Another age key under the same proof: refused.
     let mut parts: Vec<String> = line.split_whitespace().map(String::from).collect();
     parts[0] = "dan".into();
-    parts[3] = Person::new(repo.path(), 3)
-        .klavo_ok(&["key", "show"], "")
-        .stdout
-        .trim()
-        .to_string();
+    let dans = Person::new(repo.path(), 3)
+        .klavo_ok(&["whoami", "--name", "dan"], "")
+        .stdout;
+    parts[3] = dans.split_whitespace().nth(3).unwrap().to_string();
     let out = ana.run(ana.command(&["add", &parts.join(" ")]), "");
     assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
     assert!(out.stderr.contains("proof"), "{}", out.stderr);

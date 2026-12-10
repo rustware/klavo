@@ -19,10 +19,11 @@ fn quoted(s: &str) -> String {
     out
 }
 
-/// A proof as it is when it has the shape of one (base64 that starts with
-/// the armor's `SSHSIG` magic), which YAML reads back as the same text;
-/// anything else quoted. Text like `true`, `null` or `123` is also base64,
-/// but plain YAML would read it as a bool, null or number.
+/// A value as it is when it has the shape of a proof (base64 that starts
+/// with the armor's `SSHSIG` magic), which YAML reads back as the same text;
+/// anything else quoted. A salt is quoted too, unless it happens to have
+/// that shape. Text like `true`, `null` or `123` is also base64, but plain
+/// YAML would read it as a bool, null or number.
 fn scalar(s: &str) -> String {
     let proof_like = s.starts_with("U1NIU0lH")
         && s.chars()
@@ -45,6 +46,9 @@ pub fn klavo_lines(k: &Klavo) -> Vec<String> {
             out.push(format!("    {}:", p.name));
             out.push(format!("      ssh: {}", p.ssh));
             out.push(format!("      age: {}", p.age));
+            if let Some(salt) = &p.salt {
+                out.push(format!("      salt: {}", scalar(salt.as_str())));
+            }
             if let Some(proof) = &p.proof {
                 out.push(format!("      proof: {}", scalar(proof)));
             }

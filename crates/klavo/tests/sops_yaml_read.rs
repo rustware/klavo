@@ -133,3 +133,75 @@ fn not_yaml_is_error() {
         Err(Error::SopsYaml { .. })
     ));
 }
+
+fn with_salt(line: &str) -> String {
+    let text = fixture("managed.yaml");
+    let at = text.find("      age:").expect("an entry with an age line");
+    let end = at + text[at..].find('\n').unwrap() + 1;
+    let mut out = text.clone();
+    out.insert_str(end, &format!("{line}\n"));
+    out
+}
+
+#[test]
+fn salt_is_read() {
+    let k = SopsYaml::parse(&with_salt("      salt: AAECAwQFBgcICQoLDA0ODw"))
+        .unwrap()
+        .klavo()
+        .unwrap()
+        .clone();
+    let salts: Vec<_> = k.people.iter().map(|p| p.salt.clone()).collect();
+    assert_eq!(
+        salts[0].as_ref().map(|s| s.as_str()),
+        Some("AAECAwQFBgcICQoLDA0ODw")
+    );
+    // The other entries have none.
+    assert!(salts[1..].iter().all(Option::is_none), "{salts:?}");
+    let plain = SopsYaml::parse(&fixture("managed.yaml")).unwrap();
+    assert!(
+        plain
+            .klavo()
+            .unwrap()
+            .people
+            .iter()
+            .all(|p| p.salt.is_none())
+    );
+}
+
+#[test]
+fn malformed_salt_is_refused_by_name() {
+    let text = with_salt("      salt: abc");
+    let name = SopsYaml::parse(&fixture("managed.yaml"))
+        .unwrap()
+        .klavo()
+        .unwrap()
+        .people[0]
+        .name
+        .clone();
+    let err = SopsYaml::parse(&text).unwrap_err().to_string();
+    assert!(err.contains(&name), "{err}");
+    assert!(
+        err.contains(&format!(
+            "klavo.people.{name}.salt isn't a Klavo salt (22 characters of base64url): restore that line if you have an earlier copy of .sops.yaml (git's history may have one), which keeps {name}'s age key; otherwise delete the line, then {name} runs `klavo onboard` to list a new one"
+        )),
+        "{err}"
+    );
+}
+
+/// The way out the error names works: without the bad `salt:` line the
+/// file loads, and the entry needs onboarding.
+#[test]
+fn deleting_a_malformed_salt_line_loads_the_entry_unproven() {
+    let bad = with_salt("      salt: abc");
+    assert!(SopsYaml::parse(&bad).is_err());
+    let fixed: String = bad
+        .lines()
+        .filter(|l| l.trim() != "salt: abc")
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let k = SopsYaml::parse(&fixed).unwrap().klavo().unwrap().clone();
+    let person = &k.people[0];
+    assert_eq!(person.salt, None);
+    assert!(!person.proven(), "{person:?}");
+    assert!(k.unproven().contains(&person.name), "{:?}", k.unproven());
+}

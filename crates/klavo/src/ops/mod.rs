@@ -5,6 +5,7 @@ mod config_change;
 mod crypt;
 mod join;
 mod manage;
+mod onboard;
 pub mod run;
 mod status;
 mod sync;
@@ -12,12 +13,12 @@ mod values;
 
 pub use config_change::{ChangeMeta, Changed, change_config};
 pub use join::{
-    AgentKeys, KeyList, WhoAmI, add, init, key_check, key_list, key_show, onboard, parse_whoami,
-    whoami,
+    AgentKeys, KeyList, WhoAmI, add, init, key_check, key_list, key_show, parse_whoami, whoami,
 };
 pub use manage::{
     MachineAdded, Removed, grant, group_add, group_edit, group_remove, machine_add, remove, revoke,
 };
+pub use onboard::{Onboarded, Onboarding, onboard, onboard_apply, onboard_plan};
 pub use status::{Status, status};
 pub use sync::{Access, FilePlan, MemberKind, SyncPlan, Synced, apply, plan};
 pub use values::{Editing, SaveOutcome, open, save, set};

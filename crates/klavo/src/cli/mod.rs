@@ -70,6 +70,12 @@ pub(crate) enum Cmd {
         /// The name your team sees you by
         #[arg(long)]
         name: Option<String>,
+        /// Pick a new salt, which gives you a new age key (for example after it leaked)
+        #[arg(long)]
+        new_key: bool,
+        /// Accept without asking, for scripts
+        #[arg(long)]
+        yes: bool,
         #[command(flatten)]
         commit: NoCommit,
     },
@@ -372,13 +378,17 @@ pub(crate) fn dispatch(
         Cmd::Onboard {
             groups,
             name,
+            new_key,
+            yes,
             commit,
-        } => finish(render::changed(&ops::onboard(
+        } => onboard(
             ctx,
             &groups.groups,
             name.as_deref(),
+            new_key,
+            yes,
             commit.no_commit,
-        )?)),
+        )?,
         Cmd::Whoami { name } => {
             println!(
                 "{}",
@@ -594,6 +604,52 @@ fn you(ctx: &mut Ctx, st: &Status, via: bool) -> String {
         }
         Ok(_) => "unknown: your agents hold several keys and Klavo won't guess; pass --key <fingerprint> (see `klavo key list`)".into(),
     }
+}
+
+/// `onboard`: works out the change. When it changes your own age key, shows
+/// what re-encrypting your files for the new one does, or which files
+/// nobody can re-encrypt, and asks (or takes `--yes`); then writes it.
+fn onboard(
+    ctx: &mut Ctx,
+    groups: &[String],
+    name: Option<&str>,
+    new_key: bool,
+    yes: bool,
+    no_commit: bool,
+) -> Result<i32, Error> {
+    let planned = ops::onboard_plan(ctx, groups, name, no_commit, new_key, yes)?;
+    if let Some(plan) = planned.reencrypts() {
+        let text = render::sync_plan(plan, planned.klavo());
+        if !text.is_empty() {
+            println!("{text}");
+        }
+        let n = render::files_to_write(plan, false);
+        if plan
+            .files
+            .iter()
+            .any(|f| f.is_written(false) && !f.unknown.is_empty())
+        {
+            println!(
+                "Keeping the keys Klavo doesn't know (`klavo sync --drop-unknown` drops them)."
+            );
+        }
+        if !planned.outside().is_empty() {
+            print!("{}", render::onboard_outside(planned.outside()));
+        }
+        let asks = n > 0 || !planned.outside().is_empty();
+        if asks && !yes && !ctx.prompt.confirm(&render::onboard_question(&planned))? {
+            return Err(Error::Cancelled);
+        }
+    }
+    if !planned.alone().is_empty() {
+        print!("{}", render::onboard_alone(planned.alone()));
+        if !yes && !ctx.prompt.confirm("List a new age key anyway?")? {
+            return Err(Error::Cancelled);
+        }
+    }
+    Ok(finish(render::onboarded(&ops::onboard_apply(
+        ctx, planned,
+    )?)))
 }
 
 /// `sync`: shows the plan, asks (or takes `--yes`), then re-encrypts.

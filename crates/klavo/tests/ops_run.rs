@@ -8,7 +8,7 @@ use common::secrets::{encrypt_for_keys, sops_yaml};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person};
-use klavo::key::derive;
+use klavo::key::{Salt, derive};
 use klavo::ops::Ctx;
 use klavo::ops::run::{self, Env};
 use klavo::prompt::NoPrompt;
@@ -44,11 +44,13 @@ fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, std::sync::Arc<std::syn
 fn person(name: &str, seed: u8) -> (Person, Identity) {
     let key = seeded_key(seed);
     let (mut a, _) = agent_with(vec![key.clone()]);
-    let derived = derive(&mut a, &agent_key(&key)).unwrap();
+    let salt = Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap();
+    let derived = derive(&mut a, &agent_key(&key), &salt).unwrap();
     (
         Person {
+            salt: Some(salt),
             name: name.into(),
-            proof: Some(proof(&key, &derived.recipient)),
+            proof: Some(proof(&key, &derived.recipient, &derived.salt)),
             ssh: derived.ssh,
             age: derived.recipient,
         },

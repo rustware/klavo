@@ -18,7 +18,7 @@ Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://gith
 
 ## Set up a key in your password manager
 
-Klavo doesn't store a key on your disk. Instead, your password manager holds an SSH key, and Klavo asks it to sign a fixed message. Your encryption key is calculated from that signature each time and only kept in memory. Your password manager asks you to approve every signature, with Touch ID, Windows Hello or your master password.
+Klavo doesn't store a key on your disk. Instead, your password manager holds an SSH key, and Klavo asks it to sign a message that includes a random salt stored in `.sops.yaml`. Your encryption key is calculated from that signature each time and only kept in memory. Your password manager asks you to approve every signature, with Touch ID, Windows Hello or your master password.
 
 Create a **new Ed25519 SSH key just for Klavo**:
 
@@ -43,7 +43,7 @@ This creates:
 - `.sops.yaml`, with a group named `default` that covers `secrets/**`, and you as its only member.
 - `secrets/README.md`, a short note for your teammates on how secrets work in this repo.
 
-Klavo asks your password manager for approval three times: once to derive your key, once to check that your password manager signs the same way every time, and once to sign the proof that your SSH key vouches for your age key (see [How Klavo works](concepts.md#your-key)).
+Klavo asks your password manager for approval three times: once to derive your key, once to check that your password manager signs the same way every time, and once to sign the proof that your SSH key vouches for your age key and salt (see [How Klavo works](concepts.md#your-key)).
 
 Like every command that changes who can read what, `init` creates a branch, commits, pushes it, and prints a link to open a pull request. Merge it. (If you'd rather commit yourself, add `--no-commit`.)
 

@@ -340,7 +340,7 @@ fn again(reason: &str) -> String {
 }
 
 /// A file in the plan, with what `apply` needs to re-encrypt it.
-struct Prepared {
+pub(super) struct Prepared {
     format: Format,
     /// The file's content when it was planned: exactly what is checked and
     /// handed to `sops`.
@@ -348,6 +348,13 @@ struct Prepared {
     /// The group's member keys, in member order.
     members: Vec<String>,
     rules: Rules,
+}
+
+impl Prepared {
+    /// The file's content when it was planned.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// Your keys, once a file needs them.
@@ -366,10 +373,10 @@ impl Mine {
     }
 }
 
-/// Refuses to encrypt for anyone while a person's entry has no valid proof
-/// that their SSH key vouches for their age key: a hand edit of
-/// `.sops.yaml` can change an age key, or list someone's SSH key with
-/// another's age key, but can't make the proof.
+/// Refuses to encrypt for anyone while a person's entry has no salt, or no
+/// valid proof that their SSH key vouches for their age key and salt: a
+/// hand edit of `.sops.yaml` can change an age key or a salt, or list
+/// someone's SSH key with another's age key, but can't make the proof.
 fn check_proofs(klavo: &Klavo) -> Result<(), Error> {
     require_proofs(klavo.unproven())
 }
@@ -387,10 +394,24 @@ pub(super) fn require_proofs(names: Vec<String>) -> Result<(), Error> {
 }
 
 /// What `survey` found.
-struct Survey {
-    plan: SyncPlan,
+pub(super) struct Survey {
+    pub(super) plan: SyncPlan,
     /// Per planned file (same order), what re-encrypting it needs.
-    prepared: Vec<Prepared>,
+    pub(super) prepared: Vec<Prepared>,
+}
+
+/// What a survey works from: a `.sops.yaml`, and the keys to decrypt with.
+pub(super) struct Basis<'k> {
+    pub(super) cfg: SopsYaml,
+    pub(super) klavo: Klavo,
+    /// Who was listed before, besides who git's history lists: a key of
+    /// theirs in a file is a loss, never an unknown key.
+    pub(super) former: Vec<FormerMember>,
+    /// The keys to decrypt with; `None`: yours, asked for only once a file
+    /// needs them.
+    pub(super) ids: Option<&'k [Identity]>,
+    /// Whether to refuse while any person's entry isn't valid.
+    pub(super) check_proofs: bool,
 }
 
 /// The up-to-date files of Klavo's groups that git reports as changed and
@@ -398,7 +419,7 @@ struct Survey {
 /// version needed a sync, and, apart, any other changed one. The caller
 /// refuses those unless `no_commit` once it is clear that something will be
 /// committed, so that a commit never takes in a change nobody was shown.
-fn leftovers(
+pub(super) fn leftovers(
     ctx: &Ctx,
     cfg: &SopsYaml,
     former: &[FormerMember],
@@ -426,8 +447,29 @@ fn leftovers(
 /// The plan and what re-encrypting each planned file needs.
 fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
     let (cfg, klavo) = load(ctx)?;
-    check_proofs(&klavo)?;
-    let former = Git::new(ctx.ws).former_members()?;
+    let basis = Basis {
+        cfg,
+        klavo,
+        former: Vec::new(),
+        ids: None,
+        check_proofs: true,
+    };
+    survey_of(ctx, basis, no_commit)
+}
+
+/// [`survey`] of `basis`, which needn't be on disk.
+pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<Survey, Error> {
+    let Basis {
+        cfg,
+        klavo,
+        mut former,
+        ids,
+        check_proofs: checks,
+    } = basis;
+    if checks {
+        check_proofs(&klavo)?;
+    }
+    former.extend(Git::new(ctx.ws).former_members()?);
     let scanned = files::scan(ctx.ws, &cfg)?;
     let up_to_date: Vec<String> = scanned
         .iter()
@@ -548,11 +590,14 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         }
         let mine = match &mut mine {
             Some(mine) => mine,
-            none => none.insert(Mine::of(&ctx.unlock.identities(
-                &roster.klavo.people,
-                ctx.key,
-                &mut *ctx.prompt,
-            )?)),
+            none => none.insert(match ids {
+                Some(ids) => Mine::of(ids),
+                None => Mine::of(&ctx.unlock.identities(
+                    &roster.klavo.people,
+                    ctx.key,
+                    &mut *ctx.prompt,
+                )?),
+            }),
         };
         if !have.iter().any(|k| mine.public.contains(k)) {
             out.unreadable.push(path);
@@ -719,9 +764,65 @@ pub fn apply(
 
     // Everything is encrypted before anything is written.
     let people = load(ctx)?.1.people;
+    let texts = reencrypt(ctx, &now, &prepared, &people, None, drop_unknown)?;
+
+    let previous = Git::new(ctx.ws).current_branch()?;
+    let mut written: Vec<String> = Vec::new();
+    for (path, text) in &texts {
+        if let Err(e) = ctx.ws.write(path, text) {
+            // The error's own next step would compete with `SyncFailed`'s.
+            let reason = match e {
+                Error::Io { source, .. } => format!("can't write it: {source}"),
+                other => other.to_string(),
+            };
+            return Err(failed(&written, path, reason));
+        }
+        written.push(path.clone());
+    }
+    if no_commit {
+        return Ok(Synced {
+            written,
+            published: None,
+        });
+    }
+
+    // Files an earlier run re-encrypted but couldn't commit count as up
+    // to date now; they go into this commit too.
+    let mut paths = written.clone();
+    paths.extend(now.leftovers.iter().cloned());
+    let published = publish(
+        ctx,
+        &Change {
+            action: "sync".into(),
+            name: date(ctx.now),
+            message: COMMIT_MESSAGE.into(),
+            paths,
+            on_current_branch,
+            no_commit,
+        },
+        previous,
+    )?;
+    Ok(Synced {
+        written,
+        published: Some(published),
+    })
+}
+
+/// The new text of each file of `plan` that is written (with its
+/// `prepared` job, in the same order), re-encrypted for its group in
+/// memory; nothing is written. Decrypts with `ids`, or, when `None`, with
+/// your keys (`people` is who `.sops.yaml` lists).
+pub(super) fn reencrypt(
+    ctx: &mut Ctx,
+    plan: &SyncPlan,
+    prepared: &[Prepared],
+    people: &[crate::config::Person],
+    ids: Option<&[Identity]>,
+    drop_unknown: bool,
+) -> Result<Vec<(String, String)>, Error> {
     let mut keys: Option<AgeKeys> = None;
-    let mut texts: Vec<(&str, String)> = Vec::with_capacity(paths.len());
-    for (f, job) in now.files.iter().zip(&prepared) {
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for (f, job) in plan.files.iter().zip(prepared) {
         let Some(rotate) = writes(f, drop_unknown) else {
             continue;
         };
@@ -729,11 +830,14 @@ pub fn apply(
         let sops = ctx.sops.get()?;
         let keys = match &mut keys {
             Some(keys) => keys,
-            none => none.insert(AgeKeys::from_identities(&ctx.unlock.identities(
-                &people,
-                ctx.key,
-                &mut *ctx.prompt,
-            )?)),
+            none => none.insert(match ids {
+                Some(ids) => AgeKeys::from_identities(ids),
+                None => AgeKeys::from_identities(&ctx.unlock.identities(
+                    people,
+                    ctx.key,
+                    &mut *ctx.prompt,
+                )?),
+            }),
         };
         let mut recipients = job.members.clone();
         if !drop_unknown {
@@ -774,49 +878,9 @@ pub fn apply(
                 Rekey::Output(e) => e,
             })?
         };
-        texts.push((&f.path, new));
+        texts.push((f.path.clone(), new));
     }
-
-    let previous = Git::new(ctx.ws).current_branch()?;
-    let mut written: Vec<String> = Vec::new();
-    for (path, text) in &texts {
-        if let Err(e) = ctx.ws.write(path, text) {
-            // The error's own next step would compete with `SyncFailed`'s.
-            let reason = match e {
-                Error::Io { source, .. } => format!("can't write it: {source}"),
-                other => other.to_string(),
-            };
-            return Err(failed(&written, path, reason));
-        }
-        written.push(path.to_string());
-    }
-    if no_commit {
-        return Ok(Synced {
-            written,
-            published: None,
-        });
-    }
-
-    // Files an earlier run re-encrypted but couldn't commit count as up
-    // to date now; they go into this commit too.
-    let mut paths = written.clone();
-    paths.extend(now.leftovers.iter().cloned());
-    let published = publish(
-        ctx,
-        &Change {
-            action: "sync".into(),
-            name: date(ctx.now),
-            message: COMMIT_MESSAGE.into(),
-            paths,
-            on_current_branch,
-            no_commit,
-        },
-        previous,
-    )?;
-    Ok(Synced {
-        written,
-        published: Some(published),
-    })
+    Ok(texts)
 }
 
 /// `YYYY-MM-DD`.

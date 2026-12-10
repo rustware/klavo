@@ -7,21 +7,23 @@ Your age key is calculated from your SSH key every time you need it, so recoveri
 
 ## A new laptop
 
-Install your password manager and sign in. Your SSH key syncs with it, so Klavo derives the same age key as before. Install Klavo and carry on; nothing else changes.
+Install your password manager and sign in. Your SSH key syncs with it, and your salt is in the repository, so Klavo derives the same age key as before. Install Klavo and carry on; nothing else changes.
 
 ## Without your password manager's agent
 
-Ed25519 signatures are the same through any agent, so the same key gives the same age key through OpenSSH's own agent. If your password manager's agent isn't available (on a server, say, or after an update broke it):
+Ed25519 signatures are the same through any agent, so the same key and the same salt give the same age key through OpenSSH's own agent. The salt is the one in your entry in `.sops.yaml`. If your password manager's agent isn't available (on a server, say, or after an update broke it):
 
 1. Export the private key from your password manager into a file, for example `~/.ssh/klavo`.
 2. Load it into OpenSSH's agent: `ssh-add ~/.ssh/klavo`.
 3. Run `klavo key show`. It prints the same age public key as before.
 
+To see what Klavo has the agent sign, put your salt (the `salt:` line of your entry) in the message yourself: `printf 'klavo age key v2\n<salt>' > msg`, then `ssh-keygen -Y sign -f ~/.ssh/klavo -n klavo.dev/age-key msg`. Klavo asks the agent to sign that same message and calculates your age key from the signature, so use `klavo key show` rather than doing it by hand.
+
 Delete the exported file when you're done: as long as it exists, the key is on your disk without your password manager's protection.
 
 ## Switching password managers
 
-Move the same SSH key to the new password manager (export it from the old one, import it into the new one) and you keep the same age key. If you create a new key instead, onboard again with it: run `klavo onboard`, which replaces your key in `.sops.yaml`, and have a teammate run `klavo sync` on your branch.
+Move the same SSH key to the new password manager (export it from the old one, import it into the new one) and you keep the same age key, because the salt stays in the repository. If you create a new key instead, onboard again with it: run `klavo onboard`, which replaces your key in `.sops.yaml`, and have a teammate run `klavo sync` on your branch.
 
 ## A lost SSH key
 

@@ -5,7 +5,7 @@ use crate::{Error, suggest};
 use std::str::FromStr;
 
 /// A person: their SSH public key, the age key derived from it, and the
-/// proof that the SSH key vouches for the age key.
+/// proof that the SSH key vouches for the age key and the salt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
     pub name: String,
@@ -16,14 +16,20 @@ pub struct Person {
     /// The SSH key's signature of the age key, as one line of base64 (see
     /// [`crate::key::sign_proof`]). `None` when the entry has none.
     pub proof: Option<String>,
+    /// The random salt of the entry. `None` when the entry has none.
+    pub salt: Option<crate::key::Salt>,
 }
 
 impl Person {
-    /// Whether the entry's proof is the SSH key's signature of its age key.
+    /// Whether the entry has a salt and its proof is the SSH key's
+    /// signature of its age key and that salt.
     pub fn proven(&self) -> bool {
-        self.proof
-            .as_deref()
-            .is_some_and(|proof| crate::key::verify_proof(&self.ssh, &self.age, proof))
+        match (&self.salt, self.proof.as_deref()) {
+            (Some(salt), Some(proof)) => {
+                crate::key::verify_proof(&self.ssh, &self.age, salt, proof)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -310,6 +316,7 @@ impl Klavo {
         name: &str,
         ssh: String,
         age: String,
+        salt: crate::key::Salt,
         proof: Option<String>,
     ) -> Result<(), Error> {
         self.update(|k| {
@@ -322,6 +329,7 @@ impl Klavo {
             };
             k.people[i].ssh = ssh;
             k.people[i].age = age;
+            k.people[i].salt = Some(salt);
             k.people[i].proof = proof;
             Ok(())
         })
@@ -421,7 +429,7 @@ impl Klavo {
         })
     }
 
-    /// The people whose entry has no valid proof, in order.
+    /// The people whose entry has no salt or no valid proof, in order.
     pub fn unproven(&self) -> Vec<String> {
         self.people
             .iter()
@@ -430,8 +438,8 @@ impl Klavo {
             .collect()
     }
 
-    /// The members of `group` who are people and whose entry has no valid
-    /// proof, in member order. Machines have no proof.
+    /// The members of `group` who are people and whose entry has no salt or
+    /// no valid proof, in member order. Machines have neither.
     pub fn unproven_in(&self, group: &str) -> Vec<String> {
         let Some(g) = self.groups.iter().find(|g| g.name == group) else {
             return Vec::new();

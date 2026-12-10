@@ -122,9 +122,9 @@ pub fn seeded_key(seed: u8) -> PrivateKey {
 
 /// The proof Klavo lists with a person: `key`'s SSH signature (sshsig,
 /// namespace `klavo.dev/age-binding`, SHA-512) of `klavo age key binding
-/// v1\n<age>`, as the base64 of the signature on one line.
-pub fn proof(key: &PrivateKey, age: &str) -> String {
-    let msg = format!("klavo age key binding v1\n{age}");
+/// v2\n<age>\n<salt>`, as the base64 of the signature on one line.
+pub fn proof(key: &PrivateKey, age: &str, salt: &klavo::key::Salt) -> String {
+    let msg = format!("klavo age key binding v2\n{age}\n{salt}");
     let sig = ssh_key::SshSig::sign(
         key,
         "klavo.dev/age-binding",
