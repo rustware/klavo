@@ -416,3 +416,40 @@ fn both_selections_are_marked() {
     assert_eq!(empty.file_selected(), None);
     assert_eq!(empty.member_selected(), Some(0)); // the machine `ci`
 }
+
+#[test]
+fn groups_that_dont_fit_are_announced() {
+    let lines = render(&three_group_app(), 80, 24);
+    let t = lines.join("\n");
+    assert!(t.contains("1 more group: press g"), "{t}");
+}
+
+#[test]
+fn wide_windows_show_whole_group_names() {
+    let lines = render(&three_group_app(), 160, 30);
+    let head = line_with(&lines, "Name");
+    for g in ["default", "production", "staging"] {
+        assert!(head.contains(g), "{head}");
+    }
+    assert!(!head.contains('…'), "{head}");
+    assert_eq!(line_with(&lines, "bob  ").matches('✓').count(), 3);
+    assert!(!lines.join("\n").contains("more group"));
+}
+
+#[test]
+fn states_are_shown_whole_when_there_is_room() {
+    let s = status_with(
+        &["ana"],
+        vec![file(
+            "secrets/a.yaml",
+            "default",
+            FileState::UnknownRecipients {
+                keys: vec!["age1x".into()],
+            },
+        )],
+    );
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    let t = text(&a, 160, 30);
+    assert!(t.contains("has recipients Klavo doesn't know"), "{t}");
+    assert!(t.contains("secrets/a.yaml"), "{t}");
+}

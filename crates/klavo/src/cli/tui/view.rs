@@ -9,7 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
-use super::app::{App, Dialog, Focus, Loaded};
+use super::app::{App, Dialog, Focus, Loaded, MemberRow};
 use crate::term::clean_line;
 
 /// The smallest window the view is drawn in.
@@ -199,30 +199,78 @@ fn pane<'a>(title: &'a str, focused: bool, look: &Look) -> Block<'a> {
         .border_style(look.border(focused))
 }
 
-/// The widest a tick column is; its header is cut to fit.
-const TICK_WIDTH: usize = 3;
+/// The narrowest a group's column is drawn before the group is left out:
+/// room for a tick, and for two letters and `…` in the header.
+const TICK_MIN: usize = 3;
 /// The narrowest the name column is drawn before groups make way for it.
 const NAME_MIN: usize = 12;
+/// The narrowest the path column is drawn before states are cut.
+const PATH_MIN: usize = 16;
+
+/// The widths of the group columns that fit in `room` columns, in order,
+/// counting a gap before each. A column is as wide as its group's name when
+/// there is room left after `name_wants` more columns for the names;
+/// otherwise group names are cut, down to [`TICK_MIN`], and the groups that
+/// still don't fit are left out.
+fn group_widths(groups: &[String], room: usize, name_wants: usize) -> Vec<usize> {
+    let full: Vec<usize> = groups.iter().map(|g| width(g).max(1)).collect();
+    let mut widths = Vec::new();
+    let mut used = 0;
+    for f in &full {
+        let w = (*f).min(TICK_MIN);
+        if used + w + 1 > room {
+            break;
+        }
+        widths.push(w);
+        used += w + 1;
+    }
+    let mut left = (room - used).saturating_sub(name_wants);
+    for (w, f) in widths.iter_mut().zip(&full) {
+        let more = (f - *w).min(left);
+        *w += more;
+        left -= more;
+    }
+    widths
+}
+
+/// What follows a member's name: whether it is you, and whether they need
+/// to onboard.
+fn marks(m: &MemberRow) -> String {
+    let mut marks = String::new();
+    if m.me {
+        marks.push_str(" (you)");
+    }
+    if m.unproven {
+        marks.push_str(" (needs onboard)");
+    }
+    marks
+}
 
 fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     let focused = app.focus() == Focus::Members;
-    let block = pane("People & machines", focused, look);
+    let mut block = pane("People & machines", focused, look);
     let inner = block.inner(area);
     let groups = app.groups();
     let members = app.members();
 
     let kind_w = "machine".len();
     let avail = usize::from(inner.width);
-    // Name and kind, one gap; each group takes its own gap and a tick column.
-    let shown = avail
-        .saturating_sub(NAME_MIN + kind_w + 1)
-        .checked_div(TICK_WIDTH + 1)
-        .unwrap_or(0)
-        .min(groups.len());
-    let group_ws: Vec<usize> = groups[..shown]
+    let name_wants = members
         .iter()
-        .map(|g| width(g).clamp(1, TICK_WIDTH))
-        .collect();
+        .map(|m| width(&m.name) + width(&marks(m)))
+        .chain([width("Name")])
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(NAME_MIN);
+    // The name column's minimum and the kind column, with the gap between.
+    let room = avail.saturating_sub(NAME_MIN + kind_w + 1);
+    let group_ws = group_widths(&groups, room, name_wants);
+    let shown = group_ws.len();
+    let hidden = groups.len() - shown;
+    if hidden > 0 {
+        let s = if hidden == 1 { "" } else { "s" };
+        block = block.title_bottom(format!("{hidden} more group{s}: press g"));
+    }
     let gaps = 1 + shown;
     let name_w = avail
         .saturating_sub(kind_w + group_ws.iter().sum::<usize>() + gaps)
@@ -240,13 +288,7 @@ fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     let rows: Vec<Row> = members
         .iter()
         .map(|m| {
-            let mut suffix = String::new();
-            if m.me {
-                suffix.push_str(" (you)");
-            }
-            if m.unproven {
-                suffix.push_str(" (needs onboard)");
-            }
+            let suffix = marks(m);
             // Cut the name, not the markers, unless there is no room for both.
             let name = if width(&suffix) + 4 <= name_w {
                 format!("{}{suffix}", cut(&m.name, name_w - width(&suffix)))
@@ -295,7 +337,8 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
         .chain([width("State")])
         .max()
         .unwrap_or(5)
-        .min(24);
+        .min(usize::from(inner.width).saturating_sub(group_w + 2 + PATH_MIN))
+        .max(width("State"));
     let path_w = usize::from(inner.width)
         .saturating_sub(group_w + state_w + 2)
         .max(1);
