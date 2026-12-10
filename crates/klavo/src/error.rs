@@ -419,6 +419,15 @@ pub enum Error {
         expected: String,
         actual: String,
     },
+    /// The installed `sops` is no longer the pinned release.
+    #[error(
+        "the sops at {path} isn't the release Klavo installed (SHA-256 {actual}, expected {expected}), so Klavo won't run it: remove it, and the next command downloads it again. If anyone else can write to that folder, set KLAVO_HOME to a folder only you can write to"
+    )]
+    SopsChanged {
+        path: String,
+        expected: String,
+        actual: String,
+    },
     /// `KLAVO_SOPS` doesn't name a usable `sops`.
     #[error(
         "KLAVO_SOPS points at {path}, which can't be used: {problem}. Set KLAVO_SOPS to a sops 3.13.2 or newer, or unset it so Klavo installs its own."

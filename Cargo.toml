@@ -37,3 +37,7 @@ thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zeroize = "1"
+
+# The installed sops (about 50 MB) is hashed each time Klavo uses it.
+[profile.dev.package.sha2]
+opt-level = 3

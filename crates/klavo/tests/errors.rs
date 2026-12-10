@@ -286,6 +286,11 @@ fn every_error() -> Vec<Error> {
             expected: s("abc123"),
             actual: s("def456"),
         },
+        Error::SopsChanged {
+            path: s("/home/me/.klavo/sops/3.13.2/sops"),
+            expected: s("abc123"),
+            actual: s("def456"),
+        },
         Error::SopsOverride {
             path: s("/opt/sops"),
             problem: s("its version is 3.12.9"),
