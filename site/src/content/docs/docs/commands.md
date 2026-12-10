@@ -104,18 +104,22 @@ Picks a random salt for your entry. Approvals: 3: two to derive your key and che
 ## `klavo onboard`
 
 ```text
-klavo onboard [-g <group>]… [--name <name>] [--new-key] [--no-commit]
+klavo onboard [-g <group>]… [--name <name>] [--new-key] [--yes] [--no-commit]
 ```
 
 Adds you to `.sops.yaml`, or replaces your key if you're already listed. Picks your key from your password manager, checks that it signs consistently, and adds you to the groups given with `-g` (`--group`; repeat it or separate groups with commas). `--name` sets the name your team sees you by; without it Klavo uses the name you're already listed under, or your user name.
 
 If the name is already listed with another SSH key, `onboard` replaces that person's keys, and starts its output with a warning saying so. If you aren't that person, don't merge the pull request: close it and run `klavo onboard --name <your name>`.
 
-If you're listed with these keys and your entry is valid, `onboard` keeps your salt and your age key. If your proof or your salt is missing or doesn't match, `onboard` picks a fresh salt, signs your entry again and lists a new age key, then says to run `klavo sync` on this branch to re-encrypt the files for it. You can run that sync yourself, even in a group where you're the only person: until the files are re-encrypted, Klavo reads them with your previous age key, which it derives with the salt of your entry in git's history. That's what to do when `sync` or `status` names you.
+If you're listed with these keys and your entry is valid, `onboard` keeps your salt and your age key. If your proof or your salt is missing or doesn't match, `onboard` picks a fresh salt, signs your entry again and lists a new age key. That's what to do when `sync` or `status` names you.
 
-`--new-key` always picks a new salt, so you get a new age key from the same SSH key, for example after an age key leaked. Then run `klavo sync` on that branch: the files are re-encrypted for the new key, and the old one loses access.
+`--new-key` always picks a new salt, so you get a new age key from the same SSH key, for example after an age key leaked.
 
-Approvals: 2 to derive your key and check it, and 1 more to sign your entry's proof when your entry changes; 5 if your entry's salt was edited by hand. See [Working as a team](team.md#onboarding-a-teammate-in-one-pull-request).
+When `onboard` lists a new age key for you, it first derives your age key with the salt your entry has now. If that gives the age key your entry lists, `onboard` re-encrypts the files that key can read for the new one, in the same commit as your entry, the way `klavo sync` would: it shows who gains and who loses access (your new key gains it, `<name>'s previous key (age1…)` loses it), asks `List your new age key and re-encrypt N files for it?`, and continues only on an explicit `y`. `--yes` accepts without asking, for scripts. Your previous age key only decrypts, in memory; it's never listed or printed. Before it writes anything, `onboard` stops, changing nothing, where `sync` would stop (another person's entry isn't valid, or other files in Klavo's groups have uncommitted changes) and where a file only your current age key reads couldn't be re-encrypted, naming each such file and why.
+
+If your entry has no salt, or its salt doesn't give the age key it lists, `onboard` can't read your files to re-encrypt them. In a group with files where you're the only person, nobody else can either: `onboard` says so and asks before it lists the new key (`--yes` accepts). If you have an earlier copy of your entry's `salt:` line, put it back and run `onboard` again instead. For the other groups, it says to have a teammate run `klavo sync` on the branch.
+
+Approvals: 2 to derive your key and check it, 1 more to sign your entry's proof when your entry changes, and 1 more before those when your own entry, with a salt, gets a new age key. Re-encrypting asks for nothing more. See [Working as a team](team.md#onboarding-a-teammate-in-one-pull-request).
 
 ## `klavo whoami`
 
@@ -210,7 +214,7 @@ A file someone loses access to gets a new data key. The confirmation says why a 
 
 Recipients Klavo doesn't know get their own question, `Drop these keys Klavo doesn't know?`. They stay in the files unless you answer yes or pass `--drop-unknown`. With `--yes`, or when you aren't in a terminal, Klavo asks nothing: it keeps them unless you pass `--drop-unknown`, and says so.
 
-Before anything else, `sync` checks every person's proof. If an entry's salt or proof is missing or doesn't match its keys, it refuses, naming the person: ask them to run `klavo onboard` on this branch, which lists a new age key for them, then run `klavo sync` on that branch to re-encrypt the files for it.
+Before anything else, `sync` checks every person's proof. If an entry's salt or proof is missing or doesn't match its keys, it refuses, naming the person: ask them to run `klavo onboard` on this branch, which lists a new age key for them and re-encrypts the files their current age key reads, then run `klavo sync` on that branch for any file it couldn't.
 
 Files you can't read, because you aren't a recipient, are listed and skipped, and `sync` then exits with 1. So are files Klavo won't re-encrypt, each with what to do about it: one that isn't encrypted, can't be read, also uses KMS, PGP or other non-age keys, is an INI file with syntax Klavo can't check, or is an INI or binary file whose encryption rules differ from its group's. For that last kind, re-encrypt it with `sops` by hand.
 
@@ -222,7 +226,7 @@ If a sync stops midway, the files it already re-encrypted stay in your working t
 
 A `sync` that has nothing to do never needs `sops`, so it downloads nothing.
 
-Approvals: 1; 2 when a file is still encrypted only for your previous age key (after `klavo onboard` listed a new one).
+Approvals: 1.
 
 ## `klavo status`
 
