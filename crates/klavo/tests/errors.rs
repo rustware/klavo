@@ -177,6 +177,24 @@ fn every_error() -> Vec<Error> {
             failed: s("secrets/a.yaml"),
             reason: s("permission denied"),
         },
+        Error::WouldStrand {
+            files: vec![(
+                s("secrets/kms.yaml"),
+                s(
+                    "it is also encrypted for KMS or PGP keys, which Klavo doesn't manage: update its recipients with sops, or move it out of its group's paths",
+                ),
+            )],
+        },
+        Error::OnboardStopped {
+            failed: s("secrets/a.yaml"),
+            reason: s("can't write it: permission denied"),
+            left: vec![],
+        },
+        Error::OnboardStopped {
+            failed: s(".sops.yaml"),
+            reason: s("can't write it: permission denied"),
+            left: vec![s("secrets/a.yaml")],
+        },
         Error::PlanChanged,
         Error::NotCommitted {
             reason: s("git couldn't commit: hook declined"),

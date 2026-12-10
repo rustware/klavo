@@ -9,7 +9,9 @@ use crate::agent::AgentKind;
 use crate::config::Klavo;
 use crate::files::{FileState, SecretFile};
 use crate::git::Published;
-use crate::ops::{Access, Changed, FilePlan, KeyList, MemberKind, Removed, Status, SyncPlan};
+use crate::ops::{
+    Access, Changed, FilePlan, KeyList, MemberKind, Onboarded, Removed, Status, SyncPlan,
+};
 use crate::term::{clean, clean_line};
 
 /// What to call an agent by where it was found.
@@ -77,9 +79,13 @@ pub fn published(p: &Published) -> (String, bool) {
 
 /// A change to `.sops.yaml`. When `onboard` replaced someone's keys (another
 /// SSH key), that comes first, on its own: a default name can be a
-/// teammate's. When it listed a new age key for you, the files are
-/// re-encrypted next, with `klavo sync`.
+/// teammate's.
 pub fn changed(c: &Changed) -> (String, bool) {
+    changed_with(c, "")
+}
+
+/// [`changed`], with `more` between what changed and how it was committed.
+fn changed_with(c: &Changed, more: &str) -> (String, bool) {
     let mut out = String::new();
     if let Some(rest) = c.summary.strip_prefix("replaced ") {
         let name = clean_line(rest.split("'s keys").next().unwrap_or(rest));
@@ -89,14 +95,51 @@ pub fn changed(c: &Changed) -> (String, bool) {
         );
     }
     let _ = writeln!(out, "{}", sentence(&c.summary));
+    out.push_str(more);
     let (text, failed) = published(&c.published);
     out.push_str(&text);
-    if c.summary.starts_with("listed a new age key for ") {
-        out.push_str(
-            "Run `klavo sync` on this branch to re-encrypt the files for the new age key.\n",
+    (out, failed)
+}
+
+/// `onboard`: what changed, the files re-encrypted for your new age key,
+/// and who re-encrypts the ones you couldn't.
+pub fn onboarded(o: &Onboarded) -> (String, bool) {
+    let more = if o.reencrypted.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Re-encrypted {} for the new age key.\n",
+            files(o.reencrypted.len())
+        )
+    };
+    let (mut out, failed) = changed_with(&o.changed, &more);
+    if !o.teammates.is_empty() {
+        let _ = writeln!(
+            out,
+            "Ask a teammate in {} to run `klavo sync` on this branch: it re-encrypts the files for your new age key.",
+            and_list(&o.teammates)
         );
     }
     (out, failed)
+}
+
+/// Before `onboard` lists a new age key without the one listed now: the
+/// groups where you are the only person keep files nobody can re-encrypt.
+pub fn onboard_alone(alone: &[String]) -> String {
+    format!(
+        "Klavo can't derive the age key your entry lists now (its salt is missing, or doesn't give that key), so it can't re-encrypt your files for the new one. You're the only person in {}: nobody else can re-encrypt their files, so they stay readable only with the age key your entry lists now, which Klavo can't derive. If you have an earlier copy of your entry's `salt:` line, put it back and run `klavo onboard` again instead.\n",
+        and_list(alone)
+    )
+}
+
+/// `a`, `a and b`, `a, b and c`, cleaned for the terminal.
+fn and_list(list: &[String]) -> String {
+    let list: Vec<String> = list.iter().map(|n| clean_line(n).into_owned()).collect();
+    match list.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// `remove`: what changed, and what the person could read.

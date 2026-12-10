@@ -249,26 +249,98 @@ fn onboard_replacing_someones_keys_warns_first() {
     );
 }
 
-/// A new age key for your own entry isn't someone else's keys replaced: no
-/// warning, and the next step is a sync on this branch.
-#[test]
-fn onboard_new_key_for_yourself_says_to_sync() {
-    let repo = TempRepo::new();
+/// ana alone in a repository with a secret file, committed.
+fn solo_with_a_file(repo: &TempRepo) -> Person {
     let ana = Person::new(repo.path(), 1);
     ana.klavo_ok(&["init", "--name", "ana", "--no-commit"], "");
+    ana.klavo_ok(&["set", "secrets/app.env", "API_TOKEN"], "t0k3n\n");
     ana.git(&["add", "-A"]);
     ana.git(&["commit", "-m", "klavo"]);
-    let out = ana.klavo_ok(&["onboard", "--new-key", "--no-commit"], "");
+    ana
+}
+
+/// A new age key for your own entry isn't someone else's keys replaced: no
+/// warning. Your files are re-encrypted for it in the same run, once you
+/// confirm what changes (`--yes` without a terminal).
+#[test]
+fn onboard_new_key_for_yourself_reencrypts_your_files() {
+    let repo = TempRepo::new();
+    let ana = solo_with_a_file(&repo);
+    let before = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+
+    let asked = ana.run(ana.command(&["onboard", "--new-key"]), "");
+    assert_ne!(asked.code, 0, "{}{}", asked.stdout, asked.stderr);
+    assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
+    assert!(asked.stdout.contains("gains access"), "{}", asked.stdout);
+    assert!(
+        asked.stdout.contains("ana's previous key (age1"),
+        "{}",
+        asked.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
+        before
+    );
+
+    let out = ana.klavo_ok(&["onboard", "--new-key", "--yes"], "");
     assert!(!out.stdout.contains("Warning"), "{}", out.stdout);
     assert!(
-        out.stdout.starts_with("Listed a new age key for ana.\n"),
+        out.stdout
+            .contains("Listed a new age key for ana.\nRe-encrypted 1 file for the new age key.\n"),
         "{}",
         out.stdout
     );
+    assert!(!out.stdout.contains("klavo sync"), "{}", out.stdout);
+    let files = ana.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files, ".sops.yaml\nsecrets/app.env\n");
+    // The file lists ana's new age key, and her previous one no more.
+    let new_age = ana.klavo_ok(&["key", "show"], "").stdout.trim().to_string();
+    let file = std::fs::read_to_string(repo.path().join("secrets/app.env")).unwrap();
+    assert!(file.contains(&new_age), "{file}");
+    let old_age = before
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("age: "))
+        .unwrap();
+    assert!(!file.contains(old_age), "{file}");
+    let sync = ana.klavo_ok(&["sync", "--yes"], "");
     assert!(
-        out.stdout.ends_with(
-            "Run `klavo sync` on this branch to re-encrypt the files for the new age key.\n"
-        ),
+        sync.stdout.contains("Nothing to re-encrypt."),
+        "{}",
+        sync.stdout
+    );
+}
+
+/// Without a salt, ana's age key now can't be derived, and nobody else is
+/// in her group: onboard says so and asks before listing a new key.
+#[test]
+fn onboard_without_your_current_key_warns_when_youre_alone() {
+    let repo = TempRepo::new();
+    let ana = solo_with_a_file(&repo);
+    let text = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+    let edited: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("salt:"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(repo.path().join(".sops.yaml"), &edited).unwrap();
+    ana.git(&["commit", "-am", "ana's salt, gone"]);
+
+    let asked = ana.run(ana.command(&["onboard"]), "");
+    assert_ne!(asked.code, 0, "{}{}", asked.stdout, asked.stderr);
+    assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
+    assert!(
+        asked.stdout.contains("You're the only person in default"),
+        "{}",
+        asked.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
+        edited
+    );
+
+    let out = ana.klavo_ok(&["onboard", "--yes"], "");
+    assert!(
+        out.stdout.contains("Listed a new age key for ana."),
         "{}",
         out.stdout
     );

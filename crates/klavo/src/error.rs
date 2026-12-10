@@ -56,6 +56,18 @@ pub enum Error {
         "the age key your SSH key gives with the salt in {name}'s entry isn't the age key it lists, though the entry's proof is valid, so something other than Klavo made that proof: run `klavo onboard --new-key` to list a new salt and age key"
     )]
     ProvenKeyMismatch { name: String },
+    /// Your age key would change, and these files, which only the age key
+    /// listed now reads, couldn't be re-encrypted for the new one.
+    #[error("{}", would_strand_text(.files))]
+    WouldStrand { files: Vec<(String, String)> },
+    /// `onboard` stopped before writing everything. `left`: files written
+    /// for the new key that couldn't be put back.
+    #[error("{}", onboard_stopped_text(.failed, .reason, .left))]
+    OnboardStopped {
+        failed: String,
+        reason: String,
+        left: Vec<String>,
+    },
     /// A listed person's entry has no salt, so their age key can't be
     /// derived.
     #[error(
@@ -427,6 +439,30 @@ fn unproven_text(names: &[String]) -> String {
     format!(
         "{whose} in .sops.yaml {has} no salt, or no valid proof that the SSH key vouches for the age key and salt, so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
     )
+}
+
+fn would_strand_text(files: &[(String, String)]) -> String {
+    let list: Vec<String> = files
+        .iter()
+        .map(|(path, why)| format!("{path} ({why})"))
+        .collect();
+    format!(
+        "your age key would change, but Klavo can't re-encrypt these files for the new one, and only the age key your entry lists now reads them: {}. Nothing was changed: fix them, then run `klavo onboard` again",
+        list.join("; ")
+    )
+}
+
+fn onboard_stopped_text(failed: &str, reason: &str, left: &[String]) -> String {
+    if left.is_empty() {
+        format!(
+            "onboard stopped at {failed}: {reason}. Nothing was changed: fix the problem, then run `klavo onboard` again"
+        )
+    } else {
+        format!(
+            "onboard stopped at {failed}: {reason}. These files are re-encrypted for an age key .sops.yaml doesn't list, and Klavo couldn't put them back: {}. Restore them from git (`git checkout -- <file>`) or a backup, fix the problem, then run `klavo onboard` again",
+            left.join(", ")
+        )
+    }
 }
 
 fn written_note(written: &[String]) -> String {

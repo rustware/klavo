@@ -242,7 +242,10 @@ fn onboard_adds_and_grants() {
     assert!(k.people.contains(&as_on_disk(&repo, "ben", 2)));
     let staging = k.groups.iter().find(|g| g.name == "staging").unwrap();
     assert_eq!(staging.members, ["ana", "ben"]);
-    assert_eq!(done.published.branch.as_deref(), Some("klavo/onboard-ben"));
+    assert_eq!(
+        done.changed.published.branch.as_deref(),
+        Some("klavo/onboard-ben")
+    );
     assert_eq!(calls.lock().unwrap().sign, 3);
 }
 
@@ -261,7 +264,7 @@ fn onboard_replaces_keys() {
         ops::onboard(ctx, &[], Some("ben"), false, false)
     })
     .unwrap();
-    assert_eq!(done.summary, "replaced ben's keys");
+    assert_eq!(done.changed.summary, "replaced ben's keys");
     let k = klavo_on_disk(&repo);
     let ben = k.people.iter().find(|p| p.name == "ben").unwrap();
     assert_eq!(ben, &as_on_disk(&repo, "ben", 2));
@@ -534,9 +537,11 @@ fn onboard_never_adopts_a_salt_it_did_not_pick() {
         ops::onboard(ctx, &[], None, false, false)
     })
     .unwrap();
-    assert_eq!(done.summary, "listed a new age key for ana");
-    // Two to derive (checked), one to sign the entry.
-    assert_eq!(calls.lock().unwrap().sign, 3);
+    assert_eq!(done.changed.summary, "listed a new age key for ana");
+    // One with the listed salt (it gives the listed age key: the proof is
+    // all that was missing), two to derive a new key (checked), one to
+    // sign the entry.
+    assert_eq!(calls.lock().unwrap().sign, 4);
     let k = klavo_on_disk(&repo);
     let ana = &k.people[0];
     assert_ne!(ana.salt, Some(test_salt()));
@@ -569,9 +574,10 @@ fn onboard_replaces_an_entry_whose_salt_was_edited() {
         ops::onboard(ctx, &[], None, false, false)
     })
     .unwrap();
-    assert_eq!(done.summary, "listed a new age key for ana");
-    // Two to derive with a new salt (checked), one to sign the entry.
-    assert_eq!(calls.lock().unwrap().sign, 3);
+    assert_eq!(done.changed.summary, "listed a new age key for ana");
+    // One with the edited salt (it gives another key), two with a new one
+    // (checked), one to sign the entry.
+    assert_eq!(calls.lock().unwrap().sign, 4);
     let ana = klavo_on_disk(&repo).people[0].clone();
     assert_ne!(ana.salt, Some(edited.clone()));
     assert_ne!(ana.salt, Some(test_salt()));
@@ -603,7 +609,7 @@ fn onboard_keeps_a_valid_entry() {
         ops::onboard(ctx, &groups, None, false, false)
     })
     .unwrap();
-    assert_eq!(done.summary, "ana was already listed in ops");
+    assert_eq!(done.changed.summary, "ana was already listed in ops");
     // Two to derive (checked); the entry isn't signed again.
     assert_eq!(calls.lock().unwrap().sign, 2);
     let k = klavo_on_disk(&repo);
@@ -620,8 +626,9 @@ fn onboard_new_key_rotates() {
         ops::onboard(ctx, &[], None, false, true)
     })
     .unwrap();
-    assert_eq!(done.summary, "listed a new age key for ana");
-    assert_eq!(calls.lock().unwrap().sign, 3);
+    assert_eq!(done.changed.summary, "listed a new age key for ana");
+    // One with the listed salt, two with the new one, one for the proof.
+    assert_eq!(calls.lock().unwrap().sign, 4);
     let ana = klavo_on_disk(&repo).people[0].clone();
     assert_ne!(ana.salt, Some(test_salt()));
     assert_ne!(ana.age, person("ana", 1).age);

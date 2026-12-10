@@ -4,7 +4,7 @@ use std::fmt;
 
 use super::Ctx;
 use super::config_change::{
-    ChangeMeta, Changed, SOPS_YAML, change_config, current_klavo, ensure_clean, write_and_publish,
+    ChangeMeta, Changed, SOPS_YAML, change_config, ensure_clean, write_and_publish,
 };
 use crate::Error;
 use crate::agent::AgentKind;
@@ -43,7 +43,7 @@ fn default_name_from(user: Option<&str>) -> Option<String> {
 
 /// The name to use: the one given, else your listed one, else one made
 /// from the user name.
-fn pick_name(
+pub(super) fn pick_name(
     given: Option<&str>,
     listed: Option<&str>,
     user: Option<&str>,
@@ -63,7 +63,7 @@ fn pick_name(
     }
 }
 
-fn user_name() -> Option<String> {
+pub(super) fn user_name() -> Option<String> {
     std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok()
 }
 
@@ -156,7 +156,7 @@ pub(crate) fn chosen_salt(listed: Option<&Person>, ssh: &str, new_key: bool) -> 
 
 /// Whether `salt` is the one `listed` has, so a key derived with it must be
 /// the listed one.
-fn keeps_listed_salt(listed: Option<&Person>, salt: &Salt) -> bool {
+pub(super) fn keeps_listed_salt(listed: Option<&Person>, salt: &Salt) -> bool {
     listed.is_some_and(|p| p.salt.as_ref() == Some(salt))
 }
 
@@ -205,7 +205,7 @@ pub(super) fn grant_all(klavo: &mut Klavo, name: &str, groups: &[String]) -> Res
     Ok(())
 }
 
-fn in_groups(groups: &[String]) -> String {
+pub(super) fn in_groups(groups: &[String]) -> String {
     if groups.is_empty() {
         String::new()
     } else {
@@ -271,117 +271,6 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
         no_commit,
     };
     write_and_publish(ctx, meta, files, summary)
-}
-
-/// What `onboard` does to your entry.
-enum Entry {
-    /// It is valid and gives the age key it lists: left as it is.
-    Kept,
-    /// It gets these keys, salt and proof (or is added with them).
-    Write {
-        ssh: String,
-        age: String,
-        salt: Salt,
-        proof: String,
-    },
-}
-
-/// Adds you, or lists a new salt and age key for you, and puts you in
-/// `groups`. An entry that is valid and gives the age key it lists is kept,
-/// unless `new_key` asks for a new salt. Two approvals to derive your age
-/// key, and one more to sign your entry when it changes. Your own entry
-/// with a new age key is summed up as `listed a new age key for <name>`;
-/// another SSH key's as `replaced <name>'s keys`.
-pub fn onboard(
-    ctx: &mut Ctx,
-    groups: &[String],
-    name: Option<&str>,
-    no_commit: bool,
-    new_key: bool,
-) -> Result<Changed, Error> {
-    let people = current_klavo(ctx)?.people;
-    ensure_clean(ctx, &[SOPS_YAML.to_string()], no_commit)?;
-    let me = resolve_me(ctx, &people)?;
-    let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
-    let ssh = me.key.key.public_line();
-    let listed = people.iter().find(|p| p.name == name);
-    let salt = chosen_salt(listed, &ssh, new_key);
-    let entry = if keeps_listed_salt(listed, &salt) {
-        // The proof covers the salt, so a valid entry's salt gives the age
-        // key it lists; checked all the same before keeping it.
-        let derived = ctx.unlock.derive(&me, &salt, &[], true)?;
-        if listed.is_some_and(|p| p.age != derived.recipient) {
-            return Err(Error::ProvenKeyMismatch {
-                name: clean_line(&name).into_owned(),
-            });
-        }
-        Entry::Kept
-    } else {
-        // Not checked against your listed keys: onboarding is how a wrong
-        // listing is put right.
-        let derived = ctx.unlock.derive(&me, &salt, &[], true)?;
-        let (ssh, age, salt) = (
-            derived.ssh.clone(),
-            derived.recipient.clone(),
-            derived.salt.clone(),
-        );
-        let proof = ctx.unlock.proof(&me, &age, &salt)?;
-        Entry::Write {
-            ssh,
-            age,
-            salt,
-            proof,
-        }
-    };
-    let meta = ChangeMeta {
-        action: "onboard".into(),
-        name: name.clone(),
-        message: format!("Onboard {name}"),
-        no_commit,
-    };
-    change_config(ctx, meta, |klavo| {
-        let what = match entry {
-            Entry::Kept => {
-                if groups.is_empty() {
-                    return Err(Error::NothingToDo {
-                        what: format!(
-                            "{name} is already listed with these keys: add `-g <group>` to join a group, or run `klavo status`"
-                        ),
-                    });
-                }
-                format!("{name} was already listed")
-            }
-            Entry::Write {
-                ssh,
-                age,
-                salt,
-                proof,
-            } => {
-                let listed = klavo.people.iter().find(|p| p.name == name);
-                if let Some(listed) = listed {
-                    // The same SSH key: you, with a new age key.
-                    let what = if listed.ssh == ssh {
-                        format!("listed a new age key for {name}")
-                    } else {
-                        format!("replaced {name}'s keys")
-                    };
-                    klavo.set_person_keys(&name, ssh, age, salt, Some(proof))?;
-                    what
-                } else {
-                    klavo.add_person(Person {
-                        name: name.clone(),
-                        ssh,
-                        age,
-                        salt: Some(salt),
-                        proof: Some(proof),
-                    })?;
-                    format!("added {name}")
-                }
-            }
-        };
-        grant_all(klavo, &name, groups)?;
-        Ok(format!("{what}{}", in_groups(groups)))
-    })
 }
 
 /// Adds the person a `klavo whoami` line describes. No approval.
