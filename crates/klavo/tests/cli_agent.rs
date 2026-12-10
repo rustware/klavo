@@ -268,15 +268,10 @@ fn onboard_new_key_for_yourself_reencrypts_your_files() {
     let ana = solo_with_a_file(&repo);
     let before = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
 
+    // Without a terminal, the question is refused as soon as it is sure.
     let asked = ana.run(ana.command(&["onboard", "--new-key"]), "");
     assert_ne!(asked.code, 0, "{}{}", asked.stdout, asked.stderr);
     assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
-    assert!(asked.stdout.contains("gains access"), "{}", asked.stdout);
-    assert!(
-        asked.stdout.contains("ana's previous key (age1"),
-        "{}",
-        asked.stdout
-    );
     assert_eq!(
         std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
         before
@@ -284,6 +279,12 @@ fn onboard_new_key_for_yourself_reencrypts_your_files() {
 
     let out = ana.klavo_ok(&["onboard", "--new-key", "--yes"], "");
     assert!(!out.stdout.contains("Warning"), "{}", out.stdout);
+    assert!(out.stdout.contains("gains access"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("ana's previous key (age1"),
+        "{}",
+        out.stdout
+    );
     assert!(
         out.stdout
             .contains("Listed a new age key for ana.\nRe-encrypted 1 file for the new age key.\n"),
@@ -328,17 +329,17 @@ fn onboard_without_your_current_key_warns_when_youre_alone() {
     let asked = ana.run(ana.command(&["onboard"]), "");
     assert_ne!(asked.code, 0, "{}{}", asked.stdout, asked.stderr);
     assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
-    assert!(
-        asked.stdout.contains("You're the only person in default"),
-        "{}",
-        asked.stdout
-    );
     assert_eq!(
         std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap(),
         edited
     );
 
     let out = ana.klavo_ok(&["onboard", "--yes"], "");
+    assert!(
+        out.stdout.contains("You're the only person in default"),
+        "{}",
+        out.stdout
+    );
     assert!(
         out.stdout.contains("Listed a new age key for ana."),
         "{}",

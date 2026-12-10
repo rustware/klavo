@@ -617,7 +617,7 @@ fn onboard(
     yes: bool,
     no_commit: bool,
 ) -> Result<i32, Error> {
-    let planned = ops::onboard_plan(ctx, groups, name, no_commit, new_key)?;
+    let planned = ops::onboard_plan(ctx, groups, name, no_commit, new_key, yes)?;
     if let Some(plan) = planned.reencrypts() {
         let text = render::sync_plan(plan, planned.klavo());
         if !text.is_empty() {
@@ -633,11 +633,11 @@ fn onboard(
                 "Keeping the keys Klavo doesn't know (`klavo sync --drop-unknown` drops them)."
             );
         }
-        let question = format!(
-            "List your new age key and re-encrypt {} for it?",
-            render::files(n)
-        );
-        if n > 0 && !yes && !ctx.prompt.confirm(&question)? {
+        if !planned.outside().is_empty() {
+            print!("{}", render::onboard_outside(planned.outside()));
+        }
+        let asks = n > 0 || !planned.outside().is_empty();
+        if asks && !yes && !ctx.prompt.confirm(&render::onboard_question(&planned))? {
             return Err(Error::Cancelled);
         }
     }

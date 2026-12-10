@@ -56,6 +56,12 @@ pub enum Error {
         "the age key your SSH key gives with the salt in {name}'s entry isn't the age key it lists, though the entry's proof is valid, so something other than Klavo made that proof: run `klavo onboard --new-key` to list a new salt and age key"
     )]
     ProvenKeyMismatch { name: String },
+    /// Files an earlier `sync` re-encrypted and didn't commit.
+    #[error(
+        "an earlier `klavo sync` re-encrypted these files and didn't commit them: {}. Run `klavo sync` to commit them, then run the command again",
+        files.join(", ")
+    )]
+    SyncLeftovers { files: Vec<String> },
     /// Your age key would change, and these files, which only the age key
     /// listed now reads, couldn't be re-encrypted for the new one.
     #[error("{}", would_strand_text(.files))]

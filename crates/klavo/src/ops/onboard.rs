@@ -46,6 +46,9 @@ enum Own {
         old: Identity,
         old_age: String,
         plan: SyncPlan,
+        /// Files outside Klavo's groups that list `old_age`: left as they
+        /// are.
+        outside: Vec<String>,
     },
     /// It does, and this run can't derive the age key your entry lists.
     NotHeld {
@@ -105,6 +108,21 @@ impl Onboarding {
         }
     }
 
+    /// When your age key changes and this run holds the one listed now:
+    /// the files outside Klavo's groups that list it. They aren't
+    /// re-encrypted. Sorted.
+    pub fn outside(&self) -> &[String] {
+        match &self.own {
+            Own::Held { outside, .. } => outside,
+            _ => &[],
+        }
+    }
+
+    /// Your name, as `.sops.yaml` lists you.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Like [`Onboarding::alone`], the groups with files where someone else
     /// is a person member and can re-encrypt them with `klavo sync`.
     pub fn shared(&self) -> &[String] {
@@ -149,6 +167,7 @@ pub fn onboard_plan(
     name: Option<&str>,
     no_commit: bool,
     new_key: bool,
+    yes: bool,
 ) -> Result<Onboarding, Error> {
     let before = ctx.ws.read(SOPS_YAML)?.ok_or(Error::NoSopsYaml)?;
     let sops = SopsYaml::parse(&before)?;
@@ -166,6 +185,27 @@ pub fn onboard_plan(
     let salt = chosen_salt(listed, &ssh, new_key);
     let kept = keeps_listed_salt(listed, &salt);
     let yours = listed.filter(|p| p.ssh == ssh && !kept);
+    // Without a terminal and without `--yes`, a question that is sure to
+    // come is refused as soon as it is known, before more approvals.
+    let unasked = !yes && !ctx.prompt.interactive();
+    let needs_yes = || Error::NeedsFlag {
+        flag: "--yes".into(),
+    };
+    let scanned = match yours {
+        Some(_) => files::scan(ctx.ws, &sops)?,
+        None => Vec::new(),
+    };
+    let mut not_held = match yours {
+        Some(p) if p.salt.is_none() => Some(groups_with_files(&scanned, &klavo, &name)),
+        _ => None,
+    };
+    if unasked
+        && not_held
+            .as_ref()
+            .is_some_and(|(alone, _)| !alone.is_empty())
+    {
+        return Err(needs_yes());
+    }
 
     // Your age key now, derived with your entry's salt: used only if it is
     // the one the entry lists.
@@ -176,6 +216,33 @@ pub fn onboard_plan(
         let derived = ctx.unlock.derive(&me, listed_salt, &[], false)?;
         if derived.recipient == p.age && derived.ssh == p.ssh {
             old = Some((derived.identity.clone(), p.age.clone()));
+        } else {
+            not_held = Some(groups_with_files(&scanned, &klavo, &name));
+        }
+    }
+    // A file that lists your current key is re-encrypted, or asked about
+    // when it is outside Klavo's groups.
+    let asks = match (&old, &not_held) {
+        (Some((_, old_age)), _) => scanned.iter().any(|f| f.recipients.contains(old_age)),
+        (None, Some((alone, _))) => !alone.is_empty(),
+        (None, None) => false,
+    };
+    if unasked && asks {
+        return Err(needs_yes());
+    }
+    // An earlier sync's uncommitted files are `sync`'s to commit; said
+    // before a new key is asked for.
+    if old.is_some() && !no_commit {
+        let up_to_date: Vec<String> = scanned
+            .iter()
+            .filter(|f| f.state == files::FileState::UpToDate && f.group.is_some())
+            .map(|f| f.path.clone())
+            .collect();
+        let (left, _) = sync::leftovers(ctx, &sops, &[], &up_to_date)?;
+        if !left.is_empty() {
+            return Err(Error::SyncLeftovers {
+                files: left.iter().map(|p| clean_line(p).into_owned()).collect(),
+            });
         }
     }
 
@@ -245,7 +312,6 @@ pub fn onboard_plan(
             }
         }
     };
-    let old_groups = klavo.clone();
     grant_all(&mut klavo, &name, groups)?;
     let summary = format!("{what}{}", in_groups(groups));
     let after = sops.with_klavo(&klavo)?;
@@ -257,7 +323,7 @@ pub fn onboard_plan(
             let plan = sync::survey_of(ctx, basis, no_commit)?.plan;
             // An earlier sync's uncommitted files are `sync`'s to commit.
             if !no_commit && !plan.leftovers.is_empty() {
-                return Err(Error::Dirty {
+                return Err(Error::SyncLeftovers {
                     files: plan
                         .leftovers
                         .iter()
@@ -280,14 +346,34 @@ pub fn onboard_plan(
                     .map(|p| p.name.clone())
                     .collect(),
             )?;
+            // Files to re-encrypt with changes of their own: refused now,
+            // not after the question.
+            let written: Vec<String> = plan
+                .files
+                .iter()
+                .filter(|f| f.is_written(false))
+                .map(|f| f.path.clone())
+                .collect();
+            ensure_clean(ctx, &written, no_commit)?;
             let files = stranded(ctx, &plan, &old_age)?;
             if !files.is_empty() {
                 return Err(Error::WouldStrand { files });
             }
-            Own::Held { old, old_age, plan }
+            let mut outside: Vec<String> = scanned
+                .iter()
+                .filter(|f| f.group.is_none() && f.recipients.contains(&old_age))
+                .map(|f| f.path.clone())
+                .collect();
+            outside.sort();
+            Own::Held {
+                old,
+                old_age,
+                plan,
+                outside,
+            }
         }
         (Some(_), None) => {
-            let (alone, shared) = groups_with_files(ctx, &sops, &old_groups, &name)?;
+            let (alone, shared) = not_held.unwrap_or_default();
             Own::NotHeld { alone, shared }
         }
     };
@@ -358,15 +444,13 @@ fn stranded(ctx: &Ctx, plan: &SyncPlan, old_age: &str) -> Result<Vec<(String, St
     Ok(out)
 }
 
-/// The groups `name` is in that have files: those where they are the only
-/// person, and the others. Machines can't re-encrypt.
+/// The groups `name` is in that have files (`scanned`): those where they
+/// are the only person, and the others. Machines can't re-encrypt.
 fn groups_with_files(
-    ctx: &Ctx,
-    sops: &SopsYaml,
+    scanned: &[files::SecretFile],
     klavo: &Klavo,
     name: &str,
-) -> Result<(Vec<String>, Vec<String>), Error> {
-    let scanned = files::scan(ctx.ws, sops)?;
+) -> (Vec<String>, Vec<String>) {
     let has_files = |g: &str| scanned.iter().any(|f| f.group.as_deref() == Some(g));
     let is_person = |m: &str| klavo.people.iter().any(|p| p.name == m);
     let (mut alone, mut shared) = (Vec::new(), Vec::new());
@@ -382,7 +466,7 @@ fn groups_with_files(
     }
     alone.sort();
     shared.sort();
-    Ok((alone, shared))
+    (alone, shared)
 }
 
 /// Writes and commits what `onboarding` worked out, on a new
@@ -405,7 +489,9 @@ pub fn onboard_apply(ctx: &mut Ctx, onboarding: Onboarding) -> Result<Onboarded,
     };
     let sops_yaml = (SOPS_YAML.to_string(), o.after.clone());
     match &o.own {
-        Own::Held { old, old_age, plan } if plan.files.iter().any(|f| f.is_written(false)) => {
+        Own::Held {
+            old, old_age, plan, ..
+        } if plan.files.iter().any(|f| f.is_written(false)) => {
             let basis = basis(&o.after, &o.klavo, &o.name, &o.ssh, old_age, old)?;
             let now = sync::survey_of(ctx, basis, o.no_commit)?;
             if now.plan != *plan {
@@ -527,6 +613,6 @@ pub fn onboard(
     no_commit: bool,
     new_key: bool,
 ) -> Result<Onboarded, Error> {
-    let planned = onboard_plan(ctx, groups, name, no_commit, new_key)?;
+    let planned = onboard_plan(ctx, groups, name, no_commit, new_key, true)?;
     onboard_apply(ctx, planned)
 }

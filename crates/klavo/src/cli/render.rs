@@ -10,7 +10,8 @@ use crate::config::Klavo;
 use crate::files::{FileState, SecretFile};
 use crate::git::Published;
 use crate::ops::{
-    Access, Changed, FilePlan, KeyList, MemberKind, Onboarded, Removed, Status, SyncPlan,
+    Access, Changed, FilePlan, KeyList, MemberKind, Onboarded, Onboarding, Removed, Status,
+    SyncPlan,
 };
 use crate::term::{clean, clean_line};
 
@@ -130,6 +131,43 @@ pub fn onboard_alone(alone: &[String]) -> String {
         "Klavo can't derive the age key your entry lists now (its salt is missing, or doesn't give that key), so it can't re-encrypt your files for the new one. You're the only person in {}: nobody else can re-encrypt their files, so they stay readable only with the age key your entry lists now, which Klavo can't derive. If you have an earlier copy of your entry's `salt:` line, put it back and run `klavo onboard` again instead.\n",
         and_list(alone)
     )
+}
+
+/// What `onboard` asks before re-encrypting your files for your new age
+/// key, naming everyone else the re-encryption gives access to.
+pub fn onboard_question(o: &Onboarding) -> String {
+    let Some(plan) = o.reencrypts() else {
+        return "List your new age key?".into();
+    };
+    let n = files_to_write(plan, false);
+    if n == 0 {
+        return "List your new age key anyway?".into();
+    }
+    let mut others: Vec<String> = Vec::new();
+    for a in plan.files.iter().flat_map(|f| &f.gains) {
+        if a.who != o.name() && !others.contains(&a.who) {
+            others.push(a.who.clone());
+        }
+    }
+    if others.is_empty() {
+        format!("List your new age key and re-encrypt {} for it?", files(n))
+    } else {
+        format!(
+            "List your new age key and re-encrypt {} for it and for {}?",
+            files(n),
+            and_list(&others)
+        )
+    }
+}
+
+/// Before `onboard` lists a new age key: files outside Klavo's groups that
+/// list the age key your entry lists now, which it doesn't re-encrypt.
+pub fn onboard_outside(paths: &[String]) -> String {
+    let mut out = "These files outside Klavo's groups are encrypted for the age key your entry lists now, and onboard doesn't re-encrypt them; once your entry lists the new key, Klavo can't derive that one any more. To keep them readable, move them under one of your groups' paths first, so onboard re-encrypts them too:\n".to_string();
+    for p in paths {
+        let _ = writeln!(out, "  {}", clean_line(p));
+    }
+    out
 }
 
 /// `a`, `a and b`, `a, b and c`, cleaned for the terminal.

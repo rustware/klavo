@@ -419,7 +419,7 @@ pub(super) struct Basis<'k> {
 /// version needed a sync, and, apart, any other changed one. The caller
 /// refuses those unless `no_commit` once it is clear that something will be
 /// committed, so that a commit never takes in a change nobody was shown.
-fn leftovers(
+pub(super) fn leftovers(
     ctx: &Ctx,
     cfg: &SopsYaml,
     former: &[FormerMember],

@@ -177,6 +177,9 @@ fn every_error() -> Vec<Error> {
             failed: s("secrets/a.yaml"),
             reason: s("permission denied"),
         },
+        Error::SyncLeftovers {
+            files: vec![s("secrets/a.yaml")],
+        },
         Error::WouldStrand {
             files: vec![(
                 s("secrets/kms.yaml"),

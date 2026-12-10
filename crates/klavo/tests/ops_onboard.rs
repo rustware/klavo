@@ -233,7 +233,7 @@ fn new_key_reencrypts_your_files_in_the_same_commit() {
 
     let (mut unlock, calls) = ana_unlock();
     let planned = fx.run(&mut unlock, |ctx| {
-        ops::onboard_plan(ctx, &[], None, false, true)
+        ops::onboard_plan(ctx, &[], None, false, true, true)
     });
     let plan = planned.reencrypts().expect("ana holds her current key");
     let paths: Vec<&str> = plan.files.iter().map(|f| f.path.as_str()).collect();
@@ -315,7 +315,7 @@ fn no_salt_in_a_solo_repo_is_flagged_before_anything_is_written() {
 
     let (mut unlock, calls) = ana_unlock();
     let planned = fx.run(&mut unlock, |ctx| {
-        ops::onboard_plan(ctx, &[], None, false, false)
+        ops::onboard_plan(ctx, &[], None, false, false, true)
     });
     assert!(planned.reencrypts().is_none());
     assert_eq!(planned.alone(), ["default"]);
@@ -337,7 +337,7 @@ fn without_your_current_key_a_teammate_syncs() {
 
     let (mut unlock, _) = ana_unlock();
     let planned = fx.run(&mut unlock, |ctx| {
-        ops::onboard_plan(ctx, &[], None, false, false)
+        ops::onboard_plan(ctx, &[], None, false, false, true)
     });
     assert!(planned.reencrypts().is_none());
     assert!(planned.alone().is_empty(), "{:?}", planned.alone());
@@ -374,7 +374,7 @@ fn an_edited_salt_is_not_your_current_key_and_history_is_not_read() {
 
     let (mut unlock, calls) = ana_unlock();
     let planned = fx.run(&mut unlock, |ctx| {
-        ops::onboard_plan(ctx, &[], None, false, false)
+        ops::onboard_plan(ctx, &[], None, false, false, true)
     });
     assert!(planned.reencrypts().is_none());
     assert_eq!(planned.alone(), ["default"]);
@@ -508,4 +508,194 @@ fn newcomers_and_kept_entries_reencrypt_nothing() {
         .unwrap_err();
     assert!(matches!(err, Error::NothingToDo { .. }), "{err}");
     assert_eq!(calls.lock().unwrap().sign, 2);
+}
+
+/// The question names everyone the re-encryption gives access to, not
+/// only your new key.
+#[test]
+fn the_question_names_who_else_gains_access() {
+    let fx = Fx::new(true);
+    fx.secret("shared/a.yaml", &[&fx.ana]);
+    fx.secret("secrets/a.yaml", &[&fx.ana, &fx.ci]);
+    fx.commit("files");
+    let (mut unlock, _) = ana_unlock();
+    let planned = fx.run(&mut unlock, |ctx| {
+        ops::onboard_plan(ctx, &[], None, false, true, true)
+    });
+    let question = klavo::cli::render::onboard_question(&planned);
+    assert_eq!(
+        question,
+        "List your new age key and re-encrypt 2 files for it and for ben?"
+    );
+
+    let fx = Fx::new(false);
+    fx.secret("secrets/a.yaml", &[&fx.ana, &fx.ci]);
+    fx.commit("files");
+    let (mut unlock, _) = ana_unlock();
+    let planned = fx.run(&mut unlock, |ctx| {
+        ops::onboard_plan(ctx, &[], None, false, true, true)
+    });
+    assert_eq!(
+        klavo::cli::render::onboard_question(&planned),
+        "List your new age key and re-encrypt 1 file for it?"
+    );
+}
+
+/// Without a terminal and without `--yes`, a question that is sure to
+/// come is refused as soon as it is known: after deriving your current key
+/// when you hold it, before any approval when your entry has no salt.
+#[test]
+fn without_yes_a_sure_question_is_refused_early() {
+    let fx = Fx::new(false);
+    fx.secret("secrets/a.yaml", &[&fx.ana, &fx.ci]);
+    fx.commit("files");
+    let (mut unlock, calls) = ana_unlock();
+    let err = fx
+        .try_run(&mut unlock, |ctx| {
+            ops::onboard_plan(ctx, &[], None, false, true, false)
+        })
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::NeedsFlag { flag } if flag == "--yes"),
+        "{err}"
+    );
+    assert_eq!(calls.lock().unwrap().sign, 1);
+
+    fx.edit_ana(|ana| ana.salt = None);
+    let (mut unlock, calls) = ana_unlock();
+    let err = fx
+        .try_run(&mut unlock, |ctx| {
+            ops::onboard_plan(ctx, &[], None, false, false, false)
+        })
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::NeedsFlag { flag } if flag == "--yes"),
+        "{err}"
+    );
+    assert_eq!(calls.lock().unwrap().sign, 0);
+    assert_eq!(fx.branch(), "main");
+}
+
+/// A file outside Klavo's groups that lists your current age key isn't
+/// re-encrypted: the plan names it, so it can be asked about.
+#[test]
+fn files_outside_the_groups_that_list_your_key_are_named() {
+    let fx = Fx::new(false);
+    fx.secret("secrets/a.yaml", &[&fx.ana, &fx.ci]);
+    fx.secret("other/b.yaml", &[&fx.ana]);
+    fx.commit("files");
+    let (mut unlock, _) = ana_unlock();
+    let planned = fx.run(&mut unlock, |ctx| {
+        ops::onboard_plan(ctx, &[], None, false, true, true)
+    });
+    assert_eq!(planned.outside(), ["other/b.yaml"]);
+    let warning = klavo::cli::render::onboard_outside(planned.outside());
+    assert!(warning.contains("other/b.yaml"), "{warning}");
+
+    // Without `--yes`, that alone is a question.
+    let fx = Fx::new(false);
+    fx.secret("other/b.yaml", &[&fx.ana]);
+    fx.commit("files");
+    let (mut unlock, calls) = ana_unlock();
+    let err = fx
+        .try_run(&mut unlock, |ctx| {
+            ops::onboard_plan(ctx, &[], None, false, true, false)
+        })
+        .unwrap_err();
+    assert!(matches!(&err, Error::NeedsFlag { .. }), "{err}");
+    assert_eq!(calls.lock().unwrap().sign, 1);
+}
+
+/// Files an earlier sync re-encrypted and didn't commit are `sync`'s to
+/// commit: onboard says so and changes nothing.
+#[test]
+fn leftovers_of_an_earlier_sync_stop_onboard() {
+    let fx = Fx::new(false);
+    // Missing ci: needs a sync, which re-encrypts without committing.
+    fx.secret("secrets/a.yaml", &[&fx.ana]);
+    fx.commit("files");
+    let (mut unlock, _) = ana_unlock();
+    let p = fx.run(&mut unlock, |ctx| ops::plan(ctx, true));
+    fx.run(&mut unlock, |ctx| ops::apply(ctx, &p, false, true));
+    let left = fx.read("secrets/a.yaml");
+
+    let (mut unlock, _) = ana_unlock();
+    let err = fx
+        .try_run(&mut unlock, |ctx| onboard(ctx, true))
+        .unwrap_err();
+    match &err {
+        Error::SyncLeftovers { files } => assert_eq!(files, &["secrets/a.yaml"]),
+        other => panic!("expected SyncLeftovers, got {other:?}"),
+    }
+    assert!(
+        err.to_string().contains("Run `klavo sync` to commit them"),
+        "{err}"
+    );
+    assert_eq!(fx.read("secrets/a.yaml"), left);
+    assert_eq!(fx.branch(), "main");
+}
+
+/// `.sops.yaml` or the files changing between the plan and its apply stops
+/// the apply before anything is written.
+#[test]
+fn a_change_after_the_plan_stops_the_apply() {
+    let fx = Fx::new(false);
+    fx.secret("secrets/a.yaml", &[&fx.ana, &fx.ci]);
+    fx.commit("files");
+    let (mut unlock, _) = ana_unlock();
+    let planned = fx.run(&mut unlock, |ctx| {
+        ops::onboard_plan(ctx, &[], None, false, true, true)
+    });
+    let edited = format!("{}# edited\n", fx.read(".sops.yaml"));
+    fx.repo.write(".sops.yaml", &edited);
+    let err = fx
+        .try_run(&mut unlock, |ctx| ops::onboard_apply(ctx, planned))
+        .unwrap_err();
+    assert!(matches!(err, Error::PlanChanged), "{err}");
+    assert_eq!(fx.read(".sops.yaml"), edited);
+    fx.repo.git(&["checkout", "--", ".sops.yaml"]);
+
+    let planned = fx.run(&mut unlock, |ctx| {
+        ops::onboard_plan(ctx, &[], None, false, true, true)
+    });
+    fx.secret("secrets/b.yaml", &[&fx.ana, &fx.ci]);
+    let a_before = fx.read("secrets/a.yaml");
+    let err = fx
+        .try_run(&mut unlock, |ctx| ops::onboard_apply(ctx, planned))
+        .unwrap_err();
+    assert!(matches!(err, Error::PlanChanged), "{err}");
+    assert_eq!(fx.read("secrets/a.yaml"), a_before);
+    assert_eq!(fx.branch(), "main");
+}
+
+/// A write that fails midway puts back the files already written and
+/// leaves `.sops.yaml` as it was.
+#[cfg(unix)]
+#[test]
+fn a_failed_write_puts_back_what_was_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new(false);
+    fx.secret("secrets/a/x.yaml", &[&fx.ana, &fx.ci]);
+    fx.secret("secrets/b/y.yaml", &[&fx.ana, &fx.ci]);
+    fx.commit("files");
+    let before = fx.read(".sops.yaml");
+    let x_before = fx.read("secrets/a/x.yaml");
+    let (mut unlock, _) = ana_unlock();
+    let planned = fx.run(&mut unlock, |ctx| {
+        ops::onboard_plan(ctx, &[], None, false, true, true)
+    });
+    let locked = fx.repo.path().join("secrets/b");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = fx.try_run(&mut unlock, |ctx| ops::onboard_apply(ctx, planned));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    match result.unwrap_err() {
+        Error::OnboardStopped { failed, left, .. } => {
+            assert_eq!(failed, "secrets/b/y.yaml");
+            assert!(left.is_empty(), "{left:?}");
+        }
+        other => panic!("expected OnboardStopped, got {other:?}"),
+    }
+    assert_eq!(fx.read("secrets/a/x.yaml"), x_before);
+    assert_eq!(fx.read(".sops.yaml"), before);
+    assert_eq!(fx.branch(), "main");
 }
