@@ -35,14 +35,14 @@ struct Cli {
 }
 
 #[derive(Args)]
-struct NoCommit {
+pub(crate) struct NoCommit {
     /// Leave the changes in the working tree: no branch, commit or push
     #[arg(long)]
     no_commit: bool,
 }
 
 #[derive(Args)]
-struct Groups {
+pub(crate) struct Groups {
     /// A group, repeated or comma-separated
     #[arg(
         short = 'g',
@@ -54,7 +54,7 @@ struct Groups {
 }
 
 #[derive(Subcommand)]
-enum Cmd {
+pub(crate) enum Cmd {
     /// Set up Klavo in a repository
     Init {
         /// The name your team sees you by
@@ -161,7 +161,7 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
-enum GroupCmd {
+pub(crate) enum GroupCmd {
     /// Create a group covering the given patterns
     Add {
         name: String,
@@ -192,7 +192,7 @@ enum GroupCmd {
 }
 
 #[derive(Subcommand)]
-enum MachineCmd {
+pub(crate) enum MachineCmd {
     /// Add a machine; without --age Klavo generates its key
     Add {
         name: String,
@@ -207,13 +207,24 @@ enum MachineCmd {
 }
 
 #[derive(Subcommand)]
-enum KeyCmd {
+pub(crate) enum KeyCmd {
     /// The Ed25519 keys in every agent, and whom each belongs to
     List,
     /// Sign twice and compare, to confirm your key can hold an age key
     Check,
     /// Your age public key
     Show,
+}
+
+/// The command in `args` (without the program name), as the command line would parse it.
+pub(crate) fn parse_command(args: &[String]) -> Result<Cmd, clap::Error> {
+    let cli = Cli::try_parse_from(std::iter::once("klavo").chain(args.iter().map(String::as_str)))?;
+    cli.command.ok_or_else(|| {
+        Cli::command().error(
+            clap::error::ErrorKind::MissingSubcommand,
+            "a klavo command is needed",
+        )
+    })
 }
 
 /// Runs the command line and returns the exit code.
@@ -334,7 +345,12 @@ fn finish((text, failed): (String, bool)) -> i32 {
     }
 }
 
-fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Result<i32, Error> {
+pub(crate) fn dispatch(
+    ctx: &mut Ctx,
+    command: Cmd,
+    interactive: bool,
+    cwd: &Path,
+) -> Result<i32, Error> {
     Ok(match command {
         Cmd::Init { name, commit } => finish(render::changed(&ops::init(
             ctx,
@@ -428,7 +444,8 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
         } => sync(ctx, yes, drop_unknown, commit.no_commit)?,
         Cmd::Status => status(ctx)?,
         Cmd::Set { file, name } => {
-            let path = repo_path(ctx.ws, cwd, &file)?;
+            // A path outside the repository is refused before asking for the value.
+            repo_path(ctx.ws, cwd, &file)?;
             let stdin = std::io::stdin();
             let value = match value_source(stdin.is_terminal(), std::io::stderr().is_terminal())? {
                 ValueSource::Prompt => ctx
@@ -436,13 +453,7 @@ fn dispatch(ctx: &mut Ctx, command: Cmd, interactive: bool, cwd: &Path) -> Resul
                     .secret(&format!("Value for {}", clean_line(&name)))?,
                 ValueSource::Stdin => read_value(&mut stdin.lock())?,
             };
-            ops::set(ctx, &path, &name, value)?;
-            println!(
-                "Set {} in `{}`, with a new data key.",
-                clean_line(&name),
-                clean_line(&path)
-            );
-            0
+            set_value(ctx, cwd, &file, &name, value)?
         }
         Cmd::Edit { file } => {
             let path = repo_path(ctx.ws, cwd, &file)?;
@@ -682,6 +693,24 @@ pub fn read_value(input: &mut dyn Read) -> Result<Zeroizing<String>, Error> {
     let mut value = Zeroizing::new(String::with_capacity(text.len()));
     value.push_str(text);
     Ok(value)
+}
+
+/// What `klavo set` does once it has the value: `file` is relative to `cwd`.
+pub(crate) fn set_value(
+    ctx: &mut Ctx,
+    cwd: &Path,
+    file: &str,
+    name: &str,
+    value: Zeroizing<String>,
+) -> Result<i32, Error> {
+    let path = repo_path(ctx.ws, cwd, file)?;
+    ops::set(ctx, &path, name, value)?;
+    println!(
+        "Set {} in `{}`, with a new data key.",
+        clean_line(name),
+        clean_line(&path)
+    );
+    Ok(0)
 }
 
 /// A path given on the command line (relative to the current directory) as
