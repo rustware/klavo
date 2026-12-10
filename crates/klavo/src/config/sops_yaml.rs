@@ -220,7 +220,7 @@ fn klavo_section(node: &Node) -> Result<Klavo, Error> {
                 None => None,
                 Some(text) => Some(crate::key::Salt::parse(&text).ok_or_else(|| {
                     err(format!(
-                        "{what}.salt isn't a Klavo salt (22 characters of base64url): delete that line, then {name} runs `klavo onboard` to list a new one"
+                        "{what}.salt isn't a Klavo salt (22 characters of base64url): put back that line as an earlier version of .sops.yaml has it (`git log -p -- .sops.yaml` shows them), which keeps {name}'s age key; if none has it, delete the line, then {name} runs `klavo onboard` to list a new one"
                     ))
                 })?),
             },
