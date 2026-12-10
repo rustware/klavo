@@ -1,95 +1,27 @@
+mod common;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use common::tui::{code, key, status_with, two_files};
+use crossterm::event::KeyCode;
 use klavo::Error;
 use klavo::cli::tui::app::{App, Input, Loaded, Request};
 use klavo::cli::tui::screen::{Guard, Term, event_loop};
-use klavo::config::{Group, Klavo, Machine, Person};
-use klavo::files::{FileState, SecretFile};
-use klavo::key::Salt;
-use klavo::ops::Status;
-use klavo::sops::format::Format;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
 
-fn person(name: &str) -> Person {
-    Person {
-        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
-        name: name.into(),
-        ssh: format!("ssh-ed25519 AAAA{name}"),
-        age: format!("age1{name}"),
-        proof: None,
-    }
-}
-
-fn file(path: &str, group: &str, state: FileState) -> SecretFile {
-    SecretFile {
-        path: path.into(),
-        format: Format::Yaml,
-        group: Some(group.into()),
-        recipients: Vec::new(),
-        state,
-    }
-}
-
-fn status() -> Status {
-    Status {
-        me: None,
-        machine: false,
-        klavo: Klavo {
-            version: 1,
-            people: vec![person("ana"), person("bob")],
-            machines: vec![Machine {
-                name: "ci".into(),
-                age: "age1ci".into(),
-            }],
-            groups: vec![
-                Group {
-                    name: "default".into(),
-                    paths: vec!["secrets/*".into()],
-                    members: vec!["ana".into(), "bob".into()],
-                },
-                Group {
-                    name: "production".into(),
-                    paths: vec!["prod/*".into()],
-                    members: vec!["bob".into(), "ci".into()],
-                },
-            ],
-        },
-        unproven: Vec::new(),
-        unmanaged_rules: 0,
-        files: vec![
-            file("secrets/a.yaml", "default", FileState::UpToDate),
-            file(
-                "secrets/b.yaml",
-                "production",
-                FileState::NeedsSync {
-                    rules_differ: false,
-                },
-            ),
-        ],
-    }
-}
-
 fn app() -> App {
-    App::new("repo".into(), "ana".into(), Loaded::Ready(status()), false)
-}
-
-fn code(code: KeyCode) -> Input {
-    Input::Key {
-        event: KeyEvent::new(code, KeyModifiers::NONE),
-        gap: Duration::from_millis(200),
-    }
-}
-
-fn key(c: char) -> Input {
-    code(KeyCode::Char(c))
+    App::new(
+        "repo".into(),
+        "ana".into(),
+        Loaded::Ready(status_with(&["ana", "bob"], two_files())),
+        false,
+    )
 }
 
 /// A test backend the loop draws to while the test still reads it.

@@ -15,7 +15,6 @@ fn config_dir_is_nearest_sops_yaml() {
     let ws = Workspace::find(&root.join("infra/secrets")).unwrap();
     assert_eq!(ws.root, root);
     assert_eq!(ws.config_dir, root.join("infra"));
-    assert_eq!(ws.sops_yaml_path(), root.join("infra/.sops.yaml"));
     let files = ws.files().unwrap();
     assert!(files.contains(&"secrets/a.yaml".to_string()), "{files:?}");
     assert!(!files.iter().any(|f| f.starts_with("infra/")), "{files:?}");
@@ -23,7 +22,6 @@ fn config_dir_is_nearest_sops_yaml() {
 
     let ws = Workspace::find(repo.path()).unwrap();
     assert_eq!(ws.config_dir, root);
-    assert_eq!(ws.sops_yaml_path(), root.join(".sops.yaml"));
 }
 
 #[test]

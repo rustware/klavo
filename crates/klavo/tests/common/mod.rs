@@ -9,6 +9,7 @@ pub mod http;
 pub mod repo;
 pub mod secrets;
 pub mod sops;
+pub mod tui;
 
 use std::path::PathBuf;
 
