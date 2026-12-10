@@ -59,7 +59,7 @@ klavo:
   version: 1
   people:
     ana: { ssh: "ssh-ed25519 AAAA…", age: age1…, salt: AAECAwQFBgcICQoLDA0ODw, proof: U1NIU0lH… }
-    ben: { ssh: "ssh-ed25519 AAAA…", age: age1…, salt: ZmVkY2JhOTg3NjU0MzI, proof: U1NIU0lH… }
+    ben: { ssh: "ssh-ed25519 AAAA…", age: age1…, salt: gUsih-l7NngTqcyLpFCa6w, proof: U1NIU0lH… }
   machines:
     ci: { age: age1… }
   groups:
@@ -75,7 +75,7 @@ creation_rules:
     age: age1…,age1…,age1…
 ```
 
-A person's `proof` is the base64 of an OpenSSH signature (`ssh-keygen -Y sign -n klavo.dev/age-binding`) of the line `klavo age key binding v1` followed by their age key. Because of it, a hand edit of someone's age key, or listing someone else's SSH key with another age key, is caught before Klavo encrypts for it: `klavo status` flags an entry whose proof is missing or doesn't match, `klavo sync` refuses to run while any person's proof is invalid, and `klavo set` and `klavo edit` (for new and existing files alike) refuse when a member of the file's group has an invalid proof. An entry without a salt counts the same way: it needs onboarding. The way out is the same each time: that person runs `klavo onboard` on the branch. If their entry isn't valid, `onboard` picks a fresh salt and lists a new age key, and then someone runs `klavo sync` to re-encrypt for it. `klavo run` only decrypts, so it doesn't check proofs. Machines have no SSH key and no proof.
+A person's `proof` is the base64 of an OpenSSH signature (`ssh-keygen -Y sign -n klavo.dev/age-binding`) of the line `klavo age key binding v1` followed by their age key. Because of it, a hand edit of someone's age key, or listing someone else's SSH key with another age key, is caught before Klavo encrypts for it: `klavo status` flags an entry whose proof is missing or doesn't match, `klavo sync` refuses to run while any person's proof is invalid, and `klavo set` and `klavo edit` (for new and existing files alike) refuse when a member of the file's group has an invalid proof. An entry without a salt counts the same way: it needs onboarding. The way out is the same each time: that person runs `klavo onboard` on the branch. If their entry isn't valid, `onboard` picks a fresh salt and lists a new age key, and then `klavo sync` on that branch re-encrypts the files for it. They can run it themselves: Klavo still reads the files with their previous age key, derived with the salt their entry had in git's history. `klavo run` only decrypts, so it doesn't check proofs. Machines have no SSH key and no proof.
 
 Generated rules come first so they take precedence. Rules Klavo didn't generate keep their place and content; `klavo status` shows them as "not managed by Klavo". After every change Klavo reads the file back and checks that only the intended thing changed; otherwise it writes nothing.
 

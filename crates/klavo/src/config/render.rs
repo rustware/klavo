@@ -19,10 +19,11 @@ fn quoted(s: &str) -> String {
     out
 }
 
-/// A proof as it is when it has the shape of one (base64 that starts with
-/// the armor's `SSHSIG` magic), which YAML reads back as the same text;
-/// anything else (a salt, too) quoted. Text like `true`, `null` or `123` is also base64,
-/// but plain YAML would read it as a bool, null or number.
+/// A value as it is when it has the shape of a proof (base64 that starts
+/// with the armor's `SSHSIG` magic), which YAML reads back as the same text;
+/// anything else quoted. A salt is quoted too, unless it happens to have
+/// that shape. Text like `true`, `null` or `123` is also base64, but plain
+/// YAML would read it as a bool, null or number.
 fn scalar(s: &str) -> String {
     let proof_like = s.starts_with("U1NIU0lH")
         && s.chars()
