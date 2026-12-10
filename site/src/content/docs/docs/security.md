@@ -11,19 +11,42 @@ Your secrets are encrypted in your repository by the official `sops` program (AE
 
 A person's age key never exists outside memory. It's derived from a signature by their SSH key, which stays in their password manager. Each derivation needs their approval: Touch ID, Windows Hello or a master password. Malware running as you can still ask for a signature, but it can't do it silently.
 
-Each entry in `.sops.yaml` has a salt that goes into the signed message, so your age key is specific to one repository. A signature of any other message (one asked of a forwarded agent for another repository, say) can't be turned into your age key here; only a signature of the message with this repository's salt can, and that takes your approval like any other. A leaked age key opens only the repositories whose `.sops.yaml` lists it. The salt isn't a secret, though: it sits in `.sops.yaml`, and software running as you can read it. It narrows what a leak gives away; it doesn't stop malware that can ask your password manager to sign. If an age key may have leaked, run `klavo onboard --new-key` for a new salt and a new age key: it re-encrypts the files your current age key reads for the new one, in the same commit, after you confirm who gains and loses access. It uses your current age key only to decrypt, and only if the salt in your entry gives the age key listed with it. Reviewing changes to `.sops.yaml` is still what guards the entries in it: an edit can put an old entry back.
+### What the salt does
+
+Your entry in `.sops.yaml` has a salt, and the salt goes into the message your SSH key signs. So:
+
+- Your age key is specific to one repository. A signature of any other message, such as one asked of a forwarded agent for another repository, can't be turned into your age key here.
+- Only a signature of the message with this repository's salt can, and that takes your approval like any other.
+- A leaked age key opens only the repositories whose `.sops.yaml` lists it.
+
+The salt isn't a secret. It sits in `.sops.yaml`, and software running as you can read it. It narrows what a leak gives away; it doesn't stop malware that can ask your password manager to sign. Reviewing changes to `.sops.yaml` is still what guards the entries in it: an edit can put an old entry back.
+
+If an age key or an SSH key may have leaked, see [Recovery](recovery.md#a-key-that-may-have-leaked).
+
+### How your age key is derived
+
+- Klavo asks the SSH agent for an Ed25519 signature in OpenSSH's signature format (as `ssh-keygen -Y sign` makes, SHA-512), in the namespace `klavo.dev/age-key`.
+- The signed message is `klavo age key v2`, a new line, and your salt exactly as `.sops.yaml` writes it (22 characters of unpadded base64url), with no new line at the end.
+- HKDF-SHA256 turns the 64 bytes of the Ed25519 signature into 32 bytes, with an empty HKDF salt and the info `klavo age key v2`.
+- Those 32 bytes are your age X25519 identity (`AGE-SECRET-KEY-1…`). Its public half is the `age1…` key in your entry.
+
+Your [proof](concepts.md#proofs) is a signature of another message, in another namespace:
+
+- The namespace is `klavo.dev/age-binding`, also SHA-512.
+- The message is `klavo age key binding v2`, your age key and your salt, each on its own line, with no new line at the end.
+- `.sops.yaml` stores it as one line of base64: the signature `ssh-keygen -Y sign` would print, without the armor lines.
 
 ## What Klavo trusts
 
 - **Whoever re-encrypts can decrypt.** `klavo sync` needs a key that can already read the files. So only someone who already has access can give it to someone else.
 - **A change to `.sops.yaml` is a request until it's merged.** Anyone can open a pull request adding themselves. Nothing happens until a person with access runs `klavo sync`.
 - **`sync`'s confirmation is the review.** It lists everyone who gains or loses access, per file, by name and key fingerprint, and needs an explicit `y`. Check the fingerprint with the person before you confirm.
-- **A person's SSH key vouches for their age key and salt.** Every person's entry in `.sops.yaml` carries a proof: their SSH key's signature of their age key and their salt. `sync` checks every proof before it encrypts anything, so a hand edit that swaps someone's age key or salt, or lists someone's real SSH key with another age key, is refused. The fingerprint you check therefore also covers the age key shown next to it.
+- **A person's SSH key vouches for their age key and salt.** `sync` checks every person's [proof](concepts.md#proofs) before it encrypts anything, so the fingerprint you check also covers the age key shown next to it.
 - **Klavo runs from your install, not from the repository.** You install it from crates.io, npm or GitHub Releases, so a pull request can't change the code that re-encrypts your files. Keep it that way: run a global install (`npm i -g klavo`, `cargo install klavo` or a release binary). Inside a repository whose `package.json` lists `klavo`, `npx klavo` runs the version that repository pins, which a pull request can change.
 
 ## Rules that are always on
 
-- **Klavo never prints a secret value or a private key.** The two exceptions: `klavo machine add` prints a new machine's private key once, and `klavo key show` prints your *public* key. Values you type are hidden.
+- **Klavo never prints a secret value or a private key.** The one exception: `klavo machine add` prints a new machine's private key once. Values you type are hidden.
 - **Data keys rotate automatically** whenever someone loses access to a file or its rules change, and every time you `set` or `edit` it. A `sync` that only adds people keeps every value line unchanged.
 - **Secrets are never rotated for you.** After someone leaves, Klavo lists what they could read so your team can decide.
 - **A file's own settings aren't trusted.** Before writing a file, Klavo checks that the encryption settings stored in it match its group's rule. A file claiming `unencrypted_suffix: _TOKEN` would otherwise store a new `API_TOKEN` in plain text.
@@ -33,7 +56,7 @@ Each entry in `.sops.yaml` has a salt that goes into the signed message, so your
 
 ## The `sops` program
 
-Klavo does no encryption of its own: it runs the official `sops` release. That release is pinned by version and SHA-256 inside Klavo. The first command that needs it downloads it from GitHub, once, into `~/.klavo/sops/<version>/` (`%USERPROFILE%\.klavo\sops\<version>\` on Windows), and checks it against the pinned hash before it is ever run.
+Klavo does no encryption of its own: it runs the official `sops` release. That release is pinned by version and SHA-256 inside Klavo. The first command that needs it downloads it from GitHub, once, and checks it against the pinned hash before it is ever run. The version, size and folder are in [The `sops` download](commands.md#the-sops-download).
 
 - **`sops` runs in a cleared environment with an empty home folder.** Your `SOPS_*` settings, `~/.config/sops` and the keys in `~/.ssh` are ignored.
 - **The key goes only in `SOPS_AGE_KEY`, and only for that one call.** Another program running as you could read it there while `sops` runs. That is the same exposure as your SSH agent socket.
@@ -41,7 +64,7 @@ Klavo does no encryption of its own: it runs the official `sops` release. That r
 - **`sops`'s own messages are never shown.** Some of them quote the value they failed on. Klavo says what failed in its own words: which file, what `sops` was asked to do, and its exit status.
 - **Klavo checks what `sops` returns** (the recipients and the rules) before it writes anything, and writes the files atomically itself.
 - **Files that also list KMS, PGP, Vault, Azure, GCP, HuaweiCloud or an unknown key type are never handed to `sops`.** Klavo reads a file's key list itself, before `sops` sees the file: key names in any letter case, and a key that any copy lists counts, even if another copy is empty. In an INI file only the section named exactly `[sops]` holds keys, and Klavo reads only plain lines: comments, section headers, and `key = value` lines that end on their line. It refuses any INI file with syntax it can't read exactly as `sops` does: a value that may span lines (an unclosed `"""` or backtick, or a line ending in `\`), a quoted key, a line without `=` or `:`, or a `[sops]` header with more on its line.
-- **`KLAVO_SOPS` and `KLAVO_SOPS_MIRROR`.** `KLAVO_SOPS=<path>` makes Klavo use your own `sops` (3.13.2 or newer) instead. `KLAVO_SOPS_MIRROR` gets the release from a mirror, or from a folder you downloaded it into; either way the file is checked against the pinned hash before it's installed. See [Environment variables](commands.md#environment-variables).
+- **`KLAVO_SOPS` and `KLAVO_SOPS_MIRROR`.** `KLAVO_SOPS=<path>` makes Klavo use your own `sops` instead. `KLAVO_SOPS_MIRROR` gets the release from a mirror, or from a folder you downloaded it into; either way the file is checked against the pinned hash before it's installed. See [Environment variables](commands.md#environment-variables).
 
 ## Keep your SSH agent to yourself
 

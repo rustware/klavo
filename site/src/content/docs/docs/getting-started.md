@@ -5,6 +5,9 @@ description: Install Klavo, set up a key, and encrypt your first secret in about
 
 This page takes you from nothing to an encrypted secret your app can use. It takes about five minutes.
 
+> [!NOTE]
+> Klavo isn't released yet. These docs describe version 0.1.
+
 ## Install
 
 Pick one:
@@ -14,7 +17,7 @@ npm i -g klavo        # or run it once with: npx klavo
 cargo install klavo   # builds from source
 ```
 
-Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://github.com/rustware/klavo/releases), with checksums. Klavo is a single program: you don't need to install `sops` or `age`. The first command that needs `sops` downloads the official release once (about 50 MB), checks it against a hash built into Klavo, and keeps it in `~/.klavo/sops/`.
+Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://github.com/rustware/klavo/releases), with checksums. Klavo is a single program: you don't need to install `sops` or `age`. The first command that needs `sops` downloads the official release once, checks it against a hash built into Klavo, and keeps it in `~/.klavo/sops/` (see [The `sops` download](commands.md#the-sops-download)).
 
 ## Set up a key in your password manager
 
@@ -38,12 +41,12 @@ In the root of your repository:
 klavo init
 ```
 
-This creates:
+In a repository without a `.sops.yaml`, this creates:
 
 - `.sops.yaml`, with a group named `default` that covers `secrets/**`, and you as its only member.
 - `secrets/README.md`, a short note for your teammates on how secrets work in this repo.
 
-Klavo asks your password manager for approval three times: once to derive your key, once to check that your password manager signs the same way every time, and once to sign the proof that your SSH key vouches for your age key and salt (see [How Klavo works](concepts.md#your-key)).
+Klavo asks your password manager for approval three times: once to derive your key, once to check that your password manager signs the same way every time, and once to sign the proof that your SSH key vouches for your age key and salt (see [Proofs](concepts.md#proofs)).
 
 Like every command that changes who can read what, `init` creates a branch, commits, pushes it, and prints a link to open a pull request. Merge it. (If you'd rather commit yourself, add `--no-commit`.)
 

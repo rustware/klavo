@@ -17,29 +17,52 @@ Ed25519 signatures are the same through any agent, so the same key and the same 
 2. Load it into OpenSSH's agent: `ssh-add ~/.ssh/klavo`.
 3. Run `klavo key show`. It prints the same age public key as before.
 
-To see what Klavo has the agent sign, put your salt (the `salt:` line of your entry) in the message yourself: `printf 'klavo age key v2\n<salt>' > msg`, then `ssh-keygen -Y sign -f ~/.ssh/klavo -n klavo.dev/age-key msg`. Klavo asks the agent to sign that same message and calculates your age key from the signature, so use `klavo key show` rather than doing it by hand.
+What Klavo has the agent sign, and how it turns the signature into your age key, is in [How your age key is derived](security.md#how-your-age-key-is-derived).
 
 Delete the exported file when you're done: as long as it exists, the key is on your disk without your password manager's protection.
 
 ## Switching password managers
 
-Move the same SSH key to the new password manager (export it from the old one, import it into the new one) and you keep the same age key, because the salt stays in the repository. If you create a new key instead, onboard again with it: run `klavo onboard`, which replaces your key in `.sops.yaml`, and have a teammate run `klavo sync` on your branch.
+Move the same SSH key to the new password manager (export it from the old one, import it into the new one) and you keep the same age key, because the salt stays in the repository. If you create a new key instead, onboard again with it: run `klavo onboard --name <your listed name>`, which replaces your keys in `.sops.yaml`, and have a teammate run `klavo sync` on your branch. Klavo finds your entry by your SSH key, so with a new key it needs the name. (If you're the only person in a group, add a teammate to it first; see [A lost SSH key](#a-lost-ssh-key).)
 
 ## A lost SSH key
 
-If the key is gone for good, the age key derived from it is gone too. A teammate replaces you:
+If the key is gone for good, the age key derived from it is gone too. Onboard again with a new key, and a teammate gives it access:
 
-1. You create a new key and run `klavo onboard`. It replaces your old key in `.sops.yaml` on a new branch.
+1. You create a new key and run `klavo onboard --name <your listed name>`. It replaces your old keys in `.sops.yaml` on a new branch, and warns that it replaced them.
 2. A teammate runs `klavo sync` on that branch and checks the new fingerprint with you.
 
 If you were the only person in a group, nobody can decrypt that group's files any more. Keep at least two people in every group that matters.
 
 ## A key that may have leaked
 
-If someone else may have your SSH key, or a machine's age key leaked from CI:
+What to do depends on which key it was. In every case, the old key could read the current values of every file it was a recipient of, so decide with your team which secrets to rotate at the provider.
 
-1. Remove it: `klavo remove <name>`, or for a person, onboard again with a new key.
-2. Run `klavo sync`. Every file the old key could read gets a new data key.
-3. Look at the list `remove` printed and decide which secrets to rotate at the provider. The old key could read their current values.
+### Your age key
 
-For a machine, add a new key first (`klavo machine add <name>-2 -g <group>`), update your CI secret, then remove the old machine.
+Someone may have your age key, but not your SSH key. Run:
+
+```sh
+klavo onboard --new-key
+```
+
+It picks a new salt, so you get a new age key from the same SSH key. In the same run it re-encrypts the files your current age key reads for the new one, after you confirm who gains and loses access. Those files get new data keys. Merge the pull request.
+
+### Your SSH key
+
+Someone may have your SSH key. With it and your salt, which isn't secret, they can derive your age key. If you're the only person in a group, add a teammate to it first, or nobody can re-encrypt its files for your new key.
+
+1. Create a new SSH key and run `klavo onboard --name <your listed name>`. It replaces your keys in `.sops.yaml` on a new branch.
+2. A teammate runs `klavo sync` on that branch and checks the new fingerprint with you. Your old key loses access and the files get new data keys.
+3. Merge the pull request.
+
+Once it's merged, delete the old SSH key from your password manager.
+
+### A machine's key
+
+For example, a machine's age key leaked from CI:
+
+1. Add a new key: `klavo machine add <name>-2 -g <group>`. Run `klavo sync` on its branch and merge it.
+2. Update your CI secret to the new key.
+3. Remove the old machine: `klavo remove <name>`. It lists the secrets the machine could read.
+4. Run `klavo sync` on that branch, so every file the old key could read gets a new data key, and merge it.

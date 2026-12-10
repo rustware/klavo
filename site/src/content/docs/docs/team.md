@@ -38,9 +38,9 @@ ben (ssh-ed25519 SHA256:x4Tq…9fA → age1qz8…7lw) gains access
 Re-encrypt 2 files? [y/N]
 ```
 
-**This confirmation is the security review.** Check that the name and keys are the ones Ben gave you (Ben sees his fingerprint with `klavo key list` and his age key with `klavo key show`), and that the files are the ones Ben should read. Only an explicit `y` continues.
+**This confirmation is the security review.** Check that the name and keys are the ones Ben gave you (Ben sees their fingerprint with `klavo key list` and their age key with `klavo key show`), and that the files are the ones Ben should read. Only an explicit `y` continues.
 
-Every person's entry in `.sops.yaml` carries a salt (which makes their age key specific to this repository) and a proof: their SSH key's signature of their age key and salt, which only their password manager can make. `sync` checks every proof before it shows anything. If an entry was edited by hand, for example to put another age key next to someone's SSH key, its proof no longer matches, and `sync` refuses, naming the person. Ask them to run `klavo onboard` on that branch: it lists a new age key for them, and re-encrypts the files for it if their entry's salt still gives the age key it lists. `sync` on that branch then goes through and re-encrypts the rest.
+`sync` checks every person's [proof](concepts.md#proofs) before it shows anything, and refuses, naming the person, if an entry was edited by hand.
 
 Because Ana is on a branch other than the default one, `sync` commits the re-encrypted files on **that** branch and pushes it. The pull request now holds both the membership change and the re-encrypted files.
 
@@ -56,7 +56,7 @@ If the newcomer can't push yet, they run:
 klavo whoami
 ```
 
-which prints one line, like `ben ssh-ed25519 AAAA… age1… AAECAwQFBgcICQoLDA0ODw U1NIU0lH…`, to send to a teammate. The next to last part is Ben's salt and the last is Ben's proof that his SSH key vouches for his age key and salt. The teammate runs:
+which prints one line, like `ben ssh-ed25519 AAAA… age1… AAECAwQFBgcICQoLDA0ODw U1NIU0lH…`, to send to a teammate. The next to last part is Ben's salt and the last is Ben's proof that their SSH key vouches for their age key and salt. The teammate runs:
 
 ```sh
 klavo add 'ben ssh-ed25519 AAAA… age1… AAECAwQFBgcICQoLDA0ODw U1NIU0lH…' -g staging
@@ -88,7 +88,7 @@ klavo sync
 
 `remove` takes Ben out of every group and lists every secret Ben could read. `sync` gives each of those files a **new data key**, so Ben's old key can't read the new versions. Klavo recognizes Ben's key from the history of `.sops.yaml`, so `sync` still finds those files after Ben is gone, and its confirmation shows `ben (former member age1…) loses access`.
 
-When someone replaces their key with `klavo onboard`, the confirmation shows `ben's previous key (age1…) loses access` instead, and those files get new data keys too.
+When someone replaces their key with `klavo onboard`, the confirmation (onboard's, or sync's) shows `ben's previous key (age1…) loses access` instead, and those files get new data keys too.
 
 Ben may still have copies of what they could read before. Klavo doesn't change your secrets for you: use the list to decide, with your team, which passwords and tokens to rotate at the provider.
 

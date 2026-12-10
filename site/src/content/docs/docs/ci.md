@@ -21,7 +21,7 @@ AGE-SECRET-KEY-1…
 Store it as a secret in your CI (for example a GitHub Actions secret) and expose it to Klavo as KLAVO_AGE_KEY.
 ```
 
-Store it right away as a secret in your CI system, then merge the pull request and run `klavo sync` so the staging files are encrypted for the new machine. Klavo doesn't keep a copy; if you lose it, add a new machine key and remove the old one.
+Store it right away as a secret in your CI system. Then, still on the branch `machine add` created, run `klavo sync` so the staging files are encrypted for the new machine, and merge the pull request. Klavo doesn't keep a copy; if you lose it, add a new machine key and remove the old one.
 
 To add a key that already exists, for example one your cluster generated, pass its public half:
 
@@ -31,7 +31,7 @@ klavo machine add cluster-staging --age age1… -g staging
 
 ## Use the key in CI
 
-Klavo reads the machine key from `KLAVO_AGE_KEY`. When it's set, Klavo uses only that key and never contacts an SSH agent. (`SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` work too, so the same secret serves `sops`-based tools. Klavo also decrypts with them on a laptop, next to your own key; where no SSH agent holds a key of yours, as in CI, they work like `KLAVO_AGE_KEY`.) A GitHub Actions job:
+Klavo reads the machine key from `KLAVO_AGE_KEY`. When it's set, Klavo uses only that key and never contacts an SSH agent. A GitHub Actions job:
 
 ```yaml
 jobs:
@@ -45,7 +45,16 @@ jobs:
           KLAVO_AGE_KEY: ${{ secrets.KLAVO_AGE_KEY }}
 ```
 
-The first `klavo` command in a fresh runner that needs `sops` downloads it: about 50 MB, checked against a hash pinned in Klavo. On a runner without network access, cache `~/.klavo` between runs, or put the release file in a folder on the runner and set `KLAVO_SOPS_MIRROR` to that folder's full path: Klavo checks the file against the pinned hash and installs it. You can also install `sops` 3.13.2 or newer yourself and point `KLAVO_SOPS` at it. `KLAVO_SOPS_MIRROR` can also be the URL of your own mirror. See [Environment variables](commands.md#environment-variables).
+`SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` work too, so the same secret serves `sops`-based tools. Klavo also decrypts with them on a laptop, next to your own key; where no SSH agent holds a key of yours, as in CI, they work like `KLAVO_AGE_KEY`.
+
+The first `klavo` command in a fresh runner that needs `sops` downloads it, checked against a hash pinned in Klavo (see [The `sops` download](commands.md#the-sops-download) for the version and size). To skip that download on every run, or to work without network access, pick one:
+
+- Cache `~/.klavo` between runs.
+- Put the release file in a folder on the runner and set `KLAVO_SOPS_MIRROR` to that folder's full path. Klavo checks the file against the pinned hash and installs it.
+- Set `KLAVO_SOPS_MIRROR` to the URL of your own mirror.
+- Install `sops` yourself and point `KLAVO_SOPS` at it.
+
+See [Environment variables](commands.md#environment-variables).
 
 Give each environment its own machine and group: a CI key that can read staging secrets shouldn't be able to read production ones.
 
