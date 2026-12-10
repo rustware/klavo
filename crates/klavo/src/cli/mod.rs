@@ -70,6 +70,9 @@ pub(crate) enum Cmd {
         /// The name your team sees you by
         #[arg(long)]
         name: Option<String>,
+        /// Pick a new salt, which gives you a new age key (for example after it leaked)
+        #[arg(long)]
+        new_key: bool,
         #[command(flatten)]
         commit: NoCommit,
     },
@@ -372,12 +375,14 @@ pub(crate) fn dispatch(
         Cmd::Onboard {
             groups,
             name,
+            new_key,
             commit,
         } => finish(render::changed(&ops::onboard(
             ctx,
             &groups.groups,
             name.as_deref(),
             commit.no_commit,
+            new_key,
         )?)),
         Cmd::Whoami { name } => {
             println!(

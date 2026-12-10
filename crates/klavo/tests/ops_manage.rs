@@ -35,9 +35,10 @@ fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, Spy) {
 fn person(name: &str, seed: u8) -> Person {
     let key = seeded_key(seed);
     let (mut a, _) = agent_with(vec![key.clone()]);
-    let derived = derive(&mut a, &agent_key(&key)).unwrap();
+    let salt = Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap();
+    let derived = derive(&mut a, &agent_key(&key), &salt).unwrap();
     Person {
-        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
+        salt: Some(salt),
         name: name.into(),
         proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,

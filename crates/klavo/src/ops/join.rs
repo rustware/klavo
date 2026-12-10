@@ -144,8 +144,9 @@ pub fn parse_whoami(line: &str) -> Result<WhoAmI, Error> {
     })
 }
 
-/// The salt for your entry: the listed one when it is yours, proven and
-/// the key is not new, otherwise a fresh one.
+/// The salt for your entry: the listed one when the entry has your SSH key,
+/// a valid proof and you don't want a new key, otherwise a fresh one. A salt
+/// is never taken from an entry Klavo can't tell you made.
 pub(crate) fn chosen_salt(listed: Option<&Person>, ssh: &str, new_key: bool) -> Salt {
     listed
         .filter(|p| p.ssh == ssh && p.proven() && !new_key)
@@ -153,16 +154,30 @@ pub(crate) fn chosen_salt(listed: Option<&Person>, ssh: &str, new_key: bool) -> 
         .unwrap_or_else(Salt::generate)
 }
 
-/// Who you are: your listed name (or one made from your user name), keys
-/// and proof. Two approvals.
+/// Whether `salt` is the one `listed` has, so a key derived with it must be
+/// the listed one.
+fn keeps_listed_salt(listed: Option<&Person>, salt: &Salt) -> bool {
+    listed.is_some_and(|p| p.salt.as_ref() == Some(salt))
+}
+
+/// Who you are: your listed name (or one made from your user name), keys,
+/// salt and proof. Without a valid entry of yours, each run picks a new salt
+/// and so prints another age key. Two approvals.
 pub fn whoami(ctx: &mut Ctx, name: Option<&str>) -> Result<WhoAmI, Error> {
     let people = optional_people(ctx)?;
     let me = resolve_me(ctx, &people)?;
-    let derived = ctx.unlock.derive(&me, &people, false)?;
-    let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
     let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
+    let ssh = me.key.key.public_line();
     let listed = people.iter().find(|p| p.name == name);
     let salt = chosen_salt(listed, &ssh, false);
+    // With the listed salt, the key must be the listed one.
+    let check: &[Person] = if keeps_listed_salt(listed, &salt) {
+        &people
+    } else {
+        &[]
+    };
+    let derived = ctx.unlock.derive(&me, &salt, check, false)?;
+    let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
     let proof = ctx.unlock.proof(&me, &age)?;
     Ok(WhoAmI {
         name,
@@ -213,8 +228,12 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
     ensure_clean(ctx, &paths, no_commit)?;
 
     let me = resolve_me(ctx, &[])?;
-    let derived = ctx.unlock.derive(&me, &[], true)?;
-    let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
+    let derived = ctx.unlock.derive(&me, &Salt::generate(), &[], true)?;
+    let (ssh, age, salt) = (
+        derived.ssh.clone(),
+        derived.recipient.clone(),
+        derived.salt.clone(),
+    );
     let name = pick_name(name, None, user_name().as_deref())?;
     let proof = ctx.unlock.proof(&me, &age)?;
 
@@ -223,7 +242,7 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
         name: name.clone(),
         ssh,
         age,
-        salt: Some(Salt::generate()),
+        salt: Some(salt),
         proof: Some(proof),
     })?;
     let mut files = Vec::new();
@@ -254,24 +273,67 @@ pub fn init(ctx: &mut Ctx, name: Option<&str>, no_commit: bool) -> Result<Change
     write_and_publish(ctx, meta, files, summary)
 }
 
-/// Adds you (or updates your keys, or signs your entry again) and puts you
-/// in `groups`. Three approvals: two to derive your age key, one to sign
-/// your entry.
+/// What `onboard` does to your entry.
+enum Entry {
+    /// It is valid and gives the age key it lists: left as it is.
+    Kept,
+    /// It gets these keys, salt and proof (or is added with them).
+    Write {
+        ssh: String,
+        age: String,
+        salt: Salt,
+        proof: String,
+    },
+}
+
+/// Adds you, or lists a new salt and age key for you, and puts you in
+/// `groups`. An entry that is valid and gives the age key it lists is kept,
+/// unless `new_key` asks for a new salt. Three approvals: two to derive your
+/// age key, one to sign your entry; two more when a valid entry's salt gives
+/// another age key than the one it lists.
 pub fn onboard(
     ctx: &mut Ctx,
     groups: &[String],
     name: Option<&str>,
     no_commit: bool,
+    new_key: bool,
 ) -> Result<Changed, Error> {
     let people = current_klavo(ctx)?.people;
     ensure_clean(ctx, &[SOPS_YAML.to_string()], no_commit)?;
     let me = resolve_me(ctx, &people)?;
+    let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
+    let ssh = me.key.key.public_line();
+    let listed = people.iter().find(|p| p.name == name);
+    let salt = chosen_salt(listed, &ssh, new_key);
+    let kept = keeps_listed_salt(listed, &salt);
     // Not checked against your listed keys: onboarding is how a wrong
     // listing is put right.
-    let derived = ctx.unlock.derive(&me, &[], true)?;
-    let (ssh, age) = (derived.ssh.clone(), derived.recipient.clone());
-    let name = pick_name(name, me.name.as_deref(), user_name().as_deref())?;
-    let proof = ctx.unlock.proof(&me, &age)?;
+    let derived = ctx.unlock.derive(&me, &salt, &[], true)?;
+    let unchanged =
+        kept && listed.is_some_and(|p| p.ssh == derived.ssh && p.age == derived.recipient);
+    let entry = if unchanged {
+        Entry::Kept
+    } else {
+        // A valid entry whose salt gives another age key was edited (the
+        // proof doesn't cover the salt): it gets a new salt too.
+        let derived = if kept {
+            ctx.unlock.derive(&me, &Salt::generate(), &[], true)?
+        } else {
+            derived
+        };
+        let (ssh, age, salt) = (
+            derived.ssh.clone(),
+            derived.recipient.clone(),
+            derived.salt.clone(),
+        );
+        let proof = ctx.unlock.proof(&me, &age)?;
+        Entry::Write {
+            ssh,
+            age,
+            salt,
+            proof,
+        }
+    };
     let meta = ChangeMeta {
         action: "onboard".into(),
         name: name.clone(),
@@ -279,10 +341,8 @@ pub fn onboard(
         no_commit,
     };
     change_config(ctx, meta, |klavo| {
-        let listed = klavo.people.iter().find(|p| p.name == name).cloned();
-        let salt = chosen_salt(listed.as_ref(), &ssh, false);
-        let what = match listed {
-            Some(p) if p.ssh == ssh && p.age == age && p.proven() => {
+        let what = match entry {
+            Entry::Kept => {
                 if groups.is_empty() {
                     return Err(Error::NothingToDo {
                         what: format!(
@@ -292,36 +352,25 @@ pub fn onboard(
                 }
                 format!("{name} was already listed")
             }
-            // Same keys, but no valid proof: the entry is signed again.
-            Some(p) if p.ssh == ssh && p.age == age => {
-                klavo.set_person_keys(
-                    &name,
-                    ssh.clone(),
-                    age.clone(),
-                    salt.clone(),
-                    Some(proof.clone()),
-                )?;
-                format!("signed {name}'s entry again")
-            }
-            Some(_) => {
-                klavo.set_person_keys(
-                    &name,
-                    ssh.clone(),
-                    age.clone(),
-                    salt.clone(),
-                    Some(proof.clone()),
-                )?;
-                format!("replaced {name}'s keys")
-            }
-            None => {
-                klavo.add_person(Person {
-                    name: name.clone(),
-                    ssh: ssh.clone(),
-                    age: age.clone(),
-                    salt: Some(salt.clone()),
-                    proof: Some(proof.clone()),
-                })?;
-                format!("added {name}")
+            Entry::Write {
+                ssh,
+                age,
+                salt,
+                proof,
+            } => {
+                if klavo.people.iter().any(|p| p.name == name) {
+                    klavo.set_person_keys(&name, ssh, age, salt, Some(proof))?;
+                    format!("replaced {name}'s keys")
+                } else {
+                    klavo.add_person(Person {
+                        name: name.clone(),
+                        ssh,
+                        age,
+                        salt: Some(salt),
+                        proof: Some(proof),
+                    })?;
+                    format!("added {name}")
+                }
             }
         };
         grant_all(klavo, &name, groups)?;
@@ -402,20 +451,41 @@ pub fn key_list(ctx: &mut Ctx) -> Result<KeyList, Error> {
     })
 }
 
-/// Signs twice and checks that the agent gives the same answer. Two approvals.
+/// The entry `.sops.yaml` lists for your SSH key, if any.
+fn my_entry<'p>(me: &Me, people: &'p [Person]) -> Option<&'p Person> {
+    me.name
+        .as_ref()
+        .and_then(|n| people.iter().find(|p| &p.name == n))
+}
+
+/// Signs twice and checks that the agent gives the same answer: with your
+/// entry's salt (and the age key must be the listed one), or, when there is
+/// none, a new salt, since only the two signatures are compared. Two
+/// approvals.
 pub fn key_check(ctx: &mut Ctx) -> Result<(), Error> {
     let people = optional_people(ctx)?;
     let me = resolve_me(ctx, &people)?;
-    ctx.unlock.derive(&me, &people, true)?;
+    match my_entry(&me, &people).and_then(|p| p.salt.clone()) {
+        Some(salt) => ctx.unlock.derive(&me, &salt, &people, true)?,
+        None => ctx.unlock.derive(&me, &Salt::generate(), &[], true)?,
+    };
     Ok(())
 }
 
-/// Your age public key, checked against `.sops.yaml` if you're listed. One
-/// approval.
+/// Your age public key: derived with your entry's salt and checked against
+/// the age key it lists. One approval.
 pub fn key_show(ctx: &mut Ctx) -> Result<String, Error> {
     let people = optional_people(ctx)?;
     let me = resolve_me(ctx, &people)?;
-    Ok(ctx.unlock.derive(&me, &people, false)?.recipient.clone())
+    let entry = my_entry(&me, &people).ok_or(Error::NotListedHere)?;
+    let salt = entry.salt.clone().ok_or_else(|| Error::NoSalt {
+        name: clean_line(&entry.name).into_owned(),
+    })?;
+    Ok(ctx
+        .unlock
+        .derive(&me, &salt, &people, false)?
+        .recipient
+        .clone())
 }
 
 #[cfg(test)]
@@ -433,6 +503,77 @@ mod tests {
         assert_eq!(name("true"), None);
         assert_eq!(name(&"x".repeat(33)), None);
         assert_eq!(default_name_from(None), None);
+    }
+
+    const TEST_SALT: &str = "AAECAwQFBgcICQoLDA0ODw";
+
+    fn ssh_of(seed: u8) -> (ssh_key::PrivateKey, String) {
+        let pair = ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]);
+        let key = ssh_key::PrivateKey::new(pair.into(), "").unwrap();
+        let line = crate::agent::AgentKey {
+            blob: key.public_key().to_bytes().unwrap(),
+            comment: String::new(),
+        }
+        .public_line();
+        (key, line)
+    }
+
+    /// Ana with key 1, the test salt, some age key and, with `proven`, a
+    /// valid proof for it.
+    fn ana(proven: bool) -> Person {
+        let (key, ssh) = ssh_of(1);
+        let age = age::x25519::Identity::generate().to_public().to_string();
+        let proof = proven.then(|| {
+            let msg = format!("klavo age key binding v1\n{age}");
+            ssh_key::SshSig::sign(
+                &key,
+                crate::key::PROOF_NAMESPACE,
+                ssh_key::HashAlg::Sha512,
+                msg.as_bytes(),
+            )
+            .unwrap()
+            .to_pem(ssh_key::LineEnding::LF)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with("-----"))
+            .collect()
+        });
+        let p = Person {
+            name: "ana".into(),
+            ssh,
+            age,
+            salt: Salt::parse(TEST_SALT),
+            proof,
+        };
+        assert_eq!(p.proven(), proven);
+        p
+    }
+
+    #[test]
+    fn chosen_salt_keeps_only_a_valid_entry_of_yours() {
+        let test = Salt::parse(TEST_SALT).unwrap();
+        let proven = ana(true);
+        let ssh = proven.ssh.clone();
+        assert_eq!(chosen_salt(Some(&proven), &ssh, false), test);
+
+        let fresh = |listed: Option<&Person>, ssh: &str, new_key: bool| {
+            let one = chosen_salt(listed, ssh, new_key);
+            let two = chosen_salt(listed, ssh, new_key);
+            assert_ne!(one, test);
+            assert_ne!(one, two, "each fresh salt is new");
+        };
+        // A new key was asked for.
+        fresh(Some(&proven), &ssh, true);
+        // Another SSH key's entry.
+        fresh(Some(&proven), &ssh_of(2).1, false);
+        // No valid proof.
+        fresh(Some(&ana(false)), &ssh, false);
+        // No salt.
+        let mut no_salt = proven.clone();
+        no_salt.salt = None;
+        fresh(Some(&no_salt), &ssh, false);
+        // Not listed.
+        fresh(None, &ssh, false);
     }
 
     #[test]

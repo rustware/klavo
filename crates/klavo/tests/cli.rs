@@ -1180,9 +1180,20 @@ fn missing_proof_makes_status_exit_3_and_sync_refuse() {
     });
     let out = fx.klavo(&["status"]);
     assert_eq!(out.code, 3, "{}", out.all());
-    assert!(out.stdout.contains("needs attention"), "{}", out.stdout);
-    assert!(out.stdout.contains("ana"), "{}", out.stdout);
-    assert!(out.stdout.contains("klavo onboard"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains(
+            "  needs attention: ana: no salt, or no valid proof that the SSH key vouches for the age key\n"
+        ),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(
+            "Ask ana to run `klavo onboard` on this branch, which lists a new age key for them; until then `klavo sync` refuses.\n"
+        ),
+        "{}",
+        out.stdout
+    );
 
     let g = fx.klavo(&["grant", "bob", "staging"]);
     assert_eq!(g.code, 0, "{}", g.all());
@@ -1421,4 +1432,19 @@ fn sign_line_names_the_agent_cleanly() {
     assert!(line.contains("Approve Klavo's signature request in your password manager"));
     assert!(line.contains("1Password at /tmp/a"));
     assert!(!line.contains('\x1b'));
+}
+
+#[test]
+fn onboard_help_offers_a_new_key() {
+    let fx = Fx::new();
+    let out = fx.klavo(&["onboard", "--help"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.stdout.contains("--new-key"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains(
+            "Pick a new salt, which gives you a new age key (for example after it leaked)"
+        ),
+        "{}",
+        out.stdout
+    );
 }

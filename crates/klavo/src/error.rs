@@ -50,6 +50,18 @@ pub enum Error {
         "the age key your SSH key gives isn't the one .sops.yaml lists for {name}, so .sops.yaml was changed by hand: run `klavo onboard` to list the right key"
     )]
     KeyMismatch { name: String },
+    /// A listed person's entry has no salt, so their age key can't be
+    /// derived.
+    #[error(
+        "{name}'s entry in .sops.yaml has no salt, so their age key can't be derived: {name} runs `klavo onboard` on this branch, which lists a new age key for them"
+    )]
+    NoSalt { name: String },
+    /// Your SSH key isn't listed, so there is no salt to derive your age key
+    /// with.
+    #[error(
+        "your age key here depends on the salt in your entry, and this .sops.yaml doesn't list your SSH key: run `klavo onboard`, or `klavo whoami` for a teammate to add you"
+    )]
+    NotListedHere,
     /// A line that should be an age secret key isn't one.
     #[error(
         "{origin}, line {line}: not an age secret key (AGE-SECRET-KEY-1…): fix or remove that line, then run the command again"
@@ -216,8 +228,8 @@ pub enum Error {
         "that isn't a line `klavo whoami` prints ({reason}): ask them to run `klavo whoami` and send you the whole line"
     )]
     BadWhoami { reason: String },
-    /// People whose entry in `.sops.yaml` has no valid proof that their SSH
-    /// key vouches for their age key: missing, or the entry was edited.
+    /// People whose entry in `.sops.yaml` has no salt, or no valid proof
+    /// that their SSH key vouches for their age key.
     #[error("{}", unproven_text(.names))]
     Unproven { names: Vec<String> },
     /// `sync` stopped before re-encrypting every file. The files it wrote
@@ -407,7 +419,7 @@ fn unproven_text(names: &[String]) -> String {
         ),
     };
     format!(
-        "{whose} in .sops.yaml {has} no valid proof that the SSH key vouches for the age key (it is missing, or the entry was edited by hand), so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which signs the entry again, then run your command again"
+        "{whose} in .sops.yaml {has} no salt, or no valid proof that the SSH key vouches for the age key, so Klavo won't encrypt until that is fixed: ask {who} to run `klavo onboard` on this branch, which lists a new age key for them, then run your command again"
     )
 }
 

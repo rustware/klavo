@@ -45,9 +45,10 @@ fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, Spy) {
 fn person(name: &str, seed: u8) -> (Person, Identity) {
     let key = seeded_key(seed);
     let (mut a, _) = agent_with(vec![key.clone()]);
-    let derived = derive(&mut a, &agent_key(&key)).unwrap();
+    let salt = Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap();
+    let derived = derive(&mut a, &agent_key(&key), &salt).unwrap();
     let person = Person {
-        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
+        salt: Some(salt),
         name: name.into(),
         proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,
@@ -1110,14 +1111,21 @@ fn hand_edited_age_key_is_refused() {
     // Refused before anything is decrypted.
     assert_eq!(calls.lock().unwrap().sign, 0);
 
-    // The way out works: ben lists the key his SSH key gives again.
+    // The way out works: ben lists a new salt and the age key it gives,
+    // and the file is re-encrypted for that key instead of his old one.
     let (mut bens, _) = unlock_as(2);
     run(&fx.repo, &mut bens, |ctx| {
-        ops::onboard(ctx, &[], None, false)
+        ops::onboard(ctx, &[], None, false, false)
     })
     .unwrap();
+    let listed = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let ben = listed.klavo().unwrap().people[1].clone();
+    assert_eq!(ben.name, "ben");
+    assert!(ben.proven(), "{ben:?}");
     let p = plan(&fx, &mut unlock);
-    assert!(p.files.is_empty(), "{p:?}");
+    assert_eq!(p.files.len(), 1, "{p:?}");
+    assert_eq!(p.files[0].gains, [ben_access(2, &ben.age)]);
+    assert_eq!(p.files[0].loses, [ben_access(2, &fx.ben.age)]);
 }
 
 #[test]
@@ -1165,7 +1173,7 @@ fn wrong_first_listing_is_fixed_by_onboarding() {
     let sops = SopsYaml::parse(&sops_yaml(&fx.klavo(&["ana", "ben"]), &[])).unwrap();
     let mut k = sops.klavo().unwrap().clone();
     let ben = k.people.iter_mut().find(|p| p.name == "ben").unwrap();
-    ben.age = stranger;
+    ben.age = stranger.clone();
     ben.proof = None;
     fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
     fx.commit("ben, listed by hand");
@@ -1182,13 +1190,19 @@ fn wrong_first_listing_is_fixed_by_onboarding() {
     // ben onboards on this branch; then the sync goes through.
     let (mut bens, _) = unlock_as(2);
     run(&fx.repo, &mut bens, |ctx| {
-        ops::onboard(ctx, &[], None, false)
+        ops::onboard(ctx, &[], None, false, false)
     })
     .unwrap();
+    // His entry now has a salt of its own, and the age key it gives.
+    let listed = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let ben = listed.klavo().unwrap().people[1].clone();
+    assert_eq!(ben.name, "ben");
+    assert_ne!(ben.age, stranger);
+    assert!(ben.proven(), "{ben:?}");
     let (mut unlock, _) = unlock_as(1);
     let p = plan(&fx, &mut unlock);
     assert_eq!(p.files.len(), 1, "{p:?}");
-    assert_eq!(p.files[0].gains, [ben_access(2, &fx.ben.age)]);
+    assert_eq!(p.files[0].gains, [ben_access(2, &ben.age)]);
     let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
     assert!(status.unproven.is_empty());
 }

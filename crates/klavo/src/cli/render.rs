@@ -198,7 +198,7 @@ pub fn status(s: &Status, you: &str) -> String {
     if !s.unproven.is_empty() {
         let _ = writeln!(
             out,
-            "  needs attention: {}: no valid proof that the SSH key vouches for the age key",
+            "  needs attention: {}: no salt, or no valid proof that the SSH key vouches for the age key",
             names(s.unproven.iter())
         );
     }
@@ -257,7 +257,7 @@ pub fn status(s: &Status, you: &str) -> String {
     if !s.unproven.is_empty() {
         let _ = writeln!(
             out,
-            "Ask {} to run `klavo onboard` on this branch, which signs the entry again; until then `klavo sync` refuses.",
+            "Ask {} to run `klavo onboard` on this branch, which lists a new age key for them; until then `klavo sync` refuses.",
             names(s.unproven.iter())
         );
     }

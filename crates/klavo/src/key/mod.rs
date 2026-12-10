@@ -9,7 +9,7 @@ mod salt;
 pub use choose::{Choice, FoundKey, choose, verify};
 
 pub use derive::{
-    DerivedKey, HKDF_INFO, MESSAGE, NAMESPACE, PROOF_NAMESPACE, check_deterministic, derive,
+    DerivedKey, HKDF_INFO, MESSAGE_PREFIX, NAMESPACE, PROOF_NAMESPACE, check_deterministic, derive,
     derive_checked, derive_checked_with, identity_from_signature, sign_proof, signed_data,
     verify_proof,
 };

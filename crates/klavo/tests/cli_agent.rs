@@ -206,9 +206,30 @@ fn whoami_and_key_commands() {
     let list = ana.klavo_ok(&["key", "list"], "");
     assert!(list.stdout.contains("SHA256:"), "{}", list.stdout);
     assert!(list.stdout.contains("key-1"), "{}", list.stdout);
+    // Not listed here: no salt to derive with yet.
+    let unlisted = ana.run(ana.command(&["key", "show"]), "");
+    assert_eq!(unlisted.code, 1, "{}{}", unlisted.stdout, unlisted.stderr);
+    assert!(
+        unlisted
+            .stderr
+            .contains("this .sops.yaml doesn't list your SSH key"),
+        "{}",
+        unlisted.stderr
+    );
+    ana.klavo_ok(&["key", "check"], "");
+
+    ana.klavo_ok(&["init", "--name", "ana", "--no-commit"], "");
     let show = ana.klavo_ok(&["key", "show"], "");
     assert!(show.stdout.trim().starts_with("age1"));
-    assert_eq!(parts[3], show.stdout.trim());
+    let sops = std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap();
+    assert!(
+        sops.contains(&format!("age: {}\n", show.stdout.trim())),
+        "{sops}"
+    );
+    // Listed now: whoami keeps the listed salt, so the age key is the same.
+    let again = ana.klavo_ok(&["whoami"], "");
+    let listed: Vec<&str> = again.stdout.split_whitespace().collect();
+    assert_eq!(listed[3], show.stdout.trim());
     ana.klavo_ok(&["key", "check"], "");
 }
 
@@ -283,11 +304,10 @@ fn whoami_line_adds_a_person_who_can_be_synced() {
     // Another age key under the same proof: refused.
     let mut parts: Vec<String> = line.split_whitespace().map(String::from).collect();
     parts[0] = "dan".into();
-    parts[3] = Person::new(repo.path(), 3)
-        .klavo_ok(&["key", "show"], "")
-        .stdout
-        .trim()
-        .to_string();
+    let dans = Person::new(repo.path(), 3)
+        .klavo_ok(&["whoami", "--name", "dan"], "")
+        .stdout;
+    parts[3] = dans.split_whitespace().nth(3).unwrap().to_string();
     let out = ana.run(ana.command(&["add", &parts.join(" ")]), "");
     assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
     assert!(out.stderr.contains("proof"), "{}", out.stderr);

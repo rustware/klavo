@@ -305,8 +305,24 @@ fn salt_is_written_between_age_and_proof() {
         .iter()
         .position(|l| l.trim_start().starts_with("age: age1"))
         .unwrap();
-    assert_eq!(lines[at + 1], "      salt: AAECAwQFBgcICQoLDA0ODw");
+    assert_eq!(lines[at + 1], "      salt: \"AAECAwQFBgcICQoLDA0ODw\"");
     assert_eq!(lines[at + 2], "      proof: U1NIU0lHAAAA");
     let back = SopsYaml::parse(&text).unwrap();
     assert_eq!(back.klavo().unwrap(), &k);
+}
+
+/// A salt is written quoted, so YAML can't read it as anything but the
+/// same text.
+#[test]
+fn salt_is_quoted() {
+    let mut k = ana_default();
+    let salt = Salt::parse("-_-_-_-_-_-_-_-_-_-_-A").unwrap();
+    k.people[0].salt = Some(salt.clone());
+    let text = SopsYaml::new_file(&k).unwrap();
+    assert!(
+        text.contains("      salt: \"-_-_-_-_-_-_-_-_-_-_-A\"\n"),
+        "{text}"
+    );
+    let back = SopsYaml::parse(&text).unwrap();
+    assert_eq!(back.klavo().unwrap().people[0].salt, Some(salt));
 }

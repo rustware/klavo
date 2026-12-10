@@ -1,8 +1,12 @@
-//! Klavo's key derivation (version 1). The agent signs a fixed message in
-//! OpenSSH's signature format (PROTOCOL.sshsig, as `ssh-keygen -Y sign -n
-//! klavo`); HKDF-SHA256 turns the 64-byte Ed25519 signature into the 32
-//! bytes of an age X25519 identity. Ed25519 signatures are deterministic, so
-//! the same SSH key gives the same age key through any agent.
+//! Klavo's key derivation (version 2). The agent signs `klavo age key
+//! v2\n<salt>` in OpenSSH's signature format (PROTOCOL.sshsig, as
+//! `ssh-keygen -Y sign -n klavo`), where the salt is the random one in the
+//! person's entry in `.sops.yaml`; HKDF-SHA256 (no HKDF salt, info `klavo
+//! age key v2`) turns the 64-byte Ed25519 signature into the 32 bytes of an
+//! age X25519 identity. Ed25519 signatures are deterministic, so the same SSH
+//! key and salt give the same age key through any agent. Another salt gives
+//! another age key, so there is no one message whose signature unlocks a
+//! person everywhere.
 //!
 //! A person's entry in `.sops.yaml` also carries a proof: their SSH key's
 //! signature (as `ssh-keygen -Y sign -n klavo.dev/age-binding`) of a public
@@ -10,6 +14,7 @@
 //! listed next to it; it reveals nothing about the derivation's signature,
 //! which signs another message in another namespace.
 
+use super::Salt;
 use crate::Error;
 use crate::agent::wire::{self, Reader};
 use crate::agent::{Agent, AgentKey};
@@ -23,10 +28,10 @@ use zeroize::Zeroizing;
 
 /// The sshsig namespace.
 pub const NAMESPACE: &str = "klavo";
-/// The message that is signed.
-pub const MESSAGE: &[u8] = b"klavo age key v1";
+/// What the signed message starts with; the salt follows.
+pub const MESSAGE_PREFIX: &[u8] = b"klavo age key v2\n";
 /// HKDF's info string.
-pub const HKDF_INFO: &[u8] = b"klavo age key v1";
+pub const HKDF_INFO: &[u8] = b"klavo age key v2";
 /// The sshsig namespace of a proof.
 pub const PROOF_NAMESPACE: &str = "klavo.dev/age-binding";
 /// What a proof signs, followed by the age key.
@@ -41,6 +46,8 @@ pub struct DerivedKey {
     pub recipient: String,
     /// The SSH public key it came from (`ssh-ed25519 AAAA…`).
     pub ssh: String,
+    /// The salt in the signed message.
+    pub salt: Salt,
 }
 
 impl std::fmt::Debug for DerivedKey {
@@ -48,18 +55,22 @@ impl std::fmt::Debug for DerivedKey {
         f.debug_struct("DerivedKey")
             .field("recipient", &self.recipient)
             .field("ssh", &self.ssh)
+            .field("salt", &self.salt)
             .finish_non_exhaustive()
     }
 }
 
 /// The bytes the agent signs: PROTOCOL.sshsig "signed data" for
-/// [`NAMESPACE`] and [`MESSAGE`], hashed with SHA-512.
-pub fn signed_data() -> Vec<u8> {
+/// [`NAMESPACE`] and the message [`MESSAGE_PREFIX`] followed by `salt`,
+/// hashed with SHA-512.
+pub fn signed_data(salt: &Salt) -> Vec<u8> {
+    let mut message = MESSAGE_PREFIX.to_vec();
+    message.extend_from_slice(salt.as_str().as_bytes());
     let mut out = b"SSHSIG".to_vec();
     wire::put_string(&mut out, NAMESPACE.as_bytes());
     wire::put_string(&mut out, b"");
     wire::put_string(&mut out, b"sha512");
-    wire::put_string(&mut out, &Sha512::digest(MESSAGE));
+    wire::put_string(&mut out, &Sha512::digest(&message));
     out
 }
 
@@ -119,55 +130,58 @@ fn sign_data(agent: &mut Agent, key: &AgentKey, data: &[u8]) -> Result<Zeroizing
     ed25519_signature(agent, key, &blob, data)
 }
 
-fn sign_once(agent: &mut Agent, key: &AgentKey) -> Result<Zeroizing<[u8; 64]>, Error> {
-    sign_data(agent, key, &signed_data())
+fn sign_once(agent: &mut Agent, key: &AgentKey, salt: &Salt) -> Result<Zeroizing<[u8; 64]>, Error> {
+    sign_data(agent, key, &signed_data(salt))
 }
 
-fn derived_from(key: &AgentKey, sig: &[u8; 64]) -> DerivedKey {
+fn derived_from(key: &AgentKey, salt: &Salt, sig: &[u8; 64]) -> DerivedKey {
     let identity = identity_from_signature(sig);
     let recipient = identity.to_public().to_string();
     DerivedKey {
         identity,
         recipient,
         ssh: key.public_line(),
+        salt: salt.clone(),
     }
 }
 
-/// Asks the agent for the signature (one approval) and derives the age key.
-pub fn derive(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
-    let sig = sign_once(agent, key)?;
-    Ok(derived_from(key, &sig))
+/// Asks the agent for the signature of the message with `salt` (one
+/// approval) and derives the age key.
+pub fn derive(agent: &mut Agent, key: &AgentKey, salt: &Salt) -> Result<DerivedKey, Error> {
+    let sig = sign_once(agent, key, salt)?;
+    Ok(derived_from(key, salt, &sig))
 }
 
 /// Like [`derive`], but signs twice (two approvals) and refuses an agent
 /// whose signatures differ. The key comes from the first signature.
-pub fn derive_checked(agent: &mut Agent, key: &AgentKey) -> Result<DerivedKey, Error> {
-    derive_checked_with(agent, key, &mut || {})
+pub fn derive_checked(agent: &mut Agent, key: &AgentKey, salt: &Salt) -> Result<DerivedKey, Error> {
+    derive_checked_with(agent, key, salt, &mut || {})
 }
 
 /// [`derive_checked`], calling `before_sign` just before each request.
 pub fn derive_checked_with(
     agent: &mut Agent,
     key: &AgentKey,
+    salt: &Salt,
     before_sign: &mut dyn FnMut(),
 ) -> Result<DerivedKey, Error> {
     before_sign();
-    let one = sign_once(agent, key)?;
+    let one = sign_once(agent, key, salt)?;
     before_sign();
-    let two = sign_once(agent, key)?;
+    let two = sign_once(agent, key, salt)?;
     if *one != *two {
         return Err(Error::NotDeterministic {
             fingerprint: key.fingerprint(),
         });
     }
-    Ok(derived_from(key, &one))
+    Ok(derived_from(key, salt, &one))
 }
 
-/// Signs twice and compares: an agent whose signatures differ can't hold an
-/// age key.
-pub fn check_deterministic(agent: &mut Agent, key: &AgentKey) -> Result<(), Error> {
-    let one = sign_once(agent, key)?;
-    let two = sign_once(agent, key)?;
+/// Signs the message with `salt` twice and compares: an agent whose
+/// signatures differ can't hold an age key.
+pub fn check_deterministic(agent: &mut Agent, key: &AgentKey, salt: &Salt) -> Result<(), Error> {
+    let one = sign_once(agent, key, salt)?;
+    let two = sign_once(agent, key, salt)?;
     if *one == *two {
         Ok(())
     } else {

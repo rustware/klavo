@@ -43,12 +43,23 @@ fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, Spy) {
     agent_of(FakeAgent::new(keys))
 }
 
+fn test_salt() -> Salt {
+    Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()
+}
+
+/// `name` with key `seed`, listed with the test salt and a valid proof.
 fn person(name: &str, seed: u8) -> Person {
+    person_salted(name, seed, &test_salt())
+}
+
+/// `name` with key `seed`, listed with `salt`, the age key it gives and a
+/// valid proof.
+fn person_salted(name: &str, seed: u8, salt: &Salt) -> Person {
     let key = seeded_key(seed);
     let (mut a, _) = agent_with(vec![key.clone()]);
-    let derived = derive(&mut a, &agent_key(&key)).unwrap();
+    let derived = derive(&mut a, &agent_key(&key), salt).unwrap();
     Person {
-        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
+        salt: Some(salt.clone()),
         name: name.into(),
         proof: Some(proof(&key, &derived.recipient)),
         ssh: derived.ssh,
@@ -68,14 +79,22 @@ fn line(name: &str, seed: u8) -> String {
     )
 }
 
-/// `p` with the salt the entry `name` has on disk, which a new entry gets at
-/// random; the salt itself must be a real one.
-fn with_salt_on_disk(repo: &TempRepo, name: &str, mut p: Person) -> Person {
+/// `name` with key `seed`, as Klavo lists them with the salt their entry
+/// has on disk, which a new entry gets at random.
+fn as_on_disk(repo: &TempRepo, name: &str, seed: u8) -> Person {
     let k = klavo_on_disk(repo);
     let listed = k.people.iter().find(|q| q.name == name).unwrap();
-    assert!(listed.salt.is_some(), "{listed:?}");
-    p.salt = listed.salt.clone();
-    p
+    let salt = listed.salt.clone().expect("a new entry has a salt");
+    assert_ne!(salt, test_salt(), "a new entry's salt is random");
+    person_salted(name, seed, &salt)
+}
+
+/// Writes `k` into the repository's `.sops.yaml` and commits it.
+fn commit_klavo(repo: &TempRepo, k: &Klavo, message: &str) {
+    let sops =
+        SopsYaml::parse(&std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap()).unwrap();
+    repo.write(".sops.yaml", &sops.with_klavo(k).unwrap());
+    repo.git(&["commit", "-am", message]);
 }
 
 /// A repository where ana (key 1) has `default` (secrets/**) and `staging`
@@ -154,9 +173,7 @@ fn init_new_repo() {
     let done = run(&repo, &mut u, |ctx| ops::init(ctx, Some("ana"), false)).unwrap();
 
     let mut expected = Klavo::new();
-    expected
-        .add_person(with_salt_on_disk(&repo, "ana", person("ana", 1)))
-        .unwrap();
+    expected.add_person(as_on_disk(&repo, "ana", 1)).unwrap();
     expected
         .add_group(Group {
             name: "default".into(),
@@ -198,10 +215,7 @@ fn init_adopts_existing() {
     // Klavo's section goes in front; everything else is untouched.
     assert!(after.ends_with(&before), "{after}");
     let k = klavo_on_disk(&repo);
-    assert_eq!(
-        k.people,
-        vec![with_salt_on_disk(&repo, "ana", person("ana", 1))]
-    );
+    assert_eq!(k.people, vec![as_on_disk(&repo, "ana", 1)]);
     assert!(k.groups.is_empty());
     assert!(!repo.path().join("secrets/README.md").exists());
 }
@@ -221,14 +235,11 @@ fn onboard_adds_and_grants() {
     let (mut u, calls) = unlock_with(&[2]);
     let groups = vec!["staging".to_string()];
     let done = run(&repo, &mut u, |ctx| {
-        ops::onboard(ctx, &groups, Some("ben"), false)
+        ops::onboard(ctx, &groups, Some("ben"), false, false)
     })
     .unwrap();
     let k = klavo_on_disk(&repo);
-    assert!(
-        k.people
-            .contains(&with_salt_on_disk(&repo, "ben", person("ben", 2)))
-    );
+    assert!(k.people.contains(&as_on_disk(&repo, "ben", 2)));
     let staging = k.groups.iter().find(|g| g.name == "staging").unwrap();
     assert_eq!(staging.members, ["ana", "ben"]);
     assert_eq!(done.published.branch.as_deref(), Some("klavo/onboard-ben"));
@@ -246,13 +257,14 @@ fn onboard_replaces_keys() {
     repo.git(&["commit", "-am", "ben"]);
 
     let (mut u, _) = unlock_with(&[2]);
-    run(&repo, &mut u, |ctx| {
-        ops::onboard(ctx, &[], Some("ben"), false)
+    let done = run(&repo, &mut u, |ctx| {
+        ops::onboard(ctx, &[], Some("ben"), false, false)
     })
     .unwrap();
+    assert_eq!(done.summary, "replaced ben's keys");
     let k = klavo_on_disk(&repo);
     let ben = k.people.iter().find(|p| p.name == "ben").unwrap();
-    assert_eq!(ben, &with_salt_on_disk(&repo, "ben", person("ben", 2)));
+    assert_eq!(ben, &as_on_disk(&repo, "ben", 2));
     // A replaced key gets a salt of its own.
     assert_ne!(ben.salt, person("ben", 9).salt);
     let staging = k.groups.iter().find(|g| g.name == "staging").unwrap();
@@ -263,7 +275,10 @@ fn onboard_replaces_keys() {
 fn onboard_with_nothing_new_is_refused() {
     let (repo, _) = team();
     let (mut u, _) = unlock_with(&[1]);
-    let err = run(&repo, &mut u, |ctx| ops::onboard(ctx, &[], None, false)).unwrap_err();
+    let err = run(&repo, &mut u, |ctx| {
+        ops::onboard(ctx, &[], None, false, false)
+    })
+    .unwrap_err();
     assert!(matches!(err, Error::NothingToDo { .. }), "{err}");
     assert!(branches(&repo).is_empty());
 }
@@ -418,7 +433,7 @@ fn whoami_uses_the_given_name() {
     let (mut u, _) = unlock_with(&[2]);
     let me = run(&repo, &mut u, |ctx| ops::whoami(ctx, Some("ben"))).unwrap();
     assert_eq!(me.name, "ben");
-    assert_eq!(me.age, person("ben", 2).age);
+    assert_eq!(me.age, person_salted("ben", 2, &me.salt).age);
     let (mut u, _) = unlock_with(&[2]);
     let err = run(&repo, &mut u, |ctx| ops::whoami(ctx, Some("Ben B"))).unwrap_err();
     assert!(matches!(err, Error::BadName { .. }), "{err}");
@@ -429,11 +444,16 @@ fn ctx_key_picks_among_unlisted_keys() {
     let repo = TempRepo::new();
     let want = agent_key(&seeded_key(2)).fingerprint();
     let (mut u, calls) = unlock_with(&[1, 2]);
-    let err = run(&repo, &mut u, ops::key_show).unwrap_err();
+    let err = run(&repo, &mut u, |ctx| ops::whoami(ctx, Some("ben"))).unwrap_err();
     assert!(matches!(err, Error::NeedsFlag { .. }), "{err}");
-    let age = run_key(&repo, &mut u, Some(&want), ops::key_show).unwrap();
-    assert_eq!(age, person("ben", 2).age);
-    assert_eq!(calls.lock().unwrap().sign, 1);
+    let me = run_key(&repo, &mut u, Some(&want), |ctx| {
+        ops::whoami(ctx, Some("ben"))
+    })
+    .unwrap();
+    assert_eq!(me.ssh, person("ben", 2).ssh);
+    assert_eq!(me.age, person_salted("ben", 2, &me.salt).age);
+    // One to derive, one to sign the line.
+    assert_eq!(calls.lock().unwrap().sign, 2);
 }
 
 #[test]
@@ -453,7 +473,7 @@ fn whoami_then_add_round_trips_with_the_proof() {
     let k = klavo_on_disk(&repo);
     let ben = k.people.iter().find(|p| p.name == "ben").unwrap();
     assert_eq!(ben.salt.as_ref(), Some(&me.salt));
-    assert_eq!(ben, &with_salt_on_disk(&repo, "ben", person("ben", 2)));
+    assert_eq!(ben, &person_salted("ben", 2, &me.salt));
     assert_eq!(ben.proof.as_deref(), Some(me.proof.as_str()));
     assert!(k.unproven().is_empty(), "{:?}", k.unproven());
 }
@@ -492,32 +512,183 @@ fn tampered_whoami_line_is_refused_by_add() {
     }
 }
 
-/// The same keys without a valid proof aren't "already listed": onboarding
-/// signs the entry again.
+/// An entry with your SSH key whose salt and age key Klavo didn't pick for
+/// you (no proof binds them) is never adopted: onboarding lists a new salt
+/// and age key, with a proof.
 #[test]
-fn onboard_signs_an_entry_without_a_proof() {
+fn onboard_never_adopts_a_salt_it_did_not_pick() {
     let (repo, mut k) = team();
     k.people[0].proof = None;
-    let sops =
-        SopsYaml::parse(&std::fs::read_to_string(repo.path().join(".sops.yaml")).unwrap()).unwrap();
-    repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
-    repo.git(&["commit", "-am", "ana without a proof"]);
+    commit_klavo(&repo, &k, "ana without a proof");
     assert_eq!(klavo_on_disk(&repo).unproven(), ["ana"]);
 
-    let (mut u, _) = unlock_with(&[1]);
-    let done = run(&repo, &mut u, |ctx| ops::onboard(ctx, &[], None, false)).unwrap();
-    assert!(done.summary.contains("signed"), "{}", done.summary);
+    let (mut u, calls) = unlock_with(&[1]);
+    let done = run(&repo, &mut u, |ctx| {
+        ops::onboard(ctx, &[], None, false, false)
+    })
+    .unwrap();
+    assert_eq!(done.summary, "replaced ana's keys");
+    // Two to derive (checked), one to sign the entry.
+    assert_eq!(calls.lock().unwrap().sign, 3);
     let k = klavo_on_disk(&repo);
-    assert_eq!(
-        k.people,
-        vec![with_salt_on_disk(&repo, "ana", person("ana", 1))]
-    );
+    let ana = &k.people[0];
+    assert_ne!(ana.salt, Some(test_salt()));
+    assert_ne!(ana.age, person("ana", 1).age);
+    assert!(ana.proven(), "{ana:?}");
+    assert_eq!(ana, &as_on_disk(&repo, "ana", 1));
     assert!(k.unproven().is_empty());
 
-    // With a valid proof, there is nothing to do again.
+    // Valid now, so there is nothing to do again.
     let (mut u, _) = unlock_with(&[1]);
-    let err = run(&repo, &mut u, |ctx| ops::onboard(ctx, &[], None, false)).unwrap_err();
+    let err = run(&repo, &mut u, |ctx| {
+        ops::onboard(ctx, &[], None, false, false)
+    })
+    .unwrap_err();
     assert!(matches!(err, Error::NothingToDo { .. }), "{err}");
+}
+
+/// A proof binds the SSH key to the age key, not the salt: a valid entry
+/// whose salt was edited gives another age key, so onboarding lists a new
+/// salt instead of keeping the edited one.
+#[test]
+fn onboard_replaces_an_entry_whose_salt_was_edited() {
+    let (repo, mut k) = team();
+    let edited = Salt::generate();
+    k.people[0].salt = Some(edited.clone());
+    commit_klavo(&repo, &k, "ana's salt edited");
+    assert!(klavo_on_disk(&repo).people[0].proven());
+
+    let (mut u, calls) = unlock_with(&[1]);
+    let done = run(&repo, &mut u, |ctx| {
+        ops::onboard(ctx, &[], None, false, false)
+    })
+    .unwrap();
+    assert_eq!(done.summary, "replaced ana's keys");
+    // Two with the edited salt, two with a new one, one to sign the entry.
+    assert_eq!(calls.lock().unwrap().sign, 5);
+    let ana = klavo_on_disk(&repo).people[0].clone();
+    assert_ne!(ana.salt, Some(edited.clone()));
+    assert_ne!(ana.salt, Some(test_salt()));
+    assert_ne!(ana.age, person("ana", 1).age);
+    assert_ne!(ana.age, person_salted("ana", 1, &edited).age);
+    assert!(ana.proven(), "{ana:?}");
+    assert_eq!(ana, as_on_disk(&repo, "ana", 1));
+}
+
+#[test]
+fn onboard_keeps_a_valid_entry() {
+    let (repo, mut k) = team();
+    k.add_machine(klavo::config::Machine {
+        name: "ci".into(),
+        age: person("ci", 7).age,
+    })
+    .unwrap();
+    k.add_group(Group {
+        name: "ops".into(),
+        paths: vec!["ops/**".into()],
+        members: vec!["ci".into()],
+    })
+    .unwrap();
+    commit_klavo(&repo, &k, "ops");
+
+    let (mut u, calls) = unlock_with(&[1]);
+    let groups = vec!["ops".to_string()];
+    let done = run(&repo, &mut u, |ctx| {
+        ops::onboard(ctx, &groups, None, false, false)
+    })
+    .unwrap();
+    assert_eq!(done.summary, "ana was already listed in ops");
+    // Two to derive (checked); the entry isn't signed again.
+    assert_eq!(calls.lock().unwrap().sign, 2);
+    let k = klavo_on_disk(&repo);
+    assert_eq!(k.people, vec![person("ana", 1)]);
+    let ops_group = k.groups.iter().find(|g| g.name == "ops").unwrap();
+    assert_eq!(ops_group.members, ["ci", "ana"]);
+}
+
+#[test]
+fn onboard_new_key_rotates() {
+    let (repo, _) = team();
+    let (mut u, calls) = unlock_with(&[1]);
+    let done = run(&repo, &mut u, |ctx| {
+        ops::onboard(ctx, &[], None, false, true)
+    })
+    .unwrap();
+    assert_eq!(done.summary, "replaced ana's keys");
+    assert_eq!(calls.lock().unwrap().sign, 3);
+    let ana = klavo_on_disk(&repo).people[0].clone();
+    assert_ne!(ana.salt, Some(test_salt()));
+    assert_ne!(ana.age, person("ana", 1).age);
+    assert!(ana.proven(), "{ana:?}");
+    assert_eq!(ana, as_on_disk(&repo, "ana", 1));
+}
+
+#[test]
+fn unlisted_whoami_gives_a_new_salt_each_time() {
+    let (repo, _) = team();
+    let (mut u, _) = unlock_with(&[2]);
+    let one = run(&repo, &mut u, |ctx| ops::whoami(ctx, Some("ben"))).unwrap();
+    let two = run(&repo, &mut u, |ctx| ops::whoami(ctx, Some("ben"))).unwrap();
+    assert_ne!(one.salt, two.salt);
+    assert_ne!(one.age, two.age);
+    assert_eq!(one.age, person_salted("ben", 2, &one.salt).age);
+    assert_eq!(two.age, person_salted("ben", 2, &two.salt).age);
+
+    let (mut anas, _) = unlock_with(&[1]);
+    run(&repo, &mut anas, |ctx| {
+        ops::add(ctx, &one.to_string(), &[], false)
+    })
+    .unwrap();
+    let k = klavo_on_disk(&repo);
+    let ben = k.people.iter().find(|p| p.name == "ben").unwrap();
+    assert_eq!(ben, &person_salted("ben", 2, &one.salt));
+    assert!(ben.proven());
+}
+
+#[test]
+fn key_show_needs_your_entry() {
+    let (repo, _) = team();
+    let (mut u, calls) = unlock_with(&[2]);
+    let err = run(&repo, &mut u, ops::key_show).unwrap_err();
+    assert!(matches!(err, Error::NotListedHere), "{err}");
+    assert_eq!(calls.lock().unwrap().sign, 0);
+
+    let (mut u, _) = unlock_with(&[1]);
+    let age = run(&repo, &mut u, ops::key_show).unwrap();
+    assert_eq!(age, person("ana", 1).age);
+}
+
+#[test]
+fn key_show_without_a_salt_needs_onboard() {
+    let (repo, mut k) = team();
+    k.people[0].salt = None;
+    commit_klavo(&repo, &k, "ana without a salt");
+    let (mut u, calls) = unlock_with(&[1]);
+    let err = run(&repo, &mut u, ops::key_show).unwrap_err();
+    assert!(
+        matches!(&err, Error::NoSalt { name } if name == "ana"),
+        "{err}"
+    );
+    assert_eq!(calls.lock().unwrap().sign, 0);
+}
+
+#[test]
+fn key_check_works_unlisted() {
+    let (repo, _) = team();
+    let (mut u, calls) = unlock_with(&[2]);
+    run(&repo, &mut u, ops::key_check).unwrap();
+    assert_eq!(calls.lock().unwrap().sign, 2);
+}
+
+#[test]
+fn init_lists_the_salt_it_derived_with() {
+    let repo = TempRepo::new();
+    let (mut u, calls) = unlock_with(&[1]);
+    run(&repo, &mut u, |ctx| ops::init(ctx, Some("ana"), false)).unwrap();
+    let ana = klavo_on_disk(&repo).people[0].clone();
+    assert!(ana.proven(), "{ana:?}");
+    assert_eq!(ana, as_on_disk(&repo, "ana", 1));
+    assert_eq!(calls.lock().unwrap().sign, 3);
 }
 
 #[test]
@@ -577,7 +748,7 @@ fn init_and_onboard_write_a_salt() {
     let (repo, _) = team();
     let (mut u, _) = unlock_with(&[2]);
     run(&repo, &mut u, |ctx| {
-        ops::onboard(ctx, &[], Some("ben"), false)
+        ops::onboard(ctx, &[], Some("ben"), false, false)
     })
     .unwrap();
     let k = klavo_on_disk(&repo);

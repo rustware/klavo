@@ -1,12 +1,12 @@
-//! Which key unlocks the secrets, and at most one derivation per process.
+//! Which key unlocks the secrets, and at most one SSH key per process.
 
 use crate::Error;
 use crate::agent::Agent;
 use crate::agent::discover::{Os, Unreachable, connect_all};
 use crate::config::Person;
 use crate::key::{
-    Choice, DerivedKey, FoundKey, choose, derive, derive_checked_with, env_identities, sign_proof,
-    user_config_dir, verify,
+    Choice, DerivedKey, FoundKey, Salt, choose, derive, derive_checked_with, env_identities,
+    sign_proof, user_config_dir, verify,
 };
 use crate::prompt::Prompt;
 use crate::term::clean_line;
@@ -23,7 +23,11 @@ pub struct Me {
 /// the agent is asked to sign, which may wait for the user's approval.
 pub type SignNotice = Box<dyn FnMut(usize)>;
 
-/// The agents and environment keys, and the one derivation they allow.
+/// Where a derivation came from: the key's agent index and blob, and the
+/// salt.
+type Source = (usize, Vec<u8>, Salt);
+
+/// The agents and environment keys, and the one SSH key they allow.
 pub struct Unlock {
     agents: Vec<Agent>,
     unreachable: Vec<Unreachable>,
@@ -31,8 +35,9 @@ pub struct Unlock {
     machine: bool,
     /// Whether `SOPS_AGE_KEY` or `SOPS_AGE_KEY_FILE` is set.
     sops_env: bool,
-    /// The key's agent index and blob, with what it derived.
-    derived: Option<((usize, Vec<u8>), DerivedKey)>,
+    /// The last derivation, with where it came from. Only one SSH key
+    /// derives per process; another salt derives again and replaces it.
+    derived: Option<(Source, DerivedKey)>,
     notice: Option<SignNotice>,
 }
 
@@ -150,21 +155,27 @@ impl Unlock {
         })
     }
 
-    /// Your age key. The agent signs once (twice with `checked`) the first
-    /// time; later calls reuse the result. A listed person's key must match
-    /// what `.sops.yaml` lists for them.
+    /// Your age key for `salt`. The agent signs once (twice with `checked`)
+    /// the first time; later calls with the same salt reuse the result, and
+    /// another salt signs again. A listed person's key must match what
+    /// `people` lists for them.
     pub fn derive(
         &mut self,
         me: &Me,
+        salt: &Salt,
         people: &[Person],
         checked: bool,
     ) -> Result<&DerivedKey, Error> {
-        let source = (me.key.agent, me.key.key.blob.clone());
-        if let Some((from, _)) = &self.derived {
-            if *from != source {
+        let source: Source = (me.key.agent, me.key.key.blob.clone(), salt.clone());
+        let cached = match &self.derived {
+            Some(((agent, blob, _), _)) if (*agent, blob) != (source.0, &source.1) => {
                 return Err(Error::DifferentKey);
             }
-        } else {
+            Some((from, _)) => *from == source,
+            None => false,
+        };
+        if !cached {
+            self.derived = None;
             let agent = self
                 .agents
                 .get_mut(me.key.agent)
@@ -178,10 +189,10 @@ impl Unlock {
                 }
             };
             let derived = if checked {
-                derive_checked_with(agent, &me.key.key, &mut before_sign)?
+                derive_checked_with(agent, &me.key.key, salt, &mut before_sign)?
             } else {
                 before_sign();
-                derive(agent, &me.key.key)?
+                derive(agent, &me.key.key, salt)?
             };
             self.derived = Some((source, derived));
         }
@@ -223,9 +234,11 @@ impl Unlock {
     }
 
     /// The keys that can decrypt: in machine mode the environment keys;
-    /// otherwise the derived key (if you have an SSH key) and then the
-    /// environment keys, which hold sops's default key file. `preferred`
-    /// is the fingerprint of the SSH key to use (`--key`), if one was named.
+    /// otherwise the derived key (if `people` lists your SSH key, with the
+    /// salt of your entry) and then the environment keys, which hold sops's
+    /// default key file. A listed entry without a salt derives nothing; it
+    /// is an error only when there are no environment keys. `preferred` is
+    /// the fingerprint of the SSH key to use (`--key`), if one was named.
     pub fn identities(
         &mut self,
         people: &[Person],
@@ -242,7 +255,24 @@ impl Unlock {
                 Err(e) => return Err(e),
             };
             if let Some(me) = me {
-                ids.push(self.derive(&me, people, false)?.identity.clone());
+                let listed = me
+                    .name
+                    .as_ref()
+                    .and_then(|n| people.iter().find(|p| &p.name == n));
+                // Only your entry's salt gives your age key here.
+                match listed.map(|p| (p, p.salt.clone())) {
+                    Some((_, Some(salt))) => {
+                        ids.push(self.derive(&me, &salt, people, false)?.identity.clone());
+                    }
+                    Some((person, None)) if self.env.is_empty() => {
+                        return Err(Error::NoSalt {
+                            name: clean_line(&person.name).into_owned(),
+                        });
+                    }
+                    None if self.env.is_empty() => return Err(Error::NotListedHere),
+                    // The environment keys may still decrypt.
+                    _ => {}
+                }
             }
         }
         ids.extend(self.env.iter().cloned());

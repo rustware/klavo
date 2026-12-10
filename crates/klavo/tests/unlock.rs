@@ -28,9 +28,13 @@ fn agent_with(keys: Vec<ssh_key::PrivateKey>) -> (Agent, Arc<Mutex<Calls>>) {
     )
 }
 
+fn test_salt() -> Salt {
+    Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()
+}
+
 fn listed(name: &str, k: &ssh_key::PrivateKey, age: &str) -> Person {
     Person {
-        salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
+        salt: Some(test_salt()),
         name: name.into(),
         ssh: agent_key(k).public_line(),
         age: age.into(),
@@ -40,7 +44,14 @@ fn listed(name: &str, k: &ssh_key::PrivateKey, age: &str) -> Person {
 
 fn recipient_of(k: &ssh_key::PrivateKey) -> String {
     let (mut a, _) = agent_with(vec![k.clone()]);
-    derive(&mut a, &agent_key(k)).unwrap().recipient
+    derive(&mut a, &agent_key(k), &test_salt())
+        .unwrap()
+        .recipient
+}
+
+/// `name`, listed with key `k` and the age key it gives with the test salt.
+fn ana_of(k: &ssh_key::PrivateKey) -> Person {
+    listed("ana", k, &recipient_of(k))
 }
 
 fn env_id() -> age::x25519::Identity {
@@ -62,10 +73,11 @@ fn machine_mode_never_asks_agent() {
 
 #[test]
 fn one_signature_per_process() {
+    let people = [ana_of(&seeded_key(1))];
     let (a, calls) = agent_with(vec![seeded_key(1)]);
     let mut u = Unlock::new(vec![a], vec![], vec![], false);
-    let first = u.identities(&[], None, &mut NoPrompt).unwrap();
-    let second = u.identities(&[], None, &mut NoPrompt).unwrap();
+    let first = u.identities(&people, None, &mut NoPrompt).unwrap();
+    let second = u.identities(&people, None, &mut NoPrompt).unwrap();
     assert_eq!(calls.lock().unwrap().sign, 1);
     assert_eq!(
         first[0].to_public().to_string(),
@@ -77,7 +89,9 @@ fn one_signature_per_process() {
 fn derived_key_comes_before_environment_keys() {
     let (a, _) = agent_with(vec![seeded_key(1)]);
     let mut u = Unlock::new(vec![a], vec![], vec![env_id()], false);
-    let ids = u.identities(&[], None, &mut NoPrompt).unwrap();
+    let ids = u
+        .identities(&[ana_of(&seeded_key(1))], None, &mut NoPrompt)
+        .unwrap();
     assert_eq!(ids.len(), 2);
     assert_eq!(ids[0].to_public().to_string(), recipient_of(&seeded_key(1)));
 }
@@ -143,15 +157,21 @@ fn pick_uses_prompt() {
 
 #[test]
 fn identities_use_the_preferred_key() {
+    let people = [
+        ana_of(&seeded_key(1)),
+        listed("ben", &seeded_key(2), &recipient_of(&seeded_key(2))),
+    ];
     let (a, _) = agent_with(vec![seeded_key(1), seeded_key(2)]);
     let mut u = Unlock::new(vec![a], vec![], vec![], false);
-    // Two unlisted keys: without a preference Klavo would have to ask.
+    // Two people's keys: without a preference Klavo won't guess.
     assert!(matches!(
-        u.identities(&[], None, &mut NoPrompt),
-        Err(Error::NeedsFlag { .. })
+        u.identities(&people, None, &mut NoPrompt),
+        Err(Error::KeysOfSeveralPeople { .. })
     ));
     let preferred = agent_key(&seeded_key(2)).fingerprint();
-    let ids = u.identities(&[], Some(&preferred), &mut NoPrompt).unwrap();
+    let ids = u
+        .identities(&people, Some(&preferred), &mut NoPrompt)
+        .unwrap();
     assert_eq!(ids[0].to_public().to_string(), recipient_of(&seeded_key(2)));
 }
 
@@ -214,10 +234,18 @@ fn derive_twice_with_different_keys_is_refused() {
         name: None,
         key: keys[i].clone(),
     };
-    let first = u.derive(&me(0), &[], false).unwrap().recipient.clone();
-    assert_eq!(first, u.derive(&me(0), &[], false).unwrap().recipient);
+    let salt = test_salt();
+    let first = u
+        .derive(&me(0), &salt, &[], false)
+        .unwrap()
+        .recipient
+        .clone();
+    assert_eq!(
+        first,
+        u.derive(&me(0), &salt, &[], false).unwrap().recipient
+    );
     assert!(matches!(
-        u.derive(&me(1), &[], false),
+        u.derive(&me(1), &salt, &[], false),
         Err(Error::DifferentKey)
     ));
     assert_eq!(calls.lock().unwrap().sign, 1);
@@ -263,16 +291,84 @@ fn sign_notice_comes_before_each_signature() {
         let n = seen.lock().unwrap().sign;
         log.borrow_mut().push(format!("notice {agent} after {n}"));
     }));
-    u.derive(&me, &[], true).unwrap();
+    u.derive(&me, &test_salt(), &[], true).unwrap();
     assert_eq!(
         *events.borrow(),
         ["notice 0 after 0", "notice 0 after 1"],
         "one notice right before each of the two signatures"
     );
-    u.derive(&me, &[], true).unwrap();
+    u.derive(&me, &test_salt(), &[], true).unwrap();
     assert_eq!(events.borrow().len(), 2, "the cached key asks for nothing");
     let age = recipient_of(&k);
     u.proof(&me, &age).unwrap();
     assert_eq!(events.borrow().len(), 3);
     assert_eq!(calls.lock().unwrap().sign, 3);
+}
+
+#[test]
+fn cache_is_per_salt() {
+    let (a, calls) = agent_with(vec![seeded_key(1)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let me = u.me(&[], None, &mut NoPrompt).unwrap().unwrap();
+    let (one, other) = (test_salt(), Salt::generate());
+    let first = u.derive(&me, &one, &[], false).unwrap();
+    assert_eq!(first.salt, one);
+    let first = first.recipient.clone();
+    assert_eq!(u.derive(&me, &one, &[], false).unwrap().recipient, first);
+    assert_eq!(calls.lock().unwrap().sign, 1);
+    let second = u.derive(&me, &other, &[], false).unwrap();
+    assert_eq!(second.salt, other);
+    assert_ne!(second.recipient, first);
+    assert_eq!(calls.lock().unwrap().sign, 2);
+    // The first salt is derived again, not taken from a stale cache.
+    assert_eq!(u.derive(&me, &one, &[], false).unwrap().recipient, first);
+    assert_eq!(calls.lock().unwrap().sign, 3);
+}
+
+#[test]
+fn listed_without_salt_needs_onboard() {
+    let k = seeded_key(1);
+    let mut ana = ana_of(&k);
+    ana.salt = None;
+    let people = [ana];
+
+    let (a, calls) = agent_with(vec![k.clone()]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let Err(err) = u.identities(&people, None, &mut NoPrompt) else {
+        panic!("expected NoSalt");
+    };
+    assert!(
+        matches!(&err, Error::NoSalt { name } if name == "ana"),
+        "{err}"
+    );
+    assert_eq!(calls.lock().unwrap().sign, 0);
+
+    let id = env_id();
+    let want = id.to_public().to_string();
+    let (a, calls) = agent_with(vec![k]);
+    let mut u = Unlock::new(vec![a], vec![], vec![id], false);
+    let ids = u.identities(&people, None, &mut NoPrompt).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(ids[0].to_public().to_string(), want);
+    assert_eq!(calls.lock().unwrap().sign, 0);
+}
+
+/// An unlisted key has no salt here, so it unlocks nothing.
+#[test]
+fn unlisted_key_derives_nothing() {
+    let (a, calls) = agent_with(vec![seeded_key(1)]);
+    let mut u = Unlock::new(vec![a], vec![], vec![], false);
+    let Err(err) = u.identities(&[], None, &mut NoPrompt) else {
+        panic!("expected NotListedHere");
+    };
+    assert!(matches!(err, Error::NotListedHere), "{err}");
+
+    let id = env_id();
+    let want = id.to_public().to_string();
+    let (b, _) = agent_with(vec![seeded_key(1)]);
+    let mut u = Unlock::new(vec![b], vec![], vec![id], false);
+    let ids = u.identities(&[], None, &mut NoPrompt).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(ids[0].to_public().to_string(), want);
+    assert_eq!(calls.lock().unwrap().sign, 0);
 }

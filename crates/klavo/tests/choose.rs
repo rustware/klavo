@@ -22,7 +22,7 @@ fn person(name: &str, k: &ssh_key::PrivateKey) -> Person {
         salt: Some(Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap()),
         name: name.into(),
         ssh: key(k).public_line(),
-        age: "age1sj79jep4d8n7wkgvu7j0rxyc7x7xad8dwqztux9y4esk9458adws0vmxnw".into(),
+        age: "age10l6l8dxldvvvrmgnx72j4f8jz97x2u98rwp6dhes68zr4wh60cvqapy3qs".into(),
         proof: None,
     }
 }
@@ -124,7 +124,8 @@ fn verify_mismatch() {
         "t".into(),
         Box::new(FakeAgent::new(vec![fixture_key()])),
     );
-    let derived = derive(&mut a, &key(&fixture_key())).unwrap();
+    let salt = Salt::parse("AAECAwQFBgcICQoLDA0ODw").unwrap();
+    let derived = derive(&mut a, &key(&fixture_key()), &salt).unwrap();
     let mut ana = person("ana", &fixture_key());
     verify(&ana, &derived).unwrap();
     ana.age = age::x25519::Identity::generate().to_public().to_string();

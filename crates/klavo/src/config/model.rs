@@ -428,7 +428,7 @@ impl Klavo {
         })
     }
 
-    /// The people whose entry has no valid proof, in order.
+    /// The people whose entry has no salt or no valid proof, in order.
     pub fn unproven(&self) -> Vec<String> {
         self.people
             .iter()
@@ -437,8 +437,8 @@ impl Klavo {
             .collect()
     }
 
-    /// The members of `group` who are people and whose entry has no valid
-    /// proof, in member order. Machines have no proof.
+    /// The members of `group` who are people and whose entry has no salt or
+    /// no valid proof, in member order. Machines have neither.
     pub fn unproven_in(&self, group: &str) -> Vec<String> {
         let Some(g) = self.groups.iter().find(|g| g.name == group) else {
             return Vec::new();
