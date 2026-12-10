@@ -410,6 +410,8 @@ pub(super) struct Basis<'k> {
     /// The keys to decrypt with; `None`: yours, asked for only once a file
     /// needs them.
     pub(super) ids: Option<&'k [Identity]>,
+    /// Whether to refuse while any person's entry isn't valid.
+    pub(super) check_proofs: bool,
 }
 
 /// The up-to-date files of Klavo's groups that git reports as changed and
@@ -450,6 +452,7 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         klavo,
         former: Vec::new(),
         ids: None,
+        check_proofs: true,
     };
     survey_of(ctx, basis, no_commit)
 }
@@ -461,8 +464,11 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
         klavo,
         mut former,
         ids,
+        check_proofs: checks,
     } = basis;
-    check_proofs(&klavo)?;
+    if checks {
+        check_proofs(&klavo)?;
+    }
     former.extend(Git::new(ctx.ws).former_members()?);
     let scanned = files::scan(ctx.ws, &cfg)?;
     let up_to_date: Vec<String> = scanned

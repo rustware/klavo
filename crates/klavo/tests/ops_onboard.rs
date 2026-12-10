@@ -382,12 +382,14 @@ fn an_edited_salt_is_not_your_current_key_and_history_is_not_read() {
     assert_eq!(calls.lock().unwrap().sign, 4);
 }
 
-/// Re-encrypting needs everyone else's entry to be valid, as `sync` does:
-/// checked before anything is written, and before a new key is asked for.
+/// Re-encrypting won't give a person whose entry isn't valid access to a
+/// file that doesn't list their age key yet: checked before anything is
+/// written.
 #[test]
-fn another_unproven_entry_stops_onboard_before_writing() {
+fn reencrypting_for_another_unproven_entry_stops_onboard_before_writing() {
     let fx = Fx::new(true);
-    fx.secret("shared/a.yaml", &[&fx.ana, &fx.ben]);
+    // Only ana's key so far: ben, a member of `shared`, would gain access.
+    fx.secret("shared/a.yaml", &[&fx.ana]);
     fx.commit("files");
     let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
     let mut k = sops.klavo().unwrap().clone();
@@ -404,10 +406,48 @@ fn another_unproven_entry_stops_onboard_before_writing() {
         Error::Unproven { names } => assert_eq!(names, &["ben"]),
         other => panic!("expected Unproven, got {other:?}"),
     }
-    // Only ana's current key was derived.
-    assert_eq!(calls.lock().unwrap().sign, 1);
+    assert_eq!(calls.lock().unwrap().sign, 4);
     assert_eq!(fx.read(".sops.yaml"), before);
     assert_eq!(fx.branch(), "main");
+}
+
+/// Two people whose entries lost their proofs, and whose salts still give
+/// their listed keys, don't block each other: a file that already lists
+/// the other's key gives them nothing new. Each onboard re-encrypts that
+/// person's own files.
+#[test]
+fn two_unproven_people_who_hold_their_keys_each_onboard() {
+    let fx = Fx::new(true);
+    fx.secret("shared/a.yaml", &[&fx.ana, &fx.ben]);
+    fx.commit("files");
+    let sops = SopsYaml::parse(&fx.read(".sops.yaml")).unwrap();
+    let mut k = sops.klavo().unwrap().clone();
+    k.people[0].proof = None;
+    k.people[1].proof = None;
+    fx.repo.write(".sops.yaml", &sops.with_klavo(&k).unwrap());
+    fx.commit("both without a proof");
+
+    let (mut unlock, _) = ana_unlock();
+    let done = fx.run(&mut unlock, |ctx| onboard(ctx, false));
+    assert_eq!(done.changed.summary, "listed a new age key for ana");
+    assert_eq!(done.reencrypted, ["shared/a.yaml"]);
+
+    // ben, on ana's branch.
+    let (b, _) = agent_with(vec![seeded_key(2)]);
+    let mut bens = Unlock::new(vec![b], vec![], vec![], false);
+    let done = fx.run(&mut bens, |ctx| onboard(ctx, false));
+    assert_eq!(done.changed.summary, "listed a new age key for ben");
+    assert_eq!(done.reencrypted, ["shared/a.yaml"]);
+
+    let k = fx.klavo();
+    assert!(k.unproven().is_empty(), "{:?}", k.unproven());
+    let ben = k.people[1].clone();
+    let ben_now = derived(2, ben.salt.as_ref().unwrap());
+    assert_eq!(pub_of(&ben_now), ben.age);
+    assert!(fx.reads("shared/a.yaml", &fx.ana_now()));
+    assert!(fx.reads("shared/a.yaml", &ben_now));
+    assert!(!fx.reads("shared/a.yaml", &fx.ana));
+    assert!(!fx.reads("shared/a.yaml", &fx.ben));
 }
 
 /// A file only ana's current key reads, that sync can't re-encrypt (here:

@@ -178,17 +178,6 @@ pub fn onboard_plan(
             old = Some((derived.identity.clone(), p.age.clone()));
         }
     }
-    // `sync` refuses while someone else's entry isn't valid: said before
-    // a new key is asked for.
-    if old.is_some() {
-        require_proofs(
-            klavo
-                .unproven()
-                .into_iter()
-                .filter(|n| *n != name)
-                .collect(),
-        )?;
-    }
 
     let entry = if kept {
         // The proof covers the salt, so a valid entry's salt gives the age
@@ -276,6 +265,21 @@ pub fn onboard_plan(
                         .collect(),
                 });
             }
+            // Like `sync`, never gives someone whose entry isn't valid
+            // access; a file that lists their key already gives nothing new.
+            require_proofs(
+                klavo
+                    .people
+                    .iter()
+                    .filter(|p| !p.proven())
+                    .filter(|p| {
+                        plan.files
+                            .iter()
+                            .any(|f| f.gains.iter().any(|a| a.key == p.age))
+                    })
+                    .map(|p| p.name.clone())
+                    .collect(),
+            )?;
             let files = stranded(ctx, &plan, &old_age)?;
             if !files.is_empty() {
                 return Err(Error::WouldStrand { files });
@@ -319,6 +323,8 @@ fn basis<'k>(
             ssh: Some(ssh.to_string()),
         }],
         ids: Some(std::slice::from_ref(old)),
+        // Checked against what the plan gives access to.
+        check_proofs: false,
     })
 }
 
