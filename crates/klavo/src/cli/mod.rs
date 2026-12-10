@@ -491,6 +491,11 @@ pub(crate) fn dispatch(
                 SaveOutcome::Saved => {
                     println!("Saved `{}`, with a new data key.", clean_line(&path))
                 }
+                SaveOutcome::Created(f) => println!(
+                    "Created `{}`, encrypted for {}.",
+                    clean_line(&path),
+                    render::new_file_readers(&f)
+                ),
                 SaveOutcome::Unchanged => println!("No changes: nothing was written."),
             }
             0
@@ -796,12 +801,19 @@ pub(crate) fn set_value(
     value: Zeroizing<String>,
 ) -> Result<i32, Error> {
     let path = repo_path(ctx.ws, cwd, file)?;
-    ops::set(ctx, &path, name, value)?;
-    println!(
-        "Set {} in `{}`, with a new data key.",
-        clean_line(name),
-        clean_line(&path)
-    );
+    match ops::set(ctx, &path, name, value)? {
+        Some(f) => println!(
+            "Set {} in `{}`, a new file encrypted for {}.",
+            clean_line(name),
+            clean_line(&path),
+            render::new_file_readers(&f)
+        ),
+        None => println!(
+            "Set {} in `{}`, with a new data key.",
+            clean_line(name),
+            clean_line(&path)
+        ),
+    }
     Ok(0)
 }
 

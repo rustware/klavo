@@ -32,6 +32,16 @@ pub struct Editing {
     pub original: Option<String>,
 }
 
+impl Target {
+    /// Who reads the file, when it is created.
+    fn new_file(&self) -> Option<NewFile> {
+        self.existing.is_none().then(|| NewFile {
+            group: self.group.clone(),
+            members: self.members.clone(),
+        })
+    }
+}
+
 impl std::fmt::Debug for Editing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Editing")
@@ -41,11 +51,21 @@ impl std::fmt::Debug for Editing {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A file that didn't exist before, and the group that can read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewFile {
+    pub group: String,
+    /// The group's member names, in member order.
+    pub members: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveOutcome {
     /// The text didn't change: nothing was written.
     Unchanged,
     Saved,
+    /// The file didn't exist: it was created.
+    Created(NewFile),
 }
 
 /// What a file's group asks of a write.
@@ -53,6 +73,7 @@ struct Target {
     path: String,
     format: Format,
     group: String,
+    members: Vec<String>,
     rules: Rules,
     recipients: Vec<String>,
     people: Vec<Person>,
@@ -164,10 +185,17 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
         .rule_for(path)?
         .filter(|r| r.group.as_ref() == Some(&group))
         .ok_or_else(not_klavos)?;
+    let members = klavo
+        .groups
+        .iter()
+        .find(|g| g.name == group)
+        .map(|g| g.members.clone())
+        .unwrap_or_default();
     Ok(Target {
         path: path.to_string(),
         format,
         rules: effective_rules(rule),
+        members,
         recipients: klavo.recipients(&group),
         people: klavo.people,
         existing: ctx.ws.read(path)?,
@@ -252,7 +280,13 @@ fn encrypt(ctx: &mut Ctx, t: &Target, plain: &str, source: Plain) -> Result<Stri
 
 /// Sets one top-level value (in a Kubernetes Secret: under `stringData`).
 /// An existing key keeps its place and comments; a new one goes last.
-pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> Result<(), Error> {
+/// Returns who can read the file when this created it.
+pub fn set(
+    ctx: &mut Ctx,
+    path: &str,
+    name: &str,
+    value: Zeroizing<String>,
+) -> Result<Option<NewFile>, Error> {
     let t = guard(ctx, path, Command::Set)?;
     if !valid_name(t.format, name) {
         return Err(cant_use(
@@ -301,7 +335,8 @@ pub fn set(ctx: &mut Ctx, path: &str, name: &str, value: Zeroizing<String>) -> R
             "the group's rules would leave that key unencrypted: use a name they encrypt",
         ));
     }
-    ctx.ws.write(&t.path, &text)
+    ctx.ws.write(&t.path, &text)?;
+    Ok(t.new_file())
 }
 
 /// Whether the top-level `name` (under `stringData` for a Kubernetes
@@ -415,7 +450,8 @@ pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome,
         });
     }
     ctx.ws.write(&t.path, &encrypted)?;
-    Ok(SaveOutcome::Saved)
+    Ok(t.new_file()
+        .map_or(SaveOutcome::Saved, SaveOutcome::Created))
 }
 
 /// The edited text as a document. The reasons say where, never what.

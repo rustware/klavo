@@ -8,7 +8,7 @@ use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person};
 use klavo::key::{Salt, derive};
-use klavo::ops::{self, Ctx, SaveOutcome};
+use klavo::ops::{self, Ctx, NewFile, SaveOutcome};
 use klavo::prompt::NoPrompt;
 #[cfg(unix)]
 use klavo::sops::Sops;
@@ -156,6 +156,7 @@ impl Fx {
 
     fn set(&self, path: &str, name: &str, value: &str) -> Result<(), Error> {
         self.with(|ctx| ops::set(ctx, path, name, Zeroizing::new(value.to_string())))
+            .map(|_| ())
     }
 }
 
@@ -401,7 +402,7 @@ fn edit_new_file() {
     assert_eq!(out, SaveOutcome::Unchanged);
     assert!(!fx.repo.path().join("secrets/staging/fresh/n.env").exists());
     let out = fx.with(|ctx| ops::save(ctx, &editing, "K=v\n")).unwrap();
-    assert_eq!(out, SaveOutcome::Saved);
+    assert_eq!(out, SaveOutcome::Created(staging_readers()));
     assert_eq!(
         fx.plain("secrets/staging/fresh/n.env", Format::Dotenv, &fx.ci_id),
         "K=v\n"
@@ -565,6 +566,34 @@ fn save_new(fx: &Fx, path: &str, text: &str) -> Result<SaveOutcome, Error> {
     fx.with(|ctx| ops::save(ctx, &editing, text))
 }
 
+fn staging_readers() -> NewFile {
+    NewFile {
+        group: "staging".into(),
+        members: vec!["ana".into(), "ci".into()],
+    }
+}
+
+#[test]
+fn set_on_a_new_file_says_who_reads_it() {
+    let fx = Fx::new();
+    let path = "secrets/staging/new.yaml";
+    let first = fx
+        .with(|ctx| ops::set(ctx, path, "k", Zeroizing::new("v".into())))
+        .unwrap();
+    assert_eq!(first, Some(staging_readers()));
+    let second = fx
+        .with(|ctx| ops::set(ctx, path, "k", Zeroizing::new("w".into())))
+        .unwrap();
+    assert_eq!(second, None);
+}
+
+#[test]
+fn edit_of_a_new_file_says_who_reads_it() {
+    let fx = Fx::new();
+    let out = save_new(&fx, "secrets/staging/new.yaml", "a: 1\n").unwrap();
+    assert_eq!(out, SaveOutcome::Created(staging_readers()));
+}
+
 #[test]
 fn edit_refuses_rules_that_encrypt_nothing() {
     let fx = Fx::new();
@@ -591,7 +620,7 @@ fn edit_saves_a_kubernetes_secret_under_data_only_rules() {
         "apiVersion: v1\nkind: Secret\ndata:\n    A: eA==\n",
     )
     .unwrap();
-    assert_eq!(out, SaveOutcome::Saved);
+    assert_eq!(out, SaveOutcome::Created(staging_readers()));
     let text = fx.read("secrets/staging/k8s.yaml");
     assert!(text.contains("kind: Secret"), "{text}");
     let body = &text[..text.find("sops:").unwrap()];
@@ -603,7 +632,7 @@ fn edit_with_only_empty_values_saves() {
     let fx = Fx::new();
     add_selector(&fx, "unencrypted_regex: \"^.*$\"");
     let out = save_new(&fx, "secrets/staging/empty.yaml", "a: ''\n").unwrap();
-    assert_eq!(out, SaveOutcome::Saved);
+    assert_eq!(out, SaveOutcome::Created(staging_readers()));
 }
 
 #[test]

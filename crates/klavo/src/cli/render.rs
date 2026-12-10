@@ -10,8 +10,8 @@ use crate::config::Klavo;
 use crate::files::{FileState, SecretFile};
 use crate::git::Published;
 use crate::ops::{
-    Access, Changed, FilePlan, KeyList, MemberKind, Onboarded, Onboarding, Removed, Status,
-    SyncPlan,
+    Access, Changed, FilePlan, KeyList, MemberKind, NewFile, Onboarded, Onboarding, Removed,
+    Status, SyncPlan,
 };
 use crate::sops::format::Rules;
 use crate::term::{clean, clean_line};
@@ -179,6 +179,15 @@ fn and_list(list: &[String]) -> String {
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// Who can read a file that was just created.
+pub fn new_file_readers(f: &NewFile) -> String {
+    format!(
+        "the members of {}: {}",
+        clean_line(&f.group),
+        and_list(&f.members)
+    )
 }
 
 /// `remove`: what changed, and what the person could read.

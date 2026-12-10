@@ -440,6 +440,31 @@ fn usage_errors_exit_2() {
     assert_eq!(fx.klavo(&["run", "true"]).code, 2);
 }
 
+#[test]
+fn set_of_a_new_file_names_who_reads_it() {
+    let fx = Fx::new();
+    let out = fx.klavo_in(&["set", "secrets/staging/new.env", "X"], "v\n");
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(
+        out.stdout,
+        "Set X in `secrets/staging/new.env`, a new file encrypted for the members of staging: ana and ci.\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_of_a_new_file_names_who_reads_it() {
+    let fx = Fx::new();
+    let mut cmd = fx.command(&["edit", "secrets/staging/new.env"]);
+    cmd.env("EDITOR", "sh -c 'printf \"X=1\\n\" > \"$0\"'");
+    let out = fx.run_with(cmd, "");
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(
+        out.stdout,
+        "Created `secrets/staging/new.env`, encrypted for the members of staging: ana and ci.\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn edit_saves_and_wipes_the_temp_file() {
