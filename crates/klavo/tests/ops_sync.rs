@@ -668,7 +668,7 @@ fn sync_refuses_uncommitted_sops_yaml() {
 
     let (mut unlock, _) = unlock_as(1);
     run(&fx.repo, &mut unlock, |ctx| {
-        ops::grant(ctx, "ben", "staging", true)
+        ops::grant(ctx, "ben", &["staging".to_string()], true)
     })
     .unwrap();
     let p = plan(&fx, &mut unlock);
@@ -1374,7 +1374,7 @@ fn adding_a_member_keeps_value_lines() {
     let before = fx.read("secrets/staging/a.yaml");
     let (mut unlock, _) = unlock_as(1);
     run(&fx.repo, &mut unlock, |ctx| {
-        ops::grant(ctx, "ben", "staging", false)
+        ops::grant(ctx, "ben", &["staging".to_string()], false)
     })
     .unwrap();
 
@@ -1406,7 +1406,7 @@ fn removing_a_member_rotates_and_locks_them_out() {
     let before = fx.read("secrets/staging/a.yaml");
     let (mut unlock, _) = unlock_as(1);
     run(&fx.repo, &mut unlock, |ctx| {
-        ops::revoke(ctx, "ci", "staging", false)
+        ops::revoke(ctx, "ci", &["staging".to_string()], false)
     })
     .unwrap();
 

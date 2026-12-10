@@ -225,19 +225,51 @@ fn add_takes_a_pasted_line_then_groups() {
 }
 
 #[test]
-fn groups_become_grants_then_revokes() {
+fn ticked_groups_become_one_grant() {
+    // ci is in production only.
     let mut a = app();
+    a.key(code(KeyCode::Down));
+    a.key(code(KeyCode::Down));
+    a.key(key('g'));
+    a.key(key(' '));
+    a.key(code(KeyCode::Down));
+    a.key(code(KeyCode::Down));
+    assert_eq!(
+        a.key(code(KeyCode::Enter)),
+        cmds(&[&["grant", "--", "ci", "default"]])
+    );
+}
+
+#[test]
+fn unticked_groups_become_one_revoke() {
+    // bob is in both groups.
+    let mut a = app();
+    a.key(code(KeyCode::Down));
     a.key(key('g'));
     a.key(key(' '));
     a.key(code(KeyCode::Down));
     a.key(key(' '));
     assert_eq!(
         a.key(code(KeyCode::Enter)),
-        cmds(&[
-            &["grant", "--", "ana", "production"],
-            &["revoke", "--", "ana", "default"]
-        ])
+        cmds(&[&["revoke", "--", "bob", "default", "production"]])
     );
+}
+
+#[test]
+fn adding_and_removing_groups_at_once_explains() {
+    let mut a = app();
+    a.key(key('g'));
+    a.key(key(' '));
+    a.key(code(KeyCode::Down));
+    a.key(key(' '));
+    assert_eq!(a.key(code(KeyCode::Enter)), None);
+    match a.dialog() {
+        Some(Dialog::Message(m)) => {
+            assert!(m.contains("separate steps"), "{m}");
+            assert!(m.contains("pull request"), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

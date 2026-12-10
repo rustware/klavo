@@ -38,7 +38,7 @@ Plain `klavo` in a terminal opens a full-screen view of the repository: who you 
 | `o` | Onboard yourself, into the groups you tick | `klavo onboard` |
 | `w` | Print your `whoami` line | `klavo whoami` |
 | `a` | Add someone from the line they pasted, into the groups you tick | `klavo add` |
-| `g` | Change the groups of the selected person or machine | `klavo grant`, `klavo revoke` |
+| `g` | Add the selected person or machine to the groups you tick, or take them out of the groups you untick (one or the other per step) | `klavo grant`, `klavo revoke` |
 | `d` | Remove the selected person or machine, after you type `y` | `klavo remove` |
 | `s` | Re-encrypt what needs it | `klavo sync` |
 | `e` | Edit the selected file in your editor | `klavo edit` |
@@ -154,11 +154,11 @@ Approvals: 0.
 ## `klavo grant` and `klavo revoke`
 
 ```text
-klavo grant <name> <group> [--no-commit]
-klavo revoke <name> <group> [--no-commit]
+klavo grant <name> <group>… [--no-commit]
+klavo revoke <name> <group>… [--no-commit]
 ```
 
-Adds a person or machine to a group, or takes them out of it. Files are re-encrypted by the next `klavo sync`. Refuses to remove the last member of a group.
+Adds a person or machine to one or more groups, or takes them out of them. Several groups make one change: one commit on one branch, named after all of them (`klavo/grant-<name>-<group>-<group>`). Nothing changes unless every group can take the change: a group that doesn't exist, someone who is already in a group they're being added to (or isn't in one they're being taken out of), or the last member of a group stops the whole command. Files are re-encrypted by the next `klavo sync`.
 
 Approvals: 0.
 

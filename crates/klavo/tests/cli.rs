@@ -407,6 +407,33 @@ fn completions_zsh() {
 }
 
 #[test]
+fn grant_and_revoke_take_several_groups() {
+    let fx = Fx::new();
+    let g = fx.klavo(&[
+        "group",
+        "add",
+        "prod",
+        "prod/**",
+        "-m",
+        "ana",
+        "--no-commit",
+    ]);
+    assert_eq!(g.code, 0, "{}", g.all());
+    let before = fx.read(".sops.yaml");
+    let bad = fx.klavo(&["grant", "bob", "staging", "prd", "--no-commit"]);
+    assert_eq!(bad.code, 1, "{}", bad.all());
+    assert_eq!(fx.read(".sops.yaml"), before);
+
+    let g = fx.klavo(&["grant", "bob", "staging", "prod", "--no-commit"]);
+    assert_eq!(g.code, 0, "{}", g.all());
+    assert!(g.all().contains("bob to staging, prod"), "{}", g.all());
+    let r = fx.klavo(&["revoke", "bob", "staging", "prod", "--no-commit"]);
+    assert_eq!(r.code, 0, "{}", r.all());
+    assert!(r.all().contains("bob from staging, prod"), "{}", r.all());
+    assert_eq!(fx.read(".sops.yaml"), before);
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let fx = Fx::new();
     assert_eq!(fx.klavo(&["grant", "bob"]).code, 2);

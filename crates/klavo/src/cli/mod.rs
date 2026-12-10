@@ -94,17 +94,19 @@ pub(crate) enum Cmd {
         #[command(flatten)]
         commit: NoCommit,
     },
-    /// Add a person or machine to a group
+    /// Add a person or machine to one or more groups
     Grant {
         name: String,
-        group: String,
+        #[arg(value_name = "GROUP", required = true)]
+        groups: Vec<String>,
         #[command(flatten)]
         commit: NoCommit,
     },
-    /// Take a person or machine out of a group
+    /// Take a person or machine out of one or more groups
     Revoke {
         name: String,
-        group: String,
+        #[arg(value_name = "GROUP", required = true)]
+        groups: Vec<String>,
         #[command(flatten)]
         commit: NoCommit,
     },
@@ -399,22 +401,22 @@ pub(crate) fn dispatch(
         }
         Cmd::Grant {
             name,
-            group,
+            groups,
             commit,
         } => finish(render::changed(&ops::grant(
             ctx,
             &name,
-            &group,
+            &groups,
             commit.no_commit,
         )?)),
         Cmd::Revoke {
             name,
-            group,
+            groups,
             commit,
         } => finish(render::changed(&ops::revoke(
             ctx,
             &name,
-            &group,
+            &groups,
             commit.no_commit,
         )?)),
         Cmd::Group { command } => group(ctx, command)?,

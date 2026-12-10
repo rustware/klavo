@@ -91,12 +91,15 @@ mod tests {
             &["add", "--", "bob ssh-ed25519 AAAA age1x"],
             &["grant", "--", "bob", "staging"],
             &["revoke", "--", "bob", "staging"],
+            &["grant", "--", "bob", "staging", "prod"],
+            &["revoke", "--", "bob", "staging", "prod"],
             &["remove", "--", "bob"],
             &["edit", "--", "secrets/a.yaml"],
             &["group", "add", "--", "ops", "ops/**", "infra/**"],
         ] {
             assert!(parse_command(&args(list)).is_ok(), "{list:?}");
         }
+        assert!(parse_command(&args(&["grant", "--", "bob"])).is_err());
         assert!(parse_command(&[]).is_err());
         assert!(parse_command(&args(&["no-such-command"])).is_err());
     }

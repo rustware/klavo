@@ -158,7 +158,8 @@ fn optional_people(ctx: &Ctx) -> Result<Vec<Person>, Error> {
         .unwrap_or_default())
 }
 
-fn grant_all(klavo: &mut Klavo, name: &str, groups: &[String]) -> Result<(), Error> {
+/// Puts `name` in each of `groups`.
+pub(super) fn grant_all(klavo: &mut Klavo, name: &str, groups: &[String]) -> Result<(), Error> {
     for g in groups {
         klavo.grant(name, g)?;
     }

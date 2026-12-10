@@ -773,15 +773,29 @@ impl App {
                         .position(|x| x == g)
                         .is_some_and(|i| had.get(i).copied().unwrap_or(false))
                 };
-                let grants = picked(true).into_iter().filter(|g| !was(g));
-                let revokes = picked(false).into_iter().filter(|g| was(g));
-                let list: Vec<Vec<String>> = grants
-                    .map(|g| ["grant", "--", name.as_str(), g.as_str()])
-                    .chain(revokes.map(|g| ["revoke", "--", name.as_str(), g.as_str()]))
-                    .map(|a| args(&a))
-                    .collect();
+                let grants: Vec<&String> = picked(true).into_iter().filter(|g| !was(g)).collect();
+                let revokes: Vec<&String> = picked(false).into_iter().filter(|g| was(g)).collect();
+                // Each command is its own branch and pull request, so one
+                // step either adds or removes.
+                let (action, changed) = match (grants.is_empty(), revokes.is_empty()) {
+                    (true, true) => {
+                        self.finish();
+                        return None;
+                    }
+                    (false, true) => ("grant", grants),
+                    (true, false) => ("revoke", revokes),
+                    (false, false) => {
+                        self.message(
+                            "Nothing was changed. Add groups and remove groups in separate steps: \
+                             each becomes its own pull request.",
+                        );
+                        return None;
+                    }
+                };
+                let mut list = args(&[action, "--", &name]);
+                list.extend(changed.into_iter().cloned());
                 self.finish();
-                (!list.is_empty()).then_some(Request::Commands(list))
+                Some(Request::Commands(vec![list]))
             }
             _ => {
                 self.finish();
