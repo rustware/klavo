@@ -5,6 +5,16 @@ What changed in each release of Klavo. Versions follow
 release (0.2, 0.3) may change commands or what Klavo writes into a
 repository; the notes say so when it does.
 
+## 0.1.2 - 2026-12-12
+
+- When the npm package can't find Klavo's binary for your platform, its
+  message also names a likely cause it used to leave out: a `node_modules`
+  folder copied or mounted from another operating system, such as one
+  installed on macOS and used inside a Linux container.
+- The link to the documentation in the README works on crates.io.
+- Releases are published to npm and crates.io without a stored token: both
+  registries trust this repository's release workflow itself.
+
 ## 0.1.1 - 2026-12-11
 
 - The npm package is `@klavo/cli`: install Klavo with `npm i -g @klavo/cli`,
