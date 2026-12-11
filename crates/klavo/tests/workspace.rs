@@ -1,7 +1,6 @@
 mod common;
 
 use common::repo::TempRepo;
-use klavo::Error;
 use klavo::workspace::Workspace;
 
 #[test]
@@ -204,13 +203,13 @@ fn reads_and_writes_refuse_links() {
     assert!(ws.through_link("secrets/staging/ext/new.yaml").unwrap());
     assert!(!ws.through_link("secrets/staging/plain.yaml").unwrap());
     let err = ws.read("secrets/staging/link.yaml").unwrap_err();
-    assert!(matches!(err, Error::Linked { .. }), "{err}");
+    assert!(matches!(err, klavo::Error::Linked { .. }), "{err}");
     assert!(
         err.to_string().contains("`secrets/staging/link.yaml`"),
         "{err}"
     );
     let err = ws.write("secrets/staging/ext/new.yaml", "x").unwrap_err();
-    assert!(matches!(err, Error::Linked { .. }), "{err}");
+    assert!(matches!(err, klavo::Error::Linked { .. }), "{err}");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "a: 1\n");
 }
