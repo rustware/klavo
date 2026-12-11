@@ -14,7 +14,7 @@ checked against a pinned hash, the first time it needs it: there's no `sops` or 
 ## Install
 
 ```sh
-npm i -g klavo        # or run it once with: npx klavo
+npm i -g @klavo/cli   # or run it once with: npx @klavo/cli
 cargo install klavo   # builds from source
 ```
 

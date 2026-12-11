@@ -9,7 +9,7 @@ test('homepage first screen', () => {
   const text = textOf(home);
   assert.ok(home.includes('<h1>Team secrets that live in <em>your repo,</em> unlocked by <em>your fingerprint.</em></h1>'));
   assert.ok(text.includes("Klavo keeps your team's secrets encrypted in git with SOPS. Your key comes from your password manager, and Touch ID or Windows Hello approves every unlock. No key files on disk."));
-  assert.ok(home.includes('<code id="install-npm">npm i -g klavo</code>'), 'install command is selectable text');
+  assert.ok(home.includes('<code id="install-npm">npm i -g @klavo/cli</code>'), 'install command is selectable text');
   for (const label of [
     'In your repo', 'Secrets sit next to your code', 'On your laptop', 'Your password manager unlocks',
     'Touch ID approves. No key file ever touches your disk.', 'In your process', 'Your app gets the values',
@@ -26,7 +26,7 @@ test('homepage first screen', () => {
 test('homepage sections', () => {
   const home = page('/');
   for (const id of ['how', 'tui', 'install']) assert.ok(home.includes(`id="${id}"`), `missing #${id}`);
-  for (const s of ['cargo install klavo', 'npx klavo', 'https://github.com/rustware/klavo/releases',
+  for (const s of ['cargo install klavo', 'npx @klavo/cli', 'https://github.com/rustware/klavo/releases',
     'href="/docs/getting-started/"', 'href="/docs/existing-sops/"', 'install-npm-2', 'install-cargo'])
     assert.ok(home.includes(s), `missing ${s}`);
 });

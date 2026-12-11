@@ -26,7 +26,7 @@ function launcher(version, change = (deps) => deps) {
   const optionalDependencies = change(
     Object.fromEntries(NAMES.map((name) => [name, version])),
   );
-  return JSON.stringify({ name: "klavo", version, optionalDependencies });
+  return JSON.stringify({ name: "@klavo/cli", version, optionalDependencies });
 }
 
 test("the tag must match every version", async () => {

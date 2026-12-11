@@ -4,7 +4,7 @@
 //
 // `--binaries` holds one folder per Rust target, named as the target, with
 // that target's binary inside. `--out` gets one folder per platform package
-// and `klavo/` for the launcher, each ready for `npm publish`.
+// and `klavo/` for the launcher (`@klavo/cli`), each ready for `npm publish`.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -39,6 +39,11 @@ function launcherManifest() {
   return JSON.parse(
     fs.readFileSync(path.join(launcherDir, "package.json"), "utf8"),
   );
+}
+
+// The npm name of the launcher: the package people install.
+export function launcherName() {
+  return launcherManifest().name;
 }
 
 function writeJson(file, value) {
@@ -80,7 +85,7 @@ export function packPlatform({ target, version, binary, out }) {
   fs.writeFileSync(
     path.join(dir, "README.md"),
     `# ${name}\n\nThe Klavo binary for ${platform}-${arch}. ` +
-      "Install [`klavo`](https://www.npmjs.com/package/klavo) instead: " +
+      `Install [\`${launcher.name}\`](https://www.npmjs.com/package/${launcher.name}) instead: ` +
       "it picks the right package for your machine.\n",
   );
   copyLicences(dir);

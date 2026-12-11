@@ -92,12 +92,17 @@ test("packing writes one package per platform and the launcher", async (t) => {
     for (const file of ["README.md", "LICENSE-MIT", "LICENSE-APACHE"]) {
       assert.ok(fs.statSync(path.join(dir, file)).size > 0, `${target} ${file}`);
     }
+    // The readme sends people to the package they should install.
+    assert.match(
+      fs.readFileSync(path.join(dir, "README.md"), "utf8"),
+      /npmjs\.com\/package\/@klavo\/cli\b/,
+    );
   }
 
   const launcher = JSON.parse(
     fs.readFileSync(path.join(out, "klavo", "package.json"), "utf8"),
   );
-  assert.equal(launcher.name, "klavo");
+  assert.equal(launcher.name, "@klavo/cli");
   assert.equal(launcher.version, "1.2.3");
   for (const { platform, arch } of Object.values(targets)) {
     assert.equal(

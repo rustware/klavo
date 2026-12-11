@@ -203,11 +203,11 @@ jobs:
           npm init -y > /dev/null
           # The other platforms' packages aren't on npm yet.
           npm install --omit=optional \
-            "$GITHUB_WORKSPACE/npm-dist/klavo-$VERSION.tgz" \
+            "$GITHUB_WORKSPACE/npm-dist/klavo-cli-$VERSION.tgz" \
             "$GITHUB_WORKSPACE/npm-dist/klavo-linux-x64-$VERSION.tgz"
           said=$(npx --no-install klavo --version)
           if [ "$said" != "klavo $VERSION" ]; then
-            echo "::error::\`npx klavo --version\` said \`$said\`, not \`klavo $VERSION\`"
+            echo "::error::\`npx klavo --version\` from the installed packages said \`$said\`, not \`klavo $VERSION\`"
             exit 1
           fi
       - name: Rehearse the npm publish
@@ -297,6 +297,12 @@ jobs:
             true) gh release upload "$GITHUB_REF_NAME" dist/* --clobber ;;
             *) echo "The release $GITHUB_REF_NAME is already public." ;;
           esac
+      # npm goes first: it is the registry more likely to refuse something,
+      # and the crate isn't out yet if it does.
+      - name: Publish the npm packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node npm/scripts/publish.mjs --dir npm-dist --version "$VERSION"
       - name: Publish the crate
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -315,10 +321,6 @@ jobs:
               exit 1
               ;;
           esac
-      - name: Publish the npm packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: node npm/scripts/publish.mjs --dir npm-dist --version "$VERSION"
       - name: Make the GitHub release public
         env:
           GH_TOKEN: ${{ github.token }}

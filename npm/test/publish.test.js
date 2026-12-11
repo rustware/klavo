@@ -31,7 +31,7 @@ function fakeTarballs(root, version, skip) {
   fs.mkdirSync(dir);
   const names = [
     ...PLATFORMS.map((platform) => `klavo-${platform}-${version}.tgz`),
-    `klavo-${version}.tgz`,
+    `klavo-cli-${version}.tgz`,
   ];
   for (const name of names) {
     if (name !== skip) fs.writeFileSync(path.join(dir, name), "");
@@ -68,7 +68,7 @@ test("the platform packages are published first and the launcher last", async (t
     published.map(([, , file]) => path.basename(file)),
     [
       ...PLATFORMS.map((platform) => `klavo-${platform}-1.2.3.tgz`),
-      "klavo-1.2.3.tgz",
+      "klavo-cli-1.2.3.tgz",
     ],
   );
   for (const [, ...args] of published) {
@@ -111,7 +111,7 @@ test("a package that is already on npm is left alone", async (t) => {
     npm.calls.filter(([what]) => what === "view").map(([, spec]) => spec),
     [
       ...PLATFORMS.map((platform) => `@klavo/${platform}@1.2.3`),
-      "klavo@1.2.3",
+      "@klavo/cli@1.2.3",
     ],
   );
   const published = npm.calls
@@ -192,5 +192,5 @@ test("the command rehearses a publish of real tarballs with npm itself", async (
     { cwd: root, env, encoding: "utf8" },
   );
   assert.equal(real.status, 1);
-  assert.match(real.stderr, /klavo-9\.9\.9\.tgz/);
+  assert.match(real.stderr, /klavo-cli-9\.9\.9\.tgz/);
 });
