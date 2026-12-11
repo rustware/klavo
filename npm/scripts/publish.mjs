@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { platformPackages } from "./pack.mjs";
+import { launcherName, platformPackages } from "./pack.mjs";
 
 // The file `npm pack` writes for a package: `@klavo/linux-x64` at 1.2.3 is
 // `klavo-linux-x64-1.2.3.tgz`.
@@ -43,7 +43,7 @@ const realNpm = {
 };
 
 export function publishAll({ dir, version, dryRun, npm = realNpm, log = console.log }) {
-  const packages = [...platformPackages(), "klavo"].map((name) => ({
+  const packages = [...platformPackages(), launcherName()].map((name) => ({
     name,
     // Absolute: npm reads `folder/file.tgz` as a GitHub repository.
     file: path.resolve(dir, tarballName(name, version)),

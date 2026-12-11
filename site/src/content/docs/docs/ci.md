@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: npm i -g klavo
+      - run: npm i -g @klavo/cli
       - run: klavo run -g staging -- npm test
         env:
           KLAVO_AGE_KEY: ${{ secrets.KLAVO_AGE_KEY }}

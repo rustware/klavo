@@ -10,7 +10,7 @@ This page takes you from nothing to an encrypted secret your app can use. It tak
 Pick one:
 
 ```sh
-npm i -g klavo        # or run it once with: npx klavo
+npm i -g @klavo/cli   # or run it once with: npx @klavo/cli
 cargo install klavo   # builds from source
 ```
 

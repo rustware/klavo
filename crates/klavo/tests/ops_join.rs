@@ -17,7 +17,7 @@ const README: &str = "# Secrets
 
 The files in this directory are encrypted with [SOPS](https://github.com/getsops/sops). Who can read them is set in `.sops.yaml` and managed with [Klavo](https://klavo.dev).
 
-- Install Klavo: `npm i -g klavo` or `cargo install klavo`.
+- Install Klavo: `npm i -g @klavo/cli` or `cargo install klavo`.
 - Get access: run `klavo onboard` and open the pull request it links to. Someone who already has access finishes it with `klavo sync`.
 - Run your app with these secrets: `klavo run -- <command>`.
 ";
