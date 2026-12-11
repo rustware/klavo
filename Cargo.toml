@@ -41,3 +41,9 @@ zeroize = "1"
 # The installed sops (about 50 MB) is hashed each time Klavo uses it.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Release builds: smaller and a little faster, at the cost of build time.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
