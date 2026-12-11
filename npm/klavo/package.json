@@ -1,6 +1,6 @@
 {
   "name": "klavo",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Team secrets in your repo, encrypted with SOPS and unlocked by your password manager's SSH agent",
   "keywords": ["sops", "age", "secrets", "ssh-agent", "cli"],
   "homepage": "https://klavo.dev",
@@ -18,11 +18,11 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@klavo/darwin-arm64": "0.0.0",
-    "@klavo/darwin-x64": "0.0.0",
-    "@klavo/linux-arm64": "0.0.0",
-    "@klavo/linux-x64": "0.0.0",
-    "@klavo/win32-arm64": "0.0.0",
-    "@klavo/win32-x64": "0.0.0"
+    "@klavo/darwin-arm64": "0.1.0",
+    "@klavo/darwin-x64": "0.1.0",
+    "@klavo/linux-arm64": "0.1.0",
+    "@klavo/linux-x64": "0.1.0",
+    "@klavo/win32-arm64": "0.1.0",
+    "@klavo/win32-x64": "0.1.0"
   }
 }

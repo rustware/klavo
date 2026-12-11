@@ -5,9 +5,6 @@ description: Install Klavo, set up a key, and encrypt your first secret in about
 
 This page takes you from nothing to an encrypted secret your app can use. It takes about five minutes.
 
-> [!NOTE]
-> Klavo isn't released yet. These docs describe version 0.1.
-
 ## Install
 
 Pick one:
@@ -17,7 +14,21 @@ npm i -g klavo        # or run it once with: npx klavo
 cargo install klavo   # builds from source
 ```
 
-Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://github.com/rustware/klavo/releases), with checksums. Klavo is a single program: you don't need to install `sops` or `age`. The first command that needs `sops` downloads the official release once, checks it against a hash built into Klavo, and keeps it in `~/.klavo/sops/` (see [The `sops` download](commands.md#the-sops-download)).
+Binaries for macOS, Linux and Windows are also on [GitHub Releases](https://github.com/rustware/klavo/releases). Each release has a `SHA256SUMS` file, and a record of the build that made each archive, which the GitHub CLI checks:
+
+```sh
+gh attestation verify <the archive you downloaded> --repo rustware/klavo
+```
+
+The macOS binaries aren't notarized by Apple yet, so macOS refuses to open one that a browser downloaded. Removing the mark the browser left lets it run:
+
+```sh
+xattr -d com.apple.quarantine ./klavo
+```
+
+Installing with npm or cargo doesn't need this.
+
+Klavo is a single program: you don't need to install `sops` or `age`. The first command that needs `sops` downloads the official release once, checks it against a hash built into Klavo, and keeps it in `~/.klavo/sops/` (see [The `sops` download](commands.md#the-sops-download)).
 
 ## Set up a key in your password manager
 

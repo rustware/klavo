@@ -157,7 +157,10 @@ fn version_and_help() {
     let fx = Fx::new();
     let v = fx.klavo(&["--version"]);
     assert_eq!(v.code, 0);
-    assert_eq!(v.stdout.trim(), "klavo 0.0.0");
+    assert_eq!(
+        v.stdout.trim(),
+        concat!("klavo ", env!("CARGO_PKG_VERSION"))
+    );
     let h = fx.klavo(&["--help"]);
     assert_eq!(h.code, 0, "{}", h.stderr);
     for cmd in [
