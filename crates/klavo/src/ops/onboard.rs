@@ -432,6 +432,7 @@ fn basis<'k>(
         ids: Some(std::slice::from_ref(old)),
         // Checked against what the plan gives access to.
         check_proofs: false,
+        name_variables: false,
     })
 }
 

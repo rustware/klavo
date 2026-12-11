@@ -10,6 +10,7 @@ pub mod run;
 mod status;
 mod sync;
 mod values;
+mod var_changes;
 
 pub use config_change::{ChangeMeta, Changed, change_config};
 pub use join::{
@@ -22,6 +23,7 @@ pub use onboard::{Onboarded, Onboarding, onboard, onboard_apply, onboard_plan};
 pub use status::{Status, status};
 pub use sync::{Access, FilePlan, MemberKind, RulesChange, SyncPlan, Synced, apply, plan};
 pub use values::{Editing, NewFile, SaveOutcome, open, save, set};
+pub use var_changes::{VarChange, VarChanges, var_changes};
 
 use crate::prompt::Prompt;
 use crate::sops::LazySops;

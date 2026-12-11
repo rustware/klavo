@@ -13,7 +13,7 @@ use klavo::ops::Ctx;
 use klavo::ops::run::{self, Env};
 use klavo::prompt::NoPrompt;
 use klavo::sops::LazySops;
-use klavo::sops::format::{Format, PlainDoc, Rules};
+use klavo::sops::format::{Format, PlainDoc, Rules, SopsFile};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
 use std::cell::Cell;
@@ -727,4 +727,96 @@ fn linked_file_is_skipped_with_a_note() {
         "{:?}",
         env.notes
     );
+}
+
+/// What `variable_names` reads from `src` once the real `sops` encrypted it
+/// with `rules`, sorted.
+fn encrypted_names(format: Format, src: &str, rules: &Rules) -> Vec<String> {
+    let key = Identity::generate().to_public().to_string();
+    let text = encrypt_for_keys(format, src, rules, &[key]);
+    let file = SopsFile::parse(format, &text).unwrap();
+    let mut names = run::variable_names(&file.tree, format);
+    names.sort();
+    names
+}
+
+/// The names `values_of` gives for the plaintext `src`, sorted.
+fn names_run_sets(format: Format, src: &str) -> Vec<String> {
+    let mut names: Vec<String> = values(format, src).0.into_iter().map(|(n, _)| n).collect();
+    names.sort();
+    names
+}
+
+/// The way Kubernetes Secrets are usually encrypted: only their values.
+fn secret_rules() -> Rules {
+    Rules {
+        encrypted_regex: Some("^(data|stringData)$".into()),
+        ..Rules::default()
+    }
+}
+
+#[test]
+fn variable_names_match_what_run_sets() {
+    let default = Rules::sops_default();
+    let secret = "apiVersion: v1\nkind: Secret\nmetadata:\n    name: app\ntype: Opaque\ndata:\n    tls.crt: aGk=\n    TOKEN: aGk=\nstringData:\n    S: s\n";
+    let cases = [
+        (Format::Dotenv, "A=1\nB=\"x y\"\nC='z'\n", &default),
+        (
+            Format::Yaml,
+            "port: 5432\nDB_URL: x\nnested:\n    a: 1\nlist:\n    - 1\n\"A=B\": x\nplain_unencrypted: y\n",
+            &default,
+        ),
+        (
+            Format::Json,
+            "{\"API\": \"x\", \"N\": 1, \"obj\": {\"a\": 1}, \"T\": true}\n",
+            &default,
+        ),
+        (Format::Yaml, secret, &secret_rules()),
+        (
+            Format::Json,
+            "{\"kind\": \"Secret\", \"data\": {\"T\": \"aGk=\"}, \"stringData\": {\"S\": \"s\"}}\n",
+            &secret_rules(),
+        ),
+        // Not a Secret: `data` is just a nested key.
+        (
+            Format::Yaml,
+            "kind: Other\ndata:\n    X: 1\nY: 2\n",
+            &secret_rules(),
+        ),
+    ];
+    for (format, src, rules) in cases {
+        let names = encrypted_names(format, src, rules);
+        assert!(!names.is_empty(), "{src}");
+        assert_eq!(names, names_run_sets(format, src), "{src}");
+    }
+    assert_eq!(
+        encrypted_names(Format::Yaml, secret, &secret_rules()),
+        ["S", "TOKEN"]
+    );
+
+    // `run` refuses a denied name; it is never one it would set.
+    for (format, src, rules) in [
+        (Format::Dotenv, "LD_PRELOAD=x\nTOKEN=y\n", &default),
+        (Format::Yaml, "LD_PRELOAD: x\nTOKEN: y\n", &default),
+        (
+            Format::Yaml,
+            "kind: Secret\nstringData:\n    LD_PRELOAD: x\n    TOKEN: y\n",
+            &secret_rules(),
+        ),
+    ] {
+        assert!(run::values_of(&doc(format, src), "f").is_err(), "{src}");
+        assert_eq!(encrypted_names(format, src, rules), ["TOKEN"], "{src}");
+    }
+}
+
+#[test]
+fn a_secret_whose_kind_is_encrypted_gives_the_names_of_both_readings() {
+    // With sops's default rules `kind` is encrypted too, so the names can't
+    // tell a Secret from another file: they include what either would set.
+    let src = "apiVersion: v1\nkind: Secret\nmetadata:\n    name: app\ndata:\n    tls.crt: aGk=\n    TOKEN: aGk=\nstringData:\n    S: s\n";
+    assert_eq!(
+        encrypted_names(Format::Yaml, src, &Rules::sops_default()),
+        ["S", "TOKEN", "apiVersion", "kind"]
+    );
+    assert_eq!(names_run_sets(Format::Yaml, src), ["S", "TOKEN"]);
 }

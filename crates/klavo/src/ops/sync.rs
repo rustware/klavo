@@ -12,6 +12,7 @@ use age::x25519::Identity;
 use super::Ctx;
 use super::config_change::{SOPS_YAML, ensure_clean, publish};
 use super::crypt::{self, Plain, Refused, Rekey, Spot};
+use super::var_changes::{VarChanges, var_changes};
 use crate::Error;
 use crate::agent::AgentKey;
 use crate::config::{Klavo, SopsYaml};
@@ -84,6 +85,9 @@ pub struct SyncPlan {
     /// Up-to-date files an earlier sync re-encrypted but didn't commit;
     /// they join this sync's commit. Sorted.
     pub leftovers: Vec<String>,
+    /// The variables `klavo run` would set that this branch adds or
+    /// removes; `None` without a commit to compare with. Information only.
+    pub var_changes: Option<VarChanges>,
 }
 
 /// What `apply` did.
@@ -423,6 +427,8 @@ pub(super) struct Basis<'k> {
     pub(super) ids: Option<&'k [Identity]>,
     /// Whether to refuse while any person's entry isn't valid.
     pub(super) check_proofs: bool,
+    /// Whether the plan names the variables this branch adds or removes.
+    pub(super) name_variables: bool,
 }
 
 /// The up-to-date files of Klavo's groups that git reports as changed and
@@ -478,6 +484,7 @@ fn survey(ctx: &mut Ctx, no_commit: bool) -> Result<Survey, Error> {
         former: Vec::new(),
         ids: None,
         check_proofs: true,
+        name_variables: true,
     };
     survey_of(ctx, basis, no_commit)
 }
@@ -490,6 +497,7 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
         mut former,
         ids,
         check_proofs: checks,
+        name_variables,
     } = basis;
     if checks {
         check_proofs(&klavo)?;
@@ -524,6 +532,11 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
         .collect();
     let mut out = SyncPlan {
         leftovers,
+        var_changes: if name_variables {
+            var_changes(ctx.ws, &cfg, &scanned)
+        } else {
+            None
+        },
         ..SyncPlan::default()
     };
     let mut prepared: Vec<(FilePlan, Prepared)> = Vec::new();

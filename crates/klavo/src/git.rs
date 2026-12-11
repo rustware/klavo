@@ -114,6 +114,24 @@ pub struct FormerMember {
     pub ssh: Option<String>,
 }
 
+/// A commit to compare the working tree with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Base {
+    pub commit: String,
+    /// The default branch, when the commit is where this branch left it;
+    /// `None` when it is HEAD.
+    pub branch: Option<String>,
+}
+
+/// A regular file in a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeFile {
+    /// `/`-separated, relative to the config dir.
+    pub path: String,
+    /// The id of its content.
+    pub blob: String,
+}
+
 pub struct Git<'a> {
     ws: &'a Workspace,
 }
@@ -192,6 +210,94 @@ impl<'a> Git<'a> {
         if !out.ok {
             return Ok(None);
         }
+        Ok(String::from_utf8(out.stdout).ok())
+    }
+
+    /// What to compare the working tree with: the commit where this
+    /// branch left the default branch (the local one, else `origin`'s).
+    /// On the default branch itself, on a branch without commits of its
+    /// own, or without a default branch: HEAD. `None` before the first
+    /// commit.
+    pub fn base(&self) -> Result<Option<Base>, Error> {
+        let Some(head) = self.commit_of("HEAD")? else {
+            return Ok(None);
+        };
+        let branch = self.default_branch()?;
+        for prefix in ["refs/heads", "refs/remotes/origin"] {
+            let reference = format!("{prefix}/{branch}");
+            if self.commit_of(&reference)?.is_none() {
+                continue;
+            }
+            let out = self.run(&["merge-base", "HEAD", &reference])?;
+            if out.ok {
+                let fork = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !fork.is_empty() && fork != head {
+                    return Ok(Some(Base {
+                        commit: fork,
+                        branch: Some(branch),
+                    }));
+                }
+            }
+            break;
+        }
+        Ok(Some(Base {
+            commit: head,
+            branch: None,
+        }))
+    }
+
+    /// The commit `rev` names, or `None` when there is none.
+    fn commit_of(&self, rev: &str) -> Result<Option<String>, Error> {
+        let out = self.run(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ])?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((out.ok && !id.is_empty()).then_some(id))
+    }
+
+    /// The regular files of `commit` under the config dir, sorted. Links
+    /// and submodules are left out, so nothing is read through a link.
+    pub fn files_at(&self, commit: &str) -> Result<Vec<TreeFile>, Error> {
+        let out = self.run_ok(
+            "list the files of a commit",
+            &["ls-tree", "-r", "-z", "--full-tree", commit],
+        )?;
+        let prefix = match self.ws.config_prefix() {
+            p if p.is_empty() => p,
+            p => format!("{p}/"),
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut files = Vec::new();
+        // `<mode> <type> <id>\t<path>`
+        for entry in text.split('\0').filter(|e| !e.is_empty()) {
+            let Some((info, path)) = entry.split_once('\t') else {
+                continue;
+            };
+            let mut info = info.split(' ');
+            let (Some(mode), Some("blob"), Some(blob)) = (info.next(), info.next(), info.next())
+            else {
+                continue;
+            };
+            if !matches!(mode, "100644" | "100755") {
+                continue;
+            }
+            if let Some(rel) = path.strip_prefix(&prefix) {
+                files.push(TreeFile {
+                    path: rel.to_string(),
+                    blob: blob.to_string(),
+                });
+            }
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+
+    /// The content of a blob, or `None` when it isn't text.
+    pub fn blob_text(&self, blob: &str) -> Result<Option<String>, Error> {
+        let out = self.run_ok("read a file of a commit", &["cat-file", "blob", blob])?;
         Ok(String::from_utf8(out.stdout).ok())
     }
 

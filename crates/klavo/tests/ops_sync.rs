@@ -2115,6 +2115,30 @@ fn copied_file_is_flagged_in_the_plan() {
 }
 
 #[test]
+fn plan_names_the_variables_a_branch_adds() {
+    let fx = Fx::new(&["ana"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    fx.commit("files");
+    fx.repo.git(&["checkout", "-b", "feature"]);
+    fx.secret_with(
+        "secrets/staging/b.yaml",
+        "NEW: x\n",
+        &Rules::sops_default(),
+        &["ana"],
+    );
+    fx.commit("b");
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    let v = p.var_changes.expect("a base to compare with");
+    assert_eq!(v.since, "`main`");
+    assert_eq!(v.groups.len(), 1, "{v:?}");
+    assert_eq!(v.groups[0].group, "staging");
+    assert_eq!(v.groups[0].added, ["NEW"]);
+    assert!(v.groups[0].removed.is_empty());
+}
+
+#[test]
 fn new_member_is_not_flagged_as_a_copy() {
     let fx = Fx::new(&["ana"]);
     fx.secret("secrets/staging/a.yaml", &["ana"]);

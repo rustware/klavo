@@ -16,7 +16,7 @@ use klavo::cli::editor::editor_words_for;
 use klavo::cli::{ValueSource, render, value_source};
 use klavo::config::{Klavo, Machine};
 use klavo::ops::run::values_of;
-use klavo::ops::{Access, FilePlan, MemberKind, RulesChange, SyncPlan};
+use klavo::ops::{Access, FilePlan, MemberKind, RulesChange, SyncPlan, VarChange, VarChanges};
 use klavo::sops::format::{Format, PlainDoc, Rules};
 
 /// The test binary re-invoked by `run_passes_values_and_exit_code`.
@@ -541,6 +541,7 @@ fn sync_plan_layout() {
         unreadable: vec![],
         blocked: vec![],
         leftovers: vec![],
+        var_changes: None,
     };
     let text = render::sync_plan(&plan, &t.klavo);
     let expected = format!(
@@ -602,6 +603,89 @@ fn sync_plan_flags_files_that_may_be_copied() {
     );
 }
 
+fn var_change(group: &str, added: &[&str], removed: &[&str]) -> VarChange {
+    VarChange {
+        group: group.into(),
+        added: added.iter().map(|s| s.to_string()).collect(),
+        removed: removed.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[test]
+fn variable_changes_are_listed_per_group() {
+    let changes = VarChanges {
+        since: "`main`".into(),
+        groups: vec![
+            var_change("prod", &["DEBUG_HOOK", "TOKEN"], &["OLD_KEY"]),
+            var_change("staging", &["API_URL"], &[]),
+            var_change("ops\u{1b}[2J", &[], &["GONE\nX"]),
+        ],
+    };
+    assert_eq!(
+        render::var_changes(&changes),
+        "Variables `klavo run` would set that changed since `main`:\n  prod: added `DEBUG_HOOK`, `TOKEN`; removed `OLD_KEY`\n  staging: added `API_URL`\n  ops\\u{1B}[2J: removed `GONE\\u{A}X`\n"
+    );
+    let none = VarChanges {
+        since: "the last commit".into(),
+        groups: vec![],
+    };
+    assert_eq!(render::var_changes(&none), "");
+}
+
+#[test]
+fn sync_plan_shows_variable_changes() {
+    let t = team();
+    let plan = SyncPlan {
+        files: vec![FilePlan {
+            path: "secrets/staging/new.yaml".into(),
+            group: "staging".into(),
+            gains: vec![person("ben", "SHA256:full", "age1ben")],
+            loses: vec![],
+            unknown: vec![],
+            new_data_key: false,
+            rules_change: None,
+            may_be_copied: true,
+        }],
+        unreadable: vec![],
+        blocked: vec![("secrets/staging/y.env".into(), "it is broken".into())],
+        leftovers: vec![],
+        var_changes: Some(VarChanges {
+            since: "`main`".into(),
+            groups: vec![var_change("staging", &["NEW"], &[])],
+        }),
+    };
+    let text = render::sync_plan(&plan, &t.klavo);
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {text}"))
+    };
+    let block =
+        "Variables `klavo run` would set that changed since `main`:\n  staging: added `NEW`\n";
+    assert!(at("may have been copied") < at(block), "{text}");
+    assert!(at(block) < at("Won't re-encrypt"), "{text}");
+}
+
+#[test]
+fn status_shows_variable_changes_after_the_files() {
+    let mut st = common::tui::status_with(&["ana"], common::tui::two_files());
+    st.unmanaged_rules = 1;
+    st.var_changes = Some(VarChanges {
+        since: "the last commit".into(),
+        groups: vec![var_change("default", &["NEW"], &[])],
+    });
+    let text = render::status(&st, "ana");
+    let block = "Variables `klavo run` would set that changed since the last commit:\n  default: added `NEW`\n";
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {text}"))
+    };
+    assert!(at("Files:") < at(block), "{text}");
+    assert!(at(block) < at("1 creation rule"), "{text}");
+
+    st.var_changes = None;
+    assert!(!render::status(&st, "ana").contains("Variables"));
+}
+
 #[test]
 fn rules_text_lists_every_set_selector() {
     assert_eq!(render::rules_text(&Rules::default()), "none");
@@ -636,6 +720,7 @@ fn sync_plan_names_former_members_and_unknown_keys() {
         unreadable: vec!["secrets/staging/x.env".into()],
         blocked: vec![("secrets/staging/y.env".into(), "it is broken".into())],
         leftovers: vec![],
+        var_changes: None,
     };
     let text = render::sync_plan(&plan, &t.klavo);
     assert!(
@@ -845,6 +930,7 @@ fn sync_plan_tells_a_replaced_key_from_a_former_member() {
         unreadable: vec![],
         blocked: vec![],
         leftovers: vec![],
+        var_changes: None,
     };
     assert_ne!(ana_now.age, "age1old");
     let text = render::sync_plan(&plan, &t.klavo);

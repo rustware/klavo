@@ -11,7 +11,7 @@ use crate::files::{FileState, SecretFile};
 use crate::git::Published;
 use crate::ops::{
     Access, Changed, FilePlan, KeyList, MemberKind, NewFile, Onboarded, Onboarding, Removed,
-    Status, SyncPlan,
+    Status, SyncPlan, VarChanges,
 };
 use crate::sops::format::Rules;
 use crate::term::{clean, clean_line};
@@ -338,6 +338,9 @@ pub fn status(s: &Status, you: &str) -> String {
             }
         }
     }
+    if let Some(v) = &s.var_changes {
+        out.push_str(&var_changes(v));
+    }
     if s.unmanaged_rules > 0 {
         let _ = writeln!(
             out,
@@ -449,7 +452,8 @@ const MAY_BE_COPIED: &str = "These files may have been copied from another group
 
 /// What `sync` would do, as in `docs/team.md`: one block per person or
 /// machine, then keys Klavo doesn't know, rules changes, files that may
-/// have been copied, then the files it can't touch.
+/// have been copied, the variables that changed, then the files it can't
+/// touch.
 pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.extend(blocks(plan.files.iter().flat_map(|f| {
@@ -487,6 +491,12 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
             .filter(|f| f.may_be_copied)
             .map(|f| (MAY_BE_COPIED.to_string(), f)),
     ));
+    if let Some(v) = &plan.var_changes {
+        let text = var_changes(v);
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
     if !plan.unreadable.is_empty() {
         let mut text = "Can't re-encrypt these files: you're not a recipient\n".to_string();
         for p in &plan.unreadable {
@@ -502,6 +512,36 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
         parts.push(text);
     }
     parts.join("\n")
+}
+
+/// The variables `klavo run` would set that changed, one line per group;
+/// empty when none did. For `status` and the sync plan.
+pub fn var_changes(v: &VarChanges) -> String {
+    if v.groups.is_empty() {
+        return String::new();
+    }
+    let ticked = |names: &[String]| {
+        names
+            .iter()
+            .map(|n| format!("`{}`", clean_line(n)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut out = format!(
+        "Variables `klavo run` would set that changed since {}:\n",
+        clean_line(&v.since)
+    );
+    for g in &v.groups {
+        let mut parts = Vec::new();
+        if !g.added.is_empty() {
+            parts.push(format!("added {}", ticked(&g.added)));
+        }
+        if !g.removed.is_empty() {
+            parts.push(format!("removed {}", ticked(&g.removed)));
+        }
+        let _ = writeln!(out, "  {}: {}", clean_line(&g.group), parts.join("; "));
+    }
+    out
 }
 
 /// Encryption rules as `.sops.yaml` sets them: `encrypted_regex: ^data$`,
