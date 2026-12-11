@@ -305,7 +305,9 @@ pub(super) fn encrypts_nothing(
 /// The keys of `after` (the text just encrypted to `out`) that are new or
 /// changed since `before` and that `out` stores in plain text, named by
 /// their path joined with `.`. Empty values are left out. Meant for
-/// telling people, so text that can't be read gives no keys.
+/// telling people: the callers have parsed all three texts, so one that
+/// can't be read here simply gives no keys. Keys that appear twice are
+/// matched occurrence by occurrence.
 pub(super) fn plain_keys(format: Format, before: &str, after: &str, out: &str) -> Vec<String> {
     let mut keys = Vec::new();
     match format {
@@ -327,10 +329,14 @@ pub(super) fn plain_keys(format: Format, before: &str, after: &str, out: &str) -
         Format::Ini => {
             let before: Vec<_> = ini_entries(before).collect();
             let out: Vec<_> = ini_entries(before_sops_section(out)).collect();
+            let mut seen: Vec<String> = Vec::new();
             for (key, value) in ini_entries(after) {
+                let nth = seen.iter().filter(|k| **k == key).count();
+                seen.push(key.clone());
                 let stored = |list: &[(String, &'_ str)]| -> Option<String> {
                     list.iter()
-                        .find(|(k, _)| *k == key)
+                        .filter(|(k, _)| *k == key)
+                        .nth(nth)
                         .map(|(_, v)| v.to_string())
                 };
                 if !matches!(value, "" | "\"\"" | "''")
@@ -362,10 +368,14 @@ fn plain_keys_in(
             }
         }
         Node::Map(entries) => {
+            let mut seen: Vec<&str> = Vec::new();
             for entry in entries {
                 if let Entry::Pair(key, value) = entry {
+                    let nth = seen.iter().filter(|k| **k == key).count();
+                    seen.push(key);
                     path.push(key.clone());
-                    plain_keys_in(member(before, key), value, member(out, key), path, keys);
+                    let (b, o) = (member(before, key, nth), member(out, key, nth));
+                    plain_keys_in(b, value, o, path, keys);
                     path.pop();
                 }
             }
@@ -380,13 +390,16 @@ fn plain_keys_in(
     }
 }
 
-/// The value of `key` in a map node.
-fn member<'a>(node: Option<&'a Node>, key: &str) -> Option<&'a Node> {
+/// The value of the `nth` (from 0) `key` in a map node.
+fn member<'a>(node: Option<&'a Node>, key: &str, nth: usize) -> Option<&'a Node> {
     match node {
-        Some(Node::Map(entries)) => entries.iter().find_map(|e| match e {
-            Entry::Pair(k, v) if k == key => Some(v),
-            _ => None,
-        }),
+        Some(Node::Map(entries)) => entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Pair(k, v) if k == key => Some(v),
+                _ => None,
+            })
+            .nth(nth),
         _ => None,
     }
 }
@@ -443,16 +456,7 @@ fn holds(node: &Node, wanted: &dyn Fn(&Scalar) -> bool) -> bool {
 /// The values of an INI text's key lines, trimmed: what follows the first
 /// `=` or `:` of each line that isn't blank, a comment or a `[section]`.
 fn ini_values(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter_map(|line| {
-        let line = line.trim();
-        if line.is_empty()
-            || line.starts_with(['#', ';'])
-            || (line.starts_with('[') && line.ends_with(']'))
-        {
-            return None;
-        }
-        line.find(['=', ':']).map(|at| line[at + 1..].trim())
-    })
+    ini_entries(text).map(|(_, value)| value)
 }
 
 /// An INI text up to its `[sops]` line.
@@ -578,6 +582,18 @@ mod tests {
         let named = |before: &str| plain_keys(Format::Ini, before, after, out);
         assert_eq!(named(""), vec!["db.user".to_string()]);
         assert!(named("top = 1\n[db]\nuser = ana\n").is_empty());
+    }
+
+    #[test]
+    fn plain_keys_in_ini_match_repeated_keys_in_turn() {
+        let enc = "ENC[AES256_GCM,data:x]";
+        let after = "k = a\nk = b\n";
+        let out = format!("k = {enc}\nk = b\n\n[sops]\n");
+        assert_eq!(
+            plain_keys(Format::Ini, "k = a\nk = a\n", after, &out),
+            vec!["k".to_string()]
+        );
+        assert!(plain_keys(Format::Ini, "k = a\nk = b\n", after, &out).is_empty());
     }
 
     #[test]

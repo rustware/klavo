@@ -1346,3 +1346,27 @@ fn plain_dotenv_keys_are_named_by_their_variable() {
     let out = save_new(&fx, "secrets/staging/a.env", "TOKEN=x\nlower=y\nEMPTY=\n").unwrap();
     assert_eq!(out, created(&["TOKEN"]));
 }
+
+#[test]
+fn repeated_dotenv_keys_are_matched_occurrence_by_occurrence() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_comment_regex: leaveplain");
+    let path = "secrets/staging/dup.env";
+    // The comment keeps the second `A` in plain text.
+    let out = save_new(&fx, path, "A=s1\n# leaveplain\nA=s2\n").unwrap();
+    assert_eq!(out, created(&["A"]));
+    // Only the second `A` changes, and it stays plain.
+    let rules = Rules {
+        unencrypted_comment_regex: Some("leaveplain".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        "secrets/staging/dup2.env",
+        Format::Dotenv,
+        "A=v\n# leaveplain\nA=w\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    let out = edit_to(&fx, "secrets/staging/dup2.env", "A=v\n# leaveplain\nA=v\n");
+    assert_eq!(out, saved(&["A"]));
+}
