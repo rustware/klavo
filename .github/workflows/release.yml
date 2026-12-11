@@ -26,6 +26,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # npm publishes without a token from npm 11.5.1 and Node 22.14.0 on. The
+  # rehearsal and the tests of the packages use the Node that publishes.
+  NODE_VERSION: 24
 
 defaults:
   run:
@@ -60,6 +63,10 @@ jobs:
             fi
           else
             version=$(node npm/scripts/check-version.mjs)
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::check-version.mjs printed no version"
+            exit 1
           fi
           # The release notes come from the changelog.
           node npm/scripts/release-notes.mjs "$version" > /dev/null
@@ -163,7 +170,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: build-*
@@ -228,18 +235,62 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  install:
+    # The package job ran the Linux package. These run the launcher with the
+    # macOS and the Windows one.
+    name: Install the npm packages (${{ matrix.runner }})
+    needs: [version, package]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, windows-latest]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-dist
+          path: npm-dist
+      - name: Install the npm packages and run Klavo
+        run: |
+          # This runner's platform as the packages name it, such as win32-x64.
+          platform=$(node --print 'process.platform + "-" + process.arch')
+          mkdir try
+          cd try
+          npm init -y > /dev/null
+          # The other platforms' packages aren't on npm yet.
+          npm install --omit=optional \
+            "../npm-dist/klavo-cli-$VERSION.tgz" \
+            "../npm-dist/klavo-$platform-$VERSION.tgz"
+          said=$(npx --no-install klavo --version | tr -d '\r')
+          if [ "$said" != "klavo $VERSION" ]; then
+            echo "::error::\`npx klavo --version\` from the installed $platform package said \`$said\`, not \`klavo $VERSION\`"
+            exit 1
+          fi
+
   publish:
     name: Publish
-    needs: [version, package]
+    needs: [version, package, install]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    # The token crates.io gives this job lasts as long.
     timeout-minutes: 30
-    # Holds the registry tokens, and waits for an approval.
+    # Waits for an approval. npm and crates.io take a release from this
+    # workflow file in this environment only: each package's settings on
+    # npmjs.com and the crate's on crates.io name both. No registry token is
+    # stored anywhere.
     environment: release
     permissions:
       # The GitHub release.
       contents: write
-      # Provenance for the archives and the npm packages.
+      # Lets the job prove to npm and crates.io which workflow it is, and
+      # sign the provenance of the archives and the npm packages.
       id-token: write
       attestations: write
     env:
@@ -250,8 +301,10 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
           registry-url: https://registry.npmjs.org
+          # Nothing a cache holds belongs in a release.
+          package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
@@ -262,27 +315,25 @@ jobs:
           path: npm-dist
       - name: Check the archives
         run: cd dist && sha256sum --check SHA256SUMS
-      - name: Check the registry tokens
-        # Before anything is published: a release that reaches one registry
-        # and not the other is the outcome to avoid.
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$CARGO_REGISTRY_TOKEN" ] || [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::the release environment needs the secrets CARGO_REGISTRY_TOKEN and NPM_TOKEN"
-            exit 1
-          fi
-          if ! npm whoami > /dev/null; then
-            echo "::error::npm doesn't accept NPM_TOKEN"
-            exit 1
-          fi
+      # Both registries are asked before anything is published: a release
+      # that reaches one registry and not the other is the outcome to avoid.
+      - name: Check npm trusts this workflow
+        # For each of the seven packages, and with an npm new enough.
+        run: node npm/scripts/publish.mjs --dir npm-dist --version "$VERSION" --check
+      - name: Check crates.io trusts this workflow
+        # crates.io answers with a token for this job only, which it takes
+        # back when the job ends.
+        id: crates-io
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
 
       # Each step below leaves alone what an earlier run already published,
-      # so a release that failed halfway can be run again.
+      # so a release that failed halfway can be run again. Run it again with
+      # "Re-run failed jobs", which keeps the binaries the first run built:
+      # the ones in what is already published. "Re-run all jobs" builds them
+      # again, and the rest of the release would hold different binaries.
       - name: Draft the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -300,12 +351,10 @@ jobs:
       # npm goes first: it is the registry more likely to refuse something,
       # and the crate isn't out yet if it does.
       - name: Publish the npm packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node npm/scripts/publish.mjs --dir npm-dist --version "$VERSION"
       - name: Publish the crate
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io.outputs.token }}
         run: |
           status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --user-agent 'klavo-release (https://github.com/rustware/klavo)' \
@@ -313,8 +362,8 @@ jobs:
           case "$status" in
             200) echo "klavo $VERSION is already on crates.io." ;;
             # The package job built this same commit's package. Building it
-            # again here would run every dependency's build script next to
-            # the tokens.
+            # again here would run every dependency's build script in a job
+            # that may publish.
             404) cargo publish -p klavo --locked --no-verify ;;
             *)
               echo "::error::crates.io answered $status"

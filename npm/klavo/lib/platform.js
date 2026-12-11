@@ -46,7 +46,8 @@ function explainMissing(platform, arch) {
     name === null
       ? "Klavo has no build for this platform.\n"
       : `The npm package installs it through the optional dependency ${name}; ` +
-        "it may have been skipped (for example with --omit=optional).\n";
+        "it may have been skipped (for example with --omit=optional), or this " +
+        "node_modules folder was copied or mounted from another operating system.\n";
   return `klavo: no Klavo binary for ${platform}-${arch}.\n${why}${OTHER_WAYS}`;
 }
 

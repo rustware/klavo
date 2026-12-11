@@ -26,9 +26,11 @@ function main() {
     windowsHide: false,
   });
 
-  // A terminal sends Ctrl-C to Klavo as well: Klavo decides what it means,
-  // and this process waits for it. A signal sent to this process alone is
-  // passed on.
+  // A terminal sends Ctrl-C (SIGINT) and Ctrl-\ (SIGQUIT) to Klavo as well:
+  // Klavo decides what they mean, and this process waits for it. Sent to this
+  // process alone, those two aren't passed on. SIGTERM and SIGHUP are: sent
+  // to this process alone they reach Klavo once, and sent to the whole
+  // process group they reach it twice, from the sender and from here.
   const windows = process.platform === "win32";
   const waited = windows ? ["SIGINT", "SIGBREAK"] : ["SIGINT", "SIGQUIT"];
   const passed = windows ? [] : ["SIGTERM", "SIGHUP"];

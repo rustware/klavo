@@ -53,8 +53,133 @@ function fakeNpm(published = []) {
       calls.push(["publish", ...args]);
       return 0;
     },
+    version() {
+      return "11.5.1";
+    },
   };
 }
+
+// Stands in for GitHub and the npm registry: records each request, and has
+// npm refuse the packages in `refused`.
+function fakeWeb(refused = []) {
+  const requests = [];
+  const answer = (status, body) => ({ status, json: async () => body });
+  const fetch = async (url, options) => {
+    requests.push({ url, method: options.method ?? "GET", ...options.headers });
+    if (url.startsWith("https://github.test/")) {
+      return answer(200, { value: "the-statement" });
+    }
+    const name = decodeURIComponent(url.slice(url.lastIndexOf("/") + 1));
+    return refused.includes(name)
+      ? answer(401, { message: "OIDC token exchange error - unauthorized" })
+      : answer(201, { token: "unused" });
+  };
+  return { requests, fetch };
+}
+
+// What GitHub Actions sets in a job that has `id-token: write`.
+const ACTIONS = {
+  ACTIONS_ID_TOKEN_REQUEST_URL: "https://github.test/token?api-version=2",
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN: "the-job",
+};
+
+function check(dir, { npm = fakeNpm(), web = fakeWeb(), ...rest } = {}) {
+  return load().then(({ checkTrustedPublishing }) =>
+    checkTrustedPublishing({
+      dir,
+      version: "1.2.3",
+      npm,
+      env: ACTIONS,
+      nodeVersion: "22.14.0",
+      fetch: web.fetch,
+      log: () => {},
+      ...rest,
+    }),
+  );
+}
+
+test("the check asks npm about every package and publishes nothing", async (t) => {
+  const dir = fakeTarballs(scratch(t), "1.2.3");
+  const npm = fakeNpm();
+  const web = fakeWeb();
+  await check(dir, { npm, web });
+
+  const [github, ...registry] = web.requests;
+  assert.deepEqual(github, {
+    url: "https://github.test/token?api-version=2&audience=npm%3Aregistry.npmjs.org",
+    method: "GET",
+    Accept: "application/json",
+    Authorization: "Bearer the-job",
+  });
+  const exchange = "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/";
+  assert.deepEqual(
+    registry.map(({ url }) => url),
+    [
+      ...PLATFORMS.map((platform) => `${exchange}@klavo%2f${platform}`),
+      `${exchange}@klavo%2fcli`,
+    ],
+  );
+  for (const request of registry) {
+    assert.equal(request.method, "POST");
+    assert.equal(request.Authorization, "Bearer the-statement");
+  }
+  assert.deepEqual(
+    npm.calls.filter(([what]) => what === "publish"),
+    [],
+  );
+});
+
+test("the check names every package npm refuses", async (t) => {
+  const dir = fakeTarballs(scratch(t), "1.2.3");
+  const web = fakeWeb(["@klavo/linux-x64", "@klavo/cli"]);
+  await assert.rejects(check(dir, { web }), (error) => {
+    assert.match(error.message, /^@klavo\/linux-x64: npm answered 401 OIDC token exchange error/m);
+    assert.match(error.message, /^@klavo\/cli: npm answered 401/m);
+    assert.doesNotMatch(error.message, /darwin/);
+    assert.match(error.message, /trusted publisher/);
+    return true;
+  });
+  // Every package was asked about, not only up to the first refusal.
+  assert.equal(web.requests.length, 8);
+});
+
+test("the check leaves alone a package that is already on npm", async (t) => {
+  const dir = fakeTarballs(scratch(t), "1.2.3");
+  const web = fakeWeb(["@klavo/linux-x64"]);
+  await check(dir, { npm: fakeNpm(["@klavo/linux-x64@1.2.3"]), web });
+  assert.equal(web.requests.length, 7);
+});
+
+test("the check refuses an npm or a Node too old for trusted publishing", async (t) => {
+  const dir = fakeTarballs(scratch(t), "1.2.3");
+  for (const [npmVersion, nodeVersion, complaint] of [
+    ["11.5.0", "22.14.0", /npm is 11\.5\.0; trusted publishing needs 11\.5\.1/],
+    ["10.9.4", "24.1.0", /npm is 10\.9\.4/],
+    ["", "24.1.0", /npm is missing/],
+    ["11.5.1", "22.13.1", /Node is 22\.13\.1; trusted publishing needs 22\.14\.0/],
+  ]) {
+    const npm = fakeNpm();
+    npm.version = () => npmVersion;
+    const web = fakeWeb();
+    await assert.rejects(check(dir, { npm, web, nodeVersion }), complaint);
+    assert.deepEqual(web.requests, []);
+  }
+  await check(dir, { nodeVersion: "24.0.0" });
+});
+
+test("the check says so when the job can't ask GitHub who it is", async (t) => {
+  const dir = fakeTarballs(scratch(t), "1.2.3");
+  const web = fakeWeb();
+  await assert.rejects(check(dir, { web, env: {} }), /id-token: write/);
+  assert.deepEqual(web.requests, []);
+});
+
+test("the check fails when a tarball is missing", async (t) => {
+  const dir = fakeTarballs(scratch(t), "1.2.3", "klavo-cli-1.2.3.tgz");
+  const web = fakeWeb();
+  await assert.rejects(check(dir, { web }), /klavo-cli-1\.2\.3\.tgz/);
+  assert.deepEqual(web.requests, []);
+});
 
 test("the platform packages are published first and the launcher last", async (t) => {
   const { publishAll } = await load();
