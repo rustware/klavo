@@ -87,6 +87,8 @@ Picks which of your SSH keys to use, by fingerprint (`SHA256:…`), when your pa
 
 `--no-commit` skips steps 2 and 3 and leaves the changes in your working tree.
 
+Outside a git repository, or when git isn't installed, these commands skip all three steps: they make the change and say that nothing was committed. See [Without git](concepts.md#without-git).
+
 If the commit fails, for example because a pre-commit hook refuses it, the changed files stay in your working tree, and Klavo names the branch it's on and the files, with the commands that keep the change (`git commit -- <files>`, then push) or undo it (`git checkout <previous branch>` and `git branch -D <branch>`). `machine add` still shows the key it generated, first, because `.sops.yaml` already lists it.
 
 If `sync` stops partway, for example because a file can't be written, the files it already re-encrypted stay as they are. Fix the problem and run `klavo sync` again: it re-encrypts the rest and commits them all together.

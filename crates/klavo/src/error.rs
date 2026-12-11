@@ -207,9 +207,6 @@ pub enum Error {
         ".sops.yaml writes creation_rules as `[ … ]`; rewrite it as a list with one `- ` item per line so Klavo can add its rules"
     )]
     FlowRules,
-    /// Klavo works inside a git repository.
-    #[error("this isn't a git repository: run Klavo inside one, or create one with `git init`")]
-    NotARepo,
     /// Files Klavo is about to change have uncommitted changes.
     #[error("commit or stash your changes to {}, then run the command again", files.join(", "))]
     Dirty { files: Vec<String> },
@@ -218,7 +215,7 @@ pub enum Error {
     Git { action: String, reason: String },
     /// There is no `.sops.yaml` to work with.
     #[error(
-        "Klavo found no .sops.yaml in this directory or the directories above it, up to the repository root: run Klavo in the directory that holds .sops.yaml (or below it), or, if this repository has none yet, run `klavo init` to start one"
+        "Klavo found no .sops.yaml in this directory or the directories above it (in a git repository, up to its root): run Klavo in the directory that holds .sops.yaml (or below it), or, if there is none yet, run `klavo init` to start one"
     )]
     NoSopsYaml,
     /// `.sops.yaml` has no `klavo:` section.

@@ -106,6 +106,16 @@ Commands that change who can read what (`init`, `onboard`, `add`, `remove`, `gra
 
 `--no-commit` skips the branch and commit and leaves the changes in your working tree. How this works for onboarding someone is in [Working as a team](team.md).
 
+## Without git
+
+Klavo works in any folder with a `.sops.yaml`, whether or not it's a git repository, and whether or not git is installed. Outside a git repository:
+
+- Klavo works from the nearest `.sops.yaml` in your current folder or above it. Without one, `klavo init` starts one in your current folder.
+- The files it looks at are all the files under that folder, except those in hidden folders such as `.git` or `.venv`. Folders behind a symbolic link aren't searched, and a linked file is refused as it is in a repository.
+- Commands that change who can read what make the change and say that nothing was committed. Share the changed files with your team the way you share the rest of the folder, and review changes to `.sops.yaml` before you rely on them.
+- Nothing checks for unrelated changes first, and `status` and `sync` don't name the variables a change adds or removes, because there's no commit to compare with.
+- Klavo doesn't know who was listed in earlier versions of `.sops.yaml`. After `klavo remove`, the removed person's or machine's key is one `sync` doesn't know, and `sync` keeps keys it doesn't know unless you drop them. Run `klavo sync --drop-unknown` (or answer yes when `sync` asks) to take it out of the files; `remove` reminds you.
+
 ## Data keys rotate; secrets don't
 
 Klavo gives a file a new data key whenever someone loses access to it, and every time you change it with `set` or `edit`. That happens automatically and changes nothing for anyone who still has access.

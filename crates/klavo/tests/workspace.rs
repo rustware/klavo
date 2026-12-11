@@ -24,12 +24,86 @@ fn config_dir_is_nearest_sops_yaml() {
     assert_eq!(ws.config_dir, root);
 }
 
-#[test]
-fn not_a_repo_is_reported() {
+/// A plain folder, outside any git repository.
+fn plain_dir() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let err = Workspace::find(dir.path()).unwrap_err();
-    assert!(matches!(err, Error::NotARepo), "{err}");
-    assert!(err.to_string().contains("git init"));
+    let path = dunce::canonicalize(dir.path()).unwrap();
+    (dir, path)
+}
+
+fn write(dir: &std::path::Path, rel: &str, text: &str) {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn without_git_the_nearest_sops_yaml_is_the_workspace() {
+    let (_dir, root) = plain_dir();
+    write(&root, "infra/.sops.yaml", "creation_rules: []\n");
+    write(&root, "infra/secrets/a.yaml", "a: 1\n");
+    write(&root, "other.yaml", "b: 2\n");
+
+    let ws = Workspace::find(&root.join("infra/secrets")).unwrap();
+    assert!(!ws.in_git);
+    assert_eq!(ws.root, root.join("infra"));
+    assert_eq!(ws.config_dir, root.join("infra"));
+    assert!(ws.load().unwrap().is_some());
+    assert_eq!(ws.files().unwrap(), [".sops.yaml", "secrets/a.yaml"]);
+}
+
+#[test]
+fn without_git_or_sops_yaml_the_current_folder_is_the_workspace() {
+    let (_dir, root) = plain_dir();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    let ws = Workspace::find(&root.join("sub")).unwrap();
+    assert!(!ws.in_git);
+    assert_eq!(ws.config_dir, root.join("sub"));
+    assert!(ws.load().unwrap().is_none());
+}
+
+#[test]
+fn without_git_files_skip_hidden_folders_but_not_hidden_files() {
+    let (_dir, root) = plain_dir();
+    write(&root, ".sops.yaml", "creation_rules: []\n");
+    write(&root, ".env", "A=1\n");
+    write(&root, "secrets/b.env", "B=2\n");
+    write(&root, "secrets/odd név.env", "C=3\n");
+    write(&root, "secrets/.hidden/c.env", "C=3\n");
+    write(&root, ".git/config", "[core]\n");
+    write(&root, ".venv/x.yaml", "x: 1\n");
+    let ws = Workspace::find(&root).unwrap();
+    assert!(!ws.in_git);
+    assert_eq!(
+        ws.files().unwrap(),
+        [".env", ".sops.yaml", "secrets/b.env", "secrets/odd név.env"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn without_git_files_list_linked_files_and_never_enter_linked_folders() {
+    let (_dir, root) = plain_dir();
+    let (_outside, elsewhere) = plain_dir();
+    write(&elsewhere, "far.env", "F=1\n");
+    write(&root, ".sops.yaml", "creation_rules: []\n");
+    write(&root, "secrets/a.env", "A=1\n");
+    std::os::unix::fs::symlink(&elsewhere, root.join("secrets/linked")).unwrap();
+    std::os::unix::fs::symlink(root.join("secrets/a.env"), root.join("secrets/b.env")).unwrap();
+    std::os::unix::fs::symlink(root.join("gone"), root.join("secrets/dangling")).unwrap();
+    // A loop would never end if links were followed.
+    std::os::unix::fs::symlink(&root, root.join("secrets/loop")).unwrap();
+    let ws = Workspace::find(&root).unwrap();
+    assert_eq!(
+        ws.files().unwrap(),
+        [".sops.yaml", "secrets/a.env", "secrets/b.env"]
+    );
+}
+
+#[test]
+fn in_a_repository_the_workspace_uses_git() {
+    let repo = TempRepo::new();
+    assert!(Workspace::find(repo.path()).unwrap().in_git);
 }
 
 #[test]

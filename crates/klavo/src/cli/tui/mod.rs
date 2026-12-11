@@ -37,6 +37,9 @@ pub fn run(ctx: &mut Ctx) -> Result<i32, Error> {
     let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let (you, loaded) = look(ctx);
     let mut app = App::new(repo_name(&cwd), you, loaded, color);
+    if !ctx.ws.in_git {
+        app = app.without_git();
+    }
 
     // Declared in this order so they drop in reverse: the terminal is given
     // back while the signals are still held.

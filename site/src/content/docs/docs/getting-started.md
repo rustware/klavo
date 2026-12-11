@@ -50,6 +50,8 @@ Klavo asks your password manager for approval three times: once to derive your k
 
 Like every command that changes who can read what, `init` creates a branch, commits, pushes it, and prints a link to open a pull request. Merge it. (If you'd rather commit yourself, add `--no-commit`.)
 
+Not using git? Run `klavo init` in the folder that should hold your secrets. Klavo works the same there, but commits nothing; see [Without git](concepts.md#without-git).
+
 Already using SOPS? `init` adopts your existing `.sops.yaml` instead; see [Adopting an existing `.sops.yaml`](existing-sops.md).
 
 ## Add a secret

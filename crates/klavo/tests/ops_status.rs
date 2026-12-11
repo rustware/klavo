@@ -184,6 +184,7 @@ fn no_git_means_no_variable_block() {
     let ws = Workspace {
         root: plain.clone(),
         config_dir: plain,
+        in_git: false,
     };
     let cfg = SopsYaml::parse(&fx.config).unwrap();
     assert_eq!(ops::var_changes(&ws, &cfg, &st.files), None);

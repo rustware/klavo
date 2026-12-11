@@ -696,6 +696,12 @@ fn sync(ctx: &mut Ctx, yes: bool, drop_flag: bool, no_commit: bool) -> Result<i3
     // `--yes` asks nothing: unknown keys stay unless `--drop-unknown`.
     let unknown = plan.files.iter().any(|f| !f.unknown.is_empty());
     let mut drop_unknown = drop_flag;
+    if unknown && !ctx.ws.in_git {
+        // Without the history of `.sops.yaml`, Klavo can't name them.
+        println!(
+            "Outside a git repository, Klavo doesn't know who was listed before: some of these keys may be people or machines removed from `.sops.yaml`."
+        );
+    }
     if unknown && !drop_unknown && !yes && ctx.prompt.interactive() {
         drop_unknown = ctx.prompt.confirm("Drop these keys Klavo doesn't know?")?;
     }
