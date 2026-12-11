@@ -4,7 +4,7 @@ use crate::sops::format::Error;
 use regex::Regex;
 
 /// The rules deciding what sops encrypts, as stored in a file's metadata.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rules {
     pub unencrypted_suffix: Option<String>,
     pub encrypted_suffix: Option<String>,
@@ -25,51 +25,27 @@ impl Rules {
     }
 
     /// Whether a value (or, with `is_comment`, a comment) at `path` is
-    /// encrypted. `comments` holds, per nesting level, the comments directly
-    /// above the entry being walked there (sops's comments stack); for a
-    /// comment, the last one is the comment itself. Mirrors sops's
-    /// `shouldBeEncrypted`: each rule set overrides the ones before it.
+    /// encrypted; see [`CompiledRules::encrypted`]. Compiles the regexes on
+    /// every call: [`Rules::compile`] them once to check many entries.
+    #[cfg(test)]
     pub(crate) fn encrypted(
         &self,
         path: &[String],
         comments: &[Vec<String>],
         is_comment: bool,
     ) -> bool {
-        let mut encrypted = true;
-        if let Some(s) = &self.unencrypted_suffix
-            && path.iter().any(|p| p.ends_with(s.as_str()))
-        {
-            encrypted = false;
+        self.compile().encrypted(path, comments, is_comment)
+    }
+
+    /// The rules with their regexes compiled, to check many entries.
+    pub(crate) fn compile(&self) -> CompiledRules<'_> {
+        CompiledRules {
+            rules: self,
+            unencrypted_regex: compile(&self.unencrypted_regex),
+            encrypted_regex: compile(&self.encrypted_regex),
+            unencrypted_comment_regex: compile(&self.unencrypted_comment_regex),
+            encrypted_comment_regex: compile(&self.encrypted_comment_regex),
         }
-        if let Some(s) = &self.encrypted_suffix {
-            encrypted = path.iter().any(|p| p.ends_with(s.as_str()));
-        }
-        if let Some(r) = compile(&self.unencrypted_regex)
-            && path.iter().any(|p| r.is_match(p))
-        {
-            encrypted = false;
-        }
-        if let Some(r) = compile(&self.encrypted_regex) {
-            encrypted = path.iter().any(|p| r.is_match(p));
-        }
-        if let Some(r) = compile(&self.unencrypted_comment_regex)
-            && comments.iter().flatten().any(|c| r.is_match(c))
-        {
-            encrypted = false;
-        }
-        if let Some(r) = compile(&self.encrypted_comment_regex) {
-            // The comment matching the regex isn't encrypted itself: when
-            // `is_comment`, the last comment of the last level is skipped.
-            let last = comments.len().checked_sub(1);
-            encrypted = comments.iter().enumerate().any(|(i, level)| {
-                let skip = (is_comment && Some(i) == last).then(|| level.len().saturating_sub(1));
-                level
-                    .iter()
-                    .enumerate()
-                    .any(|(j, c)| Some(j) != skip && r.is_match(c))
-            });
-        }
-        encrypted
     }
 
     /// Refuses rules sops refuses: more than one value selector, or a regex
@@ -103,6 +79,66 @@ impl Rules {
             Regex::new(r).map_err(|e| Error::InvalidRules(e.to_string()))?;
         }
         Ok(())
+    }
+}
+
+/// [`Rules`] with their regexes compiled once. A regex that doesn't
+/// compile counts as not set.
+pub(crate) struct CompiledRules<'r> {
+    rules: &'r Rules,
+    unencrypted_regex: Option<Regex>,
+    encrypted_regex: Option<Regex>,
+    unencrypted_comment_regex: Option<Regex>,
+    encrypted_comment_regex: Option<Regex>,
+}
+
+impl CompiledRules<'_> {
+    /// Whether a value (or, with `is_comment`, a comment) at `path` is
+    /// encrypted. `comments` holds, per nesting level, the comments directly
+    /// above the entry being walked there (sops's comments stack); for a
+    /// comment, the last one is the comment itself. Mirrors sops's
+    /// `shouldBeEncrypted`: each rule set overrides the ones before it.
+    pub(crate) fn encrypted(
+        &self,
+        path: &[String],
+        comments: &[Vec<String>],
+        is_comment: bool,
+    ) -> bool {
+        let mut encrypted = true;
+        if let Some(s) = &self.rules.unencrypted_suffix
+            && path.iter().any(|p| p.ends_with(s.as_str()))
+        {
+            encrypted = false;
+        }
+        if let Some(s) = &self.rules.encrypted_suffix {
+            encrypted = path.iter().any(|p| p.ends_with(s.as_str()));
+        }
+        if let Some(r) = &self.unencrypted_regex
+            && path.iter().any(|p| r.is_match(p))
+        {
+            encrypted = false;
+        }
+        if let Some(r) = &self.encrypted_regex {
+            encrypted = path.iter().any(|p| r.is_match(p));
+        }
+        if let Some(r) = &self.unencrypted_comment_regex
+            && comments.iter().flatten().any(|c| r.is_match(c))
+        {
+            encrypted = false;
+        }
+        if let Some(r) = &self.encrypted_comment_regex {
+            // The comment matching the regex isn't encrypted itself: when
+            // `is_comment`, the last comment of the last level is skipped.
+            let last = comments.len().checked_sub(1);
+            encrypted = comments.iter().enumerate().any(|(i, level)| {
+                let skip = (is_comment && Some(i) == last).then(|| level.len().saturating_sub(1));
+                level
+                    .iter()
+                    .enumerate()
+                    .any(|(j, c)| Some(j) != skip && r.is_match(c))
+            });
+        }
+        encrypted
     }
 }
 
@@ -190,6 +226,23 @@ mod tests {
         assert!(!r.encrypted(&p(&["public"]), &stack(&[&[" sops:plain"]]), false));
         assert!(!r.encrypted(&p(&[]), &stack(&[&[" sops:plain"]]), true));
         assert!(r.encrypted(&p(&["secret"]), &stack(&[&[]]), false));
+    }
+
+    #[test]
+    fn compiled_rules_decide_like_the_rules() {
+        let r = Rules {
+            unencrypted_regex: Some("^public".into()),
+            ..Rules::default()
+        };
+        let compiled = r.compile();
+        for path in [&["public_key"][..], &["private_key"], &["a", "public"]] {
+            assert_eq!(
+                compiled.encrypted(&p(path), &[Vec::new()], false),
+                value(&r, path),
+                "{path:?}"
+            );
+        }
+        assert!(!compiled.encrypted(&p(&["public_key"]), &[Vec::new()], false));
     }
 
     #[test]

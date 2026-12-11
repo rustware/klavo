@@ -7,6 +7,10 @@
 
 use crate::Error;
 
+/// The longest glob accepted, in characters. Checking two globs for
+/// overlap costs the product of their lengths.
+const MAX_GLOB_CHARS: usize = 1024;
+
 const SEP: &str = r"[/\\]";
 const NOT_SEP: &str = r"[^/\\]";
 
@@ -21,6 +25,13 @@ fn bad(glob: &str, reason: &str) -> Error {
 fn segments(glob: &str) -> Result<Vec<&str>, Error> {
     if glob.is_empty() {
         return Err(bad(glob, "it's empty"));
+    }
+    if glob.chars().count() > MAX_GLOB_CHARS {
+        let start: String = glob.chars().take(40).collect();
+        return Err(bad(
+            &format!("{start}…"),
+            &format!("it's longer than {MAX_GLOB_CHARS} characters; shorten it with `*` or `**`"),
+        ));
     }
     if glob.starts_with('/') {
         return Err(bad(
@@ -101,44 +112,135 @@ pub fn glob_to_regex(glob: &str) -> Result<String, Error> {
     Ok(out)
 }
 
-/// Whether some path matches both globs. Exact: both regexes become DFAs,
-/// and a search over pairs of their states looks for one that accepts in
-/// both at the end of the input.
-pub fn globs_overlap(a: &str, b: &str) -> Result<bool, Error> {
-    use regex_automata::dfa::{Automaton, StartKind, dense};
-    use regex_automata::util::start;
-    use regex_automata::{Anchored, util::primitives::StateID};
-    use std::collections::{HashSet, VecDeque};
+/// What one step of a glob's automaton reads.
+#[derive(Clone, Copy)]
+enum Step {
+    /// This character (never a separator: globs can't hold `\`).
+    Char(char),
+    /// Any character but a separator.
+    NotSep,
+    /// A separator: `/` or `\`.
+    Sep,
+    /// Any character, separators included.
+    Any,
+}
 
-    let build = |glob: &str| -> Result<dense::DFA<Vec<u32>>, Error> {
-        dense::Builder::new()
-            .configure(dense::Config::new().start_kind(StartKind::Anchored))
-            .build(&glob_to_regex(glob)?)
-            .map_err(|e| bad(glob, &e.to_string()))
-    };
-    let (da, db) = (build(a)?, build(b)?);
-    let config = start::Config::new().anchored(Anchored::Yes);
-    let first = |d: &dense::DFA<Vec<u32>>, glob: &str| {
-        d.start_state(&config)
-            .map_err(|e| bad(glob, &e.to_string()))
-    };
-    let start = (first(&da, a)?, first(&db, b)?);
-    let mut seen: HashSet<(StateID, StateID)> = HashSet::from([start]);
-    let mut queue = VecDeque::from([start]);
-    while let Some((sa, sb)) = queue.pop_front() {
-        // DFA matches are reported one step late: at the end of the input,
-        // the state after the end-of-input transition says.
-        if da.is_match_state(da.next_eoi_state(sa)) && db.is_match_state(db.next_eoi_state(sb)) {
+impl Step {
+    /// Whether some character is read by both steps. Separators, each
+    /// literal character, and every other character are the only kinds
+    /// of input the automata tell apart.
+    fn meets(self, other: Step) -> bool {
+        match (self, other) {
+            (Step::Char(a), Step::Char(b)) => a == b,
+            (Step::Sep, Step::Char(_) | Step::NotSep)
+            | (Step::Char(_) | Step::NotSep, Step::Sep) => false,
+            _ => true,
+        }
+    }
+}
+
+/// A glob as an automaton with empty moves, matching what its regex
+/// matches: one state per position in the glob, plus one inside each
+/// middle `**`. State 0 starts.
+struct Automaton {
+    empty: Vec<Vec<usize>>,
+    steps: Vec<Vec<(Step, usize)>>,
+    accept: usize,
+}
+
+impl Automaton {
+    fn new(glob: &str) -> Result<Automaton, Error> {
+        let segs = segments(glob)?;
+        let mut m = Automaton {
+            empty: vec![Vec::new()],
+            steps: vec![Vec::new()],
+            accept: 0,
+        };
+        let mut at = 0;
+        let last = segs.len() - 1;
+        for (i, seg) in segs.iter().enumerate() {
+            if *seg == "**" {
+                if i == last {
+                    // `.*`
+                    m.steps[at].push((Step::Any, at));
+                } else {
+                    // `(?:.*SEP)?`: skipped, or anything up to a separator.
+                    let inside = m.state();
+                    let after = m.state();
+                    m.empty[at].push(after);
+                    m.empty[at].push(inside);
+                    m.steps[inside].push((Step::Any, inside));
+                    m.steps[inside].push((Step::Sep, after));
+                    at = after;
+                }
+                continue;
+            }
+            for c in seg.chars() {
+                at = match c {
+                    '*' => {
+                        m.steps[at].push((Step::NotSep, at));
+                        let after = m.state();
+                        m.empty[at].push(after);
+                        after
+                    }
+                    '?' => m.step(at, Step::NotSep),
+                    c => m.step(at, Step::Char(c)),
+                };
+            }
+            if i != last {
+                at = m.step(at, Step::Sep);
+            }
+        }
+        m.accept = at;
+        Ok(m)
+    }
+
+    fn state(&mut self) -> usize {
+        self.empty.push(Vec::new());
+        self.steps.push(Vec::new());
+        self.steps.len() - 1
+    }
+
+    /// A new state, reached from `from` by `step`.
+    fn step(&mut self, from: usize, step: Step) -> usize {
+        let to = self.state();
+        self.steps[from].push((step, to));
+        to
+    }
+}
+
+/// Whether some path matches both globs. Exact: a search over pairs of
+/// states of the globs' automata, stepping both on the same character,
+/// looks for a pair where both accept. Its cost is bounded by the number
+/// of pairs, the product of the globs' lengths.
+pub fn globs_overlap(a: &str, b: &str) -> Result<bool, Error> {
+    let (ma, mb) = (Automaton::new(a)?, Automaton::new(b)?);
+    let width = mb.steps.len();
+    let mut seen = vec![false; ma.steps.len() * width];
+    let mut stack = vec![(0, 0)];
+    seen[0] = true;
+    while let Some((sa, sb)) = stack.pop() {
+        if sa == ma.accept && sb == mb.accept {
             return Ok(true);
         }
-        for byte in 0..=255u8 {
-            let next = (da.next_state(sa, byte), db.next_state(sb, byte));
-            let dead = da.is_dead_state(next.0)
-                || db.is_dead_state(next.1)
-                || da.is_quit_state(next.0)
-                || db.is_quit_state(next.1);
-            if !dead && seen.insert(next) {
-                queue.push_back(next);
+        let mut visit = |ta: usize, tb: usize| {
+            let seen = &mut seen[ta * width + tb];
+            if !*seen {
+                *seen = true;
+                stack.push((ta, tb));
+            }
+        };
+        for &ta in &ma.empty[sa] {
+            visit(ta, sb);
+        }
+        for &tb in &mb.empty[sb] {
+            visit(sa, tb);
+        }
+        for &(x, ta) in &ma.steps[sa] {
+            for &(y, tb) in &mb.steps[sb] {
+                if x.meets(y) {
+                    visit(ta, tb);
+                }
             }
         }
     }

@@ -21,6 +21,15 @@ pub struct Workspace {
     pub config_dir: PathBuf,
 }
 
+/// Which file a path leads to on disk: two paths with the same id are the
+/// same file (a hard link, or another spelling on a file system that
+/// ignores case).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileId {
+    volume: u64,
+    index: u128,
+}
+
 /// The largest file that is read as a possible sops file stored as INI or whole.
 pub(crate) const CANDIDATE_LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -91,8 +100,55 @@ impl Workspace {
         Ok(files)
     }
 
-    /// A file's text, or `None` if it doesn't exist.
+    /// Whether `rel`, or a directory on the way to it below the config dir,
+    /// is a symbolic link. Looks at each part in turn and stops at the
+    /// first that doesn't exist. Links at or above the config dir don't
+    /// count: [`Workspace::find`] resolves them.
+    pub fn through_link(&self, rel: &str) -> Result<bool, Error> {
+        let mut path = self.config_dir.clone();
+        for part in rel.split('/') {
+            path.push(part);
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => return Ok(true),
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(false);
+                }
+                Err(e) => return Err(io_error(&path, e)),
+            }
+        }
+        Ok(false)
+    }
+
+    /// [`Error::Linked`] if `rel` is or goes through a symbolic link.
+    fn refuse_links(&self, rel: &str) -> Result<(), Error> {
+        if self.through_link(rel)? {
+            return Err(Error::Linked {
+                path: crate::term::clean_line(rel).into_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Which file on disk `rel` is, or `None` if it doesn't exist.
+    pub fn file_id(&self, rel: &str) -> Result<Option<FileId>, Error> {
+        let path = self.path_of(rel);
+        match file_id_of(&path) {
+            Ok(id) => Ok(Some(id)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, e)),
+        }
+    }
+
+    /// A file's text, or `None` if it doesn't exist. Refuses a path that
+    /// is or goes through a symbolic link.
     pub fn read(&self, rel: &str) -> Result<Option<String>, Error> {
+        self.refuse_links(rel)?;
         let path = self.path_of(rel);
         match std::fs::read_to_string(&path) {
             Ok(text) => Ok(Some(text)),
@@ -105,11 +161,13 @@ impl Workspace {
     /// file can be one), or `None` if it can't be: it is gone, larger than
     /// [`CANDIDATE_LIMIT`], not UTF-8 or, with `json_only`, doesn't start
     /// with `{`. Reads the size and the first bytes before anything else.
+    /// Refuses a path that is or goes through a symbolic link.
     pub(crate) fn read_candidate(
         &self,
         rel: &str,
         json_only: bool,
     ) -> Result<Option<String>, Error> {
+        self.refuse_links(rel)?;
         let path = self.path_of(rel);
         let skip = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::NotFound => Ok(None),
@@ -148,7 +206,9 @@ impl Workspace {
 
     /// Replaces a file's content in one step: the text goes to a temporary
     /// file in the same directory, which is then renamed over the target.
+    /// Refuses a path that is or goes through a symbolic link.
     pub fn write(&self, rel: &str, text: &str) -> Result<(), Error> {
+        self.refuse_links(rel)?;
         let path = self.path_of(rel);
         let dir = path.parent().unwrap_or(&self.config_dir);
         std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
@@ -185,6 +245,36 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join("/")
     }
+}
+
+#[cfg(unix)]
+fn file_id_of(path: &Path) -> std::io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path)?;
+    Ok(FileId {
+        volume: meta.dev(),
+        index: u128::from(meta.ino()),
+    })
+}
+
+#[cfg(windows)]
+fn file_id_of(path: &Path) -> std::io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let file = std::fs::File::open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the whole call, and `info` is a
+    // writable structure of the type the function fills.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(FileId {
+        volume: u64::from(info.dwVolumeSerialNumber),
+        index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+    })
 }
 
 #[cfg(test)]

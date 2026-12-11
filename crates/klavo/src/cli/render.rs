@@ -10,9 +10,10 @@ use crate::config::Klavo;
 use crate::files::{FileState, SecretFile};
 use crate::git::Published;
 use crate::ops::{
-    Access, Changed, FilePlan, KeyList, MemberKind, Onboarded, Onboarding, Removed, Status,
-    SyncPlan,
+    Access, Changed, FilePlan, KeyList, MemberKind, NewFile, Onboarded, Onboarding, Removed,
+    Status, SyncPlan, VarChanges,
 };
+use crate::sops::format::Rules;
 use crate::term::{clean, clean_line};
 
 /// What to call an agent by where it was found.
@@ -180,6 +181,31 @@ fn and_list(list: &[String]) -> String {
     }
 }
 
+/// Who can read a file that was just created.
+pub fn new_file_readers(f: &NewFile) -> String {
+    format!(
+        "the members of {}: {}",
+        clean_line(&f.group),
+        and_list(&f.members)
+    )
+}
+
+/// The line that names the keys a save left in plain text; nothing when
+/// there are none.
+pub fn plain_keys_line(keys: &[String]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = keys
+        .iter()
+        .map(|k| format!("`{}`", clean_line(k)))
+        .collect();
+    format!(
+        "Stored in plain text by the group's rules: {}.\n",
+        names.join(", ")
+    )
+}
+
 /// `remove`: what changed, and what the person could read.
 pub fn removed(r: &Removed) -> (String, bool) {
     let (mut out, failed) = changed(&r.changed);
@@ -232,15 +258,17 @@ pub fn state_word(f: &SecretFile) -> &'static str {
         } => "uses INI syntax Klavo can't check (not managed by Klavo)",
         FileState::NotManaged => "not managed by Klavo",
         FileState::NoGroup => "no group",
+        FileState::Refused { .. } => "linked or duplicated",
     }
 }
 
 /// The order of the states in `status`: what needs attention first.
-const STATE_ORDER: [&str; 9] = [
+const STATE_ORDER: [&str; 10] = [
     "needs sync",
     "has recipients Klavo doesn't know",
     "not encrypted",
     "can't be read",
+    "linked or duplicated",
     "uses keys other than age (not managed by Klavo)",
     "uses INI syntax Klavo can't check (not managed by Klavo)",
     "up to date",
@@ -261,7 +289,12 @@ fn file_line(f: &SecretFile) -> String {
             let keys: Vec<String> = keys.iter().map(|k| clean_line(k).into_owned()).collect();
             let _ = write!(line, ": {}", keys.join(", "));
         }
-        FileState::Unreadable { reason } => {
+        FileState::NotManaged if f.group.is_some() => {
+            line.push_str(
+                ": the first creation rule that matches it in .sops.yaml isn't its group's",
+            );
+        }
+        FileState::Unreadable { reason } | FileState::Refused { reason } => {
             let _ = write!(line, ": {}", clean_line(reason));
         }
         _ => {}
@@ -321,6 +354,9 @@ pub fn status(s: &Status, you: &str) -> String {
             }
         }
     }
+    if let Some(v) = &s.var_changes {
+        out.push_str(&var_changes(v));
+    }
     if s.unmanaged_rules > 0 {
         let _ = writeln!(
             out,
@@ -332,6 +368,13 @@ pub fn status(s: &Status, you: &str) -> String {
             } else {
                 "aren't"
             },
+        );
+    }
+    if !s.edited_rules.is_empty() {
+        let _ = writeln!(
+            out,
+            "Klavo's creation rules for {} in .sops.yaml were edited by hand: they don't list their group's keys and paths, so plain `sops` would encrypt new files differently. Check who changed them; Klavo writes them again with its next change to .sops.yaml.",
+            and_list(&s.edited_rules)
         );
     }
     if s.files.iter().any(|f| {
@@ -421,8 +464,12 @@ fn blocks<'a>(items: impl Iterator<Item = (String, &'a FilePlan)>) -> Vec<String
         .collect()
 }
 
+const MAY_BE_COPIED: &str = "These files may have been copied from another group or repository: people who can already read the rest of their group gain access to them. Check where they came from.";
+
 /// What `sync` would do, as in `docs/team.md`: one block per person or
-/// machine, then keys Klavo doesn't know, then the files it can't touch.
+/// machine, then keys Klavo doesn't know, rules changes, files that may
+/// have been copied, the variables that changed, then the files it can't
+/// touch.
 pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.extend(blocks(plan.files.iter().flat_map(|f| {
@@ -443,14 +490,29 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
             )
         })
     })));
-    parts.extend(blocks(plan.files.iter().filter(|f| f.rules_change).map(
-        |f| {
-            (
-                "These files change to their group's encryption rules".to_string(),
-                f,
-            )
-        },
-    )));
+    parts.extend(blocks(plan.files.iter().filter_map(|f| {
+        let c = f.rules_change.as_ref()?;
+        Some((
+            format!(
+                "Encryption rules change from `{}` to `{}`",
+                rules_text(&c.from),
+                rules_text(&c.to)
+            ),
+            f,
+        ))
+    })));
+    parts.extend(blocks(
+        plan.files
+            .iter()
+            .filter(|f| f.may_be_copied)
+            .map(|f| (MAY_BE_COPIED.to_string(), f)),
+    ));
+    if let Some(v) = &plan.var_changes {
+        let text = var_changes(v);
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
     if !plan.unreadable.is_empty() {
         let mut text = "Can't re-encrypt these files: you're not a recipient\n".to_string();
         for p in &plan.unreadable {
@@ -466,6 +528,61 @@ pub fn sync_plan(plan: &SyncPlan, klavo: &Klavo) -> String {
         parts.push(text);
     }
     parts.join("\n")
+}
+
+/// The variables `klavo run` would set that changed, one line per group;
+/// empty when none did. For `status` and the sync plan.
+pub fn var_changes(v: &VarChanges) -> String {
+    if v.groups.is_empty() {
+        return String::new();
+    }
+    let ticked = |names: &[String]| {
+        names
+            .iter()
+            .map(|n| format!("`{}`", clean_line(n)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut out = format!(
+        "Variables `klavo run` would set that changed since {}:\n",
+        clean_line(&v.since)
+    );
+    for g in &v.groups {
+        let mut parts = Vec::new();
+        if !g.added.is_empty() {
+            parts.push(format!("added {}", ticked(&g.added)));
+        }
+        if !g.removed.is_empty() {
+            parts.push(format!("removed {}", ticked(&g.removed)));
+        }
+        let _ = writeln!(out, "  {}: {}", clean_line(&g.group), parts.join("; "));
+    }
+    out
+}
+
+/// Encryption rules as `.sops.yaml` sets them: `encrypted_regex: ^data$`,
+/// each selector that is set in turn, or `none`.
+pub fn rules_text(r: &Rules) -> String {
+    let selectors = [
+        ("unencrypted_suffix", &r.unencrypted_suffix),
+        ("encrypted_suffix", &r.encrypted_suffix),
+        ("unencrypted_regex", &r.unencrypted_regex),
+        ("encrypted_regex", &r.encrypted_regex),
+        ("unencrypted_comment_regex", &r.unencrypted_comment_regex),
+        ("encrypted_comment_regex", &r.encrypted_comment_regex),
+    ];
+    let mut parts: Vec<String> = selectors
+        .into_iter()
+        .filter_map(|(name, value)| Some(format!("{name}: {}", clean_line(value.as_deref()?))))
+        .collect();
+    if r.mac_only_encrypted {
+        parts.push("mac_only_encrypted: true".to_string());
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
 /// The files an earlier sync re-encrypted but didn't commit, which this

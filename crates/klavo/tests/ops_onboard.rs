@@ -281,6 +281,35 @@ fn new_key_reencrypts_your_files_in_the_same_commit() {
     assert_eq!(calls.lock().unwrap().sign, 0);
 }
 
+/// A symlinked file in a group is refused, as sync does; a new key still
+/// goes through and leaves the link and its target alone.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_group_file_does_not_stop_a_new_key() {
+    let fx = Fx::new(false);
+    fx.secret("secrets/a.yaml", &[&fx.ana, &fx.ci]);
+    fx.secret("elsewhere/real.yaml", &[&fx.ana, &fx.ci]);
+    std::os::unix::fs::symlink(
+        "../elsewhere/real.yaml",
+        fx.repo.path().join("secrets/link.yaml"),
+    )
+    .unwrap();
+    fx.commit("files");
+    let target = fx.read("elsewhere/real.yaml");
+
+    let (mut unlock, _calls) = ana_unlock();
+    let done = fx.run(&mut unlock, |ctx| onboard(ctx, true));
+    assert_eq!(done.reencrypted, ["secrets/a.yaml"]);
+
+    let link = fx.repo.path().join("secrets/link.yaml");
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(
+        std::fs::read_link(&link).unwrap().to_str(),
+        Some("../elsewhere/real.yaml")
+    );
+    assert_eq!(fx.read("elsewhere/real.yaml"), target);
+}
+
 /// The repair Klavo's errors recommend for an entry without a valid proof:
 /// onboarding lists a new age key and re-encrypts the files in one go.
 #[test]

@@ -8,7 +8,7 @@ use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person};
 use klavo::key::{Salt, derive};
-use klavo::ops::{self, Ctx, SaveOutcome};
+use klavo::ops::{self, Ctx, NewFile, SaveOutcome};
 use klavo::prompt::NoPrompt;
 #[cfg(unix)]
 use klavo::sops::Sops;
@@ -156,6 +156,7 @@ impl Fx {
 
     fn set(&self, path: &str, name: &str, value: &str) -> Result<(), Error> {
         self.with(|ctx| ops::set(ctx, path, name, Zeroizing::new(value.to_string())))
+            .map(|_| ())
     }
 }
 
@@ -344,7 +345,7 @@ fn edit_round_trip() {
 
     let changed = editing.plain.replace("abc123", "zzz999");
     let out = fx.with(|ctx| ops::save(ctx, &editing, &changed)).unwrap();
-    assert_eq!(out, SaveOutcome::Saved);
+    assert_eq!(out, SaveOutcome::Saved { plain: vec![] });
 
     let after = enc_strings(&fx.read("secrets/staging/app.yaml"));
     assert_eq!(before.len(), after.len());
@@ -401,7 +402,7 @@ fn edit_new_file() {
     assert_eq!(out, SaveOutcome::Unchanged);
     assert!(!fx.repo.path().join("secrets/staging/fresh/n.env").exists());
     let out = fx.with(|ctx| ops::save(ctx, &editing, "K=v\n")).unwrap();
-    assert_eq!(out, SaveOutcome::Saved);
+    assert_eq!(out, created(&[]));
     assert_eq!(
         fx.plain("secrets/staging/fresh/n.env", Format::Dotenv, &fx.ci_id),
         "K=v\n"
@@ -556,6 +557,90 @@ fn add_selector(fx: &Fx, line: &str) {
     );
     fx.repo.git(&["add", "-A"]);
     fx.repo.git(&["commit", "-m", "rules"]);
+}
+
+/// Saves `text` as the new file `path`.
+fn save_new(fx: &Fx, path: &str, text: &str) -> Result<SaveOutcome, Error> {
+    let editing = fx.with(|ctx| ops::open(ctx, path)).unwrap();
+    assert!(editing.is_new);
+    fx.with(|ctx| ops::save(ctx, &editing, text))
+}
+
+/// What creating a file for `staging` gives back, with `plain` named.
+fn created(plain: &[&str]) -> SaveOutcome {
+    SaveOutcome::Created {
+        file: staging_readers(),
+        plain: plain.iter().map(|k| k.to_string()).collect(),
+    }
+}
+
+fn staging_readers() -> NewFile {
+    NewFile {
+        group: "staging".into(),
+        members: vec!["ana".into(), "ci".into()],
+    }
+}
+
+#[test]
+fn set_on_a_new_file_says_who_reads_it() {
+    let fx = Fx::new();
+    let path = "secrets/staging/new.yaml";
+    let first = fx
+        .with(|ctx| ops::set(ctx, path, "k", Zeroizing::new("v".into())))
+        .unwrap();
+    assert_eq!(first, (Some(staging_readers()), vec![]));
+    let second = fx
+        .with(|ctx| ops::set(ctx, path, "k", Zeroizing::new("w".into())))
+        .unwrap();
+    assert_eq!(second, (None, vec![]));
+}
+
+#[test]
+fn edit_of_a_new_file_says_who_reads_it() {
+    let fx = Fx::new();
+    let out = save_new(&fx, "secrets/staging/new.yaml", "a: 1\n").unwrap();
+    assert_eq!(out, created(&[]));
+}
+
+#[test]
+fn edit_refuses_rules_that_encrypt_nothing() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_regex: \"^.*$\"");
+    let err = save_new(&fx, "secrets/staging/new.yaml", "password: hunter2-typed\n").unwrap_err();
+    match &err {
+        Error::RulesEncryptNothing { path, group } => {
+            assert_eq!(path, "secrets/staging/new.yaml");
+            assert_eq!(group, "staging");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!err.to_string().contains("hunter2-typed"), "{err}");
+    assert!(!fx.repo.path().join("secrets/staging/new.yaml").exists());
+}
+
+#[test]
+fn edit_saves_a_kubernetes_secret_under_data_only_rules() {
+    let fx = Fx::new();
+    add_selector(&fx, "encrypted_regex: \"^(data|stringData)$\"");
+    let out = save_new(
+        &fx,
+        "secrets/staging/k8s.yaml",
+        "apiVersion: v1\nkind: Secret\ndata:\n    A: eA==\n",
+    )
+    .unwrap();
+    assert_eq!(out, created(&["apiVersion", "kind"]));
+    let text = fx.read("secrets/staging/k8s.yaml");
+    assert!(text.contains("kind: Secret"), "{text}");
+    let body = &text[..text.find("sops:").unwrap()];
+    assert_eq!(body.matches("ENC[").count(), 1, "{text}");
+}
+
+#[test]
+fn edit_with_only_empty_values_saves() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_regex: \"^.*$\"");
+    let out = save_new(&fx, "secrets/staging/empty.yaml", "a: ''\n").unwrap();
+    assert_eq!(out, created(&[]));
 }
 
 #[test]
@@ -790,6 +875,22 @@ fn set_never_downloads_when_refused() {
 }
 
 #[test]
+fn edit_refuses_ini_rules_that_encrypt_only_comments() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_regex: \"^[A-Z]+$\"");
+    let path = "secrets/staging/new.ini";
+    let err = save_new(&fx, path, "[s]\n; a note\nA = 1\nB = 2\n").unwrap_err();
+    match &err {
+        Error::RulesEncryptNothing { path: p, group } => {
+            assert_eq!(p, path);
+            assert_eq!(group, "staging");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!fx.repo.path().join(path).exists());
+}
+
+#[test]
 fn edit_saves_ini_through_sops() {
     let fx = Fx::new();
     let path = "secrets/staging/app.ini";
@@ -805,7 +906,7 @@ fn edit_saves_ini_through_sops() {
     assert!(editing.plain.contains("A = 1"), "the INI text");
     let changed = editing.plain.replace("A = 1", "A = 2");
     let out = fx.with(|ctx| ops::save(ctx, &editing, &changed)).unwrap();
-    assert_eq!(out, SaveOutcome::Saved);
+    assert_eq!(out, SaveOutcome::Saved { plain: vec![] });
     let plain = fx.plain(path, Format::Ini, &fx.ci_id);
     assert!(plain.contains("A = 2"), "the saved INI text");
     assert!(plain.contains("password = hunter2"), "the saved INI text");
@@ -1126,4 +1227,146 @@ fn edit_of_ini_with_a_sops_section_says_to_remove_it() {
     assert!(shown.contains("remove the `[sops]` section"), "{shown}");
     assert!(!shown.contains("leaks-a-value"), "{shown}");
     assert_eq!(fx.read(path), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn set_refuses_a_new_file_through_a_linked_directory() {
+    let fx = Fx::new();
+    let outside = tempfile::tempdir().unwrap();
+    let staging = fx.repo.path().join("secrets/staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::os::unix::fs::symlink(outside.path(), staging.join("ext")).unwrap();
+
+    let err = fx
+        .set("secrets/staging/ext/new.yaml", "token", "x")
+        .unwrap_err();
+    assert!(matches!(err, Error::Linked { .. }), "{err}");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+/// Edits `path` (an existing file) to `text`.
+fn edit_to(fx: &Fx, path: &str, text: &str) -> SaveOutcome {
+    let editing = fx.with(|ctx| ops::open(ctx, path)).unwrap();
+    fx.with(|ctx| ops::save(ctx, &editing, text)).unwrap()
+}
+
+fn saved(plain: &[&str]) -> SaveOutcome {
+    SaveOutcome::Saved {
+        plain: plain.iter().map(|k| k.to_string()).collect(),
+    }
+}
+
+#[test]
+fn edit_names_keys_the_rules_leave_plain() {
+    let fx = Fx::new();
+    add_selector(&fx, "encrypted_regex: ^api_key$");
+    let out = save_new(
+        &fx,
+        "secrets/staging/new.yaml",
+        "api_key: abc\npassword: hunter2-typed\n",
+    )
+    .unwrap();
+    assert_eq!(out, created(&["password"]));
+}
+
+#[test]
+fn edit_of_a_secret_under_data_rules_names_nothing_when_only_data_changes() {
+    let fx = Fx::new();
+    add_selector(&fx, "encrypted_regex: \"^(data|stringData)$\"");
+    let path = "secrets/staging/k8s.yaml";
+    let rules = Rules {
+        encrypted_regex: Some("^(data|stringData)$".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        path,
+        Format::Yaml,
+        "apiVersion: v1\nkind: Secret\nmetadata:\n    name: s\ndata:\n    A: eA==\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    let out = edit_to(
+        &fx,
+        path,
+        "apiVersion: v1\nkind: Secret\nmetadata:\n    name: s\ndata:\n    A: eQ==\n",
+    );
+    assert_eq!(out, saved(&[]));
+}
+
+#[test]
+fn a_new_kubernetes_secret_names_its_plain_fields() {
+    let fx = Fx::new();
+    add_selector(&fx, "encrypted_regex: \"^(data|stringData)$\"");
+    let out = save_new(
+        &fx,
+        "secrets/staging/k8s.yaml",
+        "apiVersion: v1\nkind: Secret\nmetadata:\n    name: s\ndata:\n    A: eA==\n",
+    )
+    .unwrap();
+    assert_eq!(out, created(&["apiVersion", "kind", "metadata.name"]));
+}
+
+#[test]
+fn unchanged_plain_keys_are_not_named() {
+    let fx = Fx::new();
+    add_selector(&fx, "encrypted_regex: ^api_key$");
+    let path = "secrets/staging/app.yaml";
+    let rules = Rules {
+        encrypted_regex: Some("^api_key$".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        path,
+        Format::Yaml,
+        "api_key: a\nname: old\nhosts:\n    - one\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    // `api_key` is encrypted and `name` is untouched; `hosts.1` is new.
+    let out = edit_to(
+        &fx,
+        path,
+        "api_key: b\nname: old\nhosts:\n    - one\n    - two\nextra: 1\n",
+    );
+    assert_eq!(out, saved(&["hosts.1", "extra"]));
+    // Changing a plain value names it.
+    let out = edit_to(
+        &fx,
+        path,
+        "api_key: b\nname: new\nhosts:\n    - one\n    - two\nextra: 1\n",
+    );
+    assert_eq!(out, saved(&["name"]));
+}
+
+#[test]
+fn plain_dotenv_keys_are_named_by_their_variable() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_regex: \"^[A-Z]+$\"");
+    let out = save_new(&fx, "secrets/staging/a.env", "TOKEN=x\nlower=y\nEMPTY=\n").unwrap();
+    assert_eq!(out, created(&["TOKEN"]));
+}
+
+#[test]
+fn repeated_dotenv_keys_are_matched_occurrence_by_occurrence() {
+    let fx = Fx::new();
+    add_selector(&fx, "unencrypted_comment_regex: leaveplain");
+    let path = "secrets/staging/dup.env";
+    // The comment keeps the second `A` in plain text.
+    let out = save_new(&fx, path, "A=s1\n# leaveplain\nA=s2\n").unwrap();
+    assert_eq!(out, created(&["A"]));
+    // Only the second `A` changes, and it stays plain.
+    let rules = Rules {
+        unencrypted_comment_regex: Some("leaveplain".into()),
+        ..Rules::default()
+    };
+    fx.put(
+        "secrets/staging/dup2.env",
+        Format::Dotenv,
+        "A=v\n# leaveplain\nA=w\n",
+        &rules,
+        &["ana", "ci"],
+    );
+    let out = edit_to(&fx, "secrets/staging/dup2.env", "A=v\n# leaveplain\nA=v\n");
+    assert_eq!(out, saved(&["A"]));
 }

@@ -272,6 +272,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
             return Ok(0);
         }
     };
+    editor::sweep_stale(&std::env::temp_dir(), std::time::SystemTime::now());
     let cwd = std::env::current_dir().map_err(|source| Error::Io {
         path: "the current directory".into(),
         source,
@@ -488,8 +489,17 @@ pub(crate) fn dispatch(
         Cmd::Edit { file } => {
             let path = repo_path(ctx.ws, cwd, &file)?;
             match editor::edit(ctx, &path, interactive)? {
-                SaveOutcome::Saved => {
-                    println!("Saved `{}`, with a new data key.", clean_line(&path))
+                SaveOutcome::Saved { plain } => {
+                    println!("Saved `{}`, with a new data key.", clean_line(&path));
+                    print!("{}", render::plain_keys_line(&plain));
+                }
+                SaveOutcome::Created { file, plain } => {
+                    println!(
+                        "Created `{}`, encrypted for {}.",
+                        clean_line(&path),
+                        render::new_file_readers(&file)
+                    );
+                    print!("{}", render::plain_keys_line(&plain));
                 }
                 SaveOutcome::Unchanged => println!("No changes: nothing was written."),
             }
@@ -796,12 +806,21 @@ pub(crate) fn set_value(
     value: Zeroizing<String>,
 ) -> Result<i32, Error> {
     let path = repo_path(ctx.ws, cwd, file)?;
-    ops::set(ctx, &path, name, value)?;
-    println!(
-        "Set {} in `{}`, with a new data key.",
-        clean_line(name),
-        clean_line(&path)
-    );
+    let (created, plain) = ops::set(ctx, &path, name, value)?;
+    match created {
+        Some(f) => println!(
+            "Set {} in `{}`, a new file encrypted for {}.",
+            clean_line(name),
+            clean_line(&path),
+            render::new_file_readers(&f)
+        ),
+        None => println!(
+            "Set {} in `{}`, with a new data key.",
+            clean_line(name),
+            clean_line(&path)
+        ),
+    }
+    print!("{}", render::plain_keys_line(&plain));
     Ok(0)
 }
 

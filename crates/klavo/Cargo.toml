@@ -32,7 +32,6 @@ home.workspace = true
 rand.workspace = true
 ratatui.workspace = true
 regex.workspace = true
-regex-automata.workspace = true
 rustls.workspace = true
 saphyr-parser.workspace = true
 serde_json.workspace = true
@@ -53,8 +52,18 @@ signal-hook = "0.3"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Already in the tree; a console handler lets `run` and `edit` outlive Ctrl-C.
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+# Already in the tree; a console handler lets `run` and `edit` outlive Ctrl-C,
+# a file's volume and index tell when two paths are the same file, and the
+# agent pipe's owner tells who serves it.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["hazmat"] }

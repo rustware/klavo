@@ -60,6 +60,10 @@ Klavo hands every file it manages to the official [`sops` program](commands.md#t
 
 One thing `sync` won't do for INI files is change their encryption rules. If an INI file's rules differ from its group's, `sync` skips it and exits with 1, because Klavo can't check what the new rules would expose. Re-encrypt it with `sops` by hand, or move it out of the group's paths. Binary files have no such rules: `sops` encrypts them whole.
 
+Klavo refuses symbolic links: it reads no file, and no `.sops.yaml`, through a link. It also refuses two paths that are the same file on disk. `klavo status` shows such files as *linked or duplicated*. Put the file itself in the repository, once.
+
+If you edit the creation rules Klavo wrote for a group by hand, `klavo status` says so: plain `sops` would then encrypt new files differently from the group. Klavo writes the rules again with its next change to `.sops.yaml`. Keep your own rules as separate entries, as above.
+
 ## Your own settings stay yours
 
 Klavo honours the encryption settings in your existing rules and files, such as `encrypted_regex` or `unencrypted_suffix`, and writes files the same way `sops` does, so switching between the two doesn't produce noisy diffs. Before changing a file, Klavo checks that the settings written in that file match its rule and refuses otherwise.

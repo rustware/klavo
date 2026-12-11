@@ -13,6 +13,7 @@ mod tree;
 pub use error::Error;
 pub use file::{PlainDoc, SopsFile};
 pub use metadata::{AgeStanza, Metadata};
+pub(crate) use rules::CompiledRules;
 pub use rules::Rules;
 pub use stores::Format;
 pub use tree::{Comment, Entry, Node, Scalar};

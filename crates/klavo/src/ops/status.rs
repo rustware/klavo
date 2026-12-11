@@ -1,6 +1,7 @@
 //! `status`: who you are and the state of every secret file. No approval.
 
 use super::Ctx;
+use super::var_changes::{VarChanges, var_changes};
 use crate::Error;
 use crate::config::Klavo;
 use crate::files::{self, SecretFile};
@@ -23,7 +24,14 @@ pub struct Status {
     pub unproven: Vec<String>,
     /// Creation rules in `.sops.yaml` that Klavo doesn't manage.
     pub unmanaged_rules: usize,
+    /// Groups whose creation rules in `.sops.yaml` were edited by hand in
+    /// their keys or paths, so plain `sops` would encrypt differently.
+    pub edited_rules: Vec<String>,
     pub files: Vec<SecretFile>,
+    /// The variables `klavo run` would set that this branch adds or
+    /// removes; `None` without a commit to compare with. Information only:
+    /// it doesn't count for [`Status::needs_attention`].
+    pub var_changes: Option<VarChanges>,
 }
 
 impl Status {
@@ -50,6 +58,7 @@ pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
     };
     let unmanaged_rules = cfg.rules().iter().filter(|r| r.group.is_none()).count();
     let files = files::scan(ctx.ws, &cfg)?;
+    let var_changes = var_changes(ctx.ws, &cfg, &files);
     // Without a key of yours in an agent, sops's key variables say who you are.
     let machine = ctx.unlock.machine() || (me.is_none() && ctx.unlock.sops_env());
     Ok(Status {
@@ -58,6 +67,8 @@ pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
         unproven: klavo.unproven(),
         klavo,
         unmanaged_rules,
+        edited_rules: cfg.hand_edited_groups(),
         files,
+        var_changes,
     })
 }

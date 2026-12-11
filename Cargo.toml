@@ -23,7 +23,6 @@ home = "0.5"
 rand = "0.8"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 regex = "1"
-regex-automata = "0.4"
 # The ring provider is handed to ureq; roots come from the operating system.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 saphyr-parser = "0.4"
@@ -38,3 +37,7 @@ thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zeroize = "1"
+
+# The installed sops (about 50 MB) is hashed each time Klavo uses it.
+[profile.dev.package.sha2]
+opt-level = 3

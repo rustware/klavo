@@ -93,7 +93,7 @@ impl Look {
         match state {
             "up to date" => self.fg(Color::Green),
             "needs sync" => self.fg(Color::Yellow),
-            "not encrypted" | "can't be read" => self.fg(Color::Red),
+            "not encrypted" | "can't be read" | "linked or duplicated" => self.fg(Color::Red),
             _ => Style::default(),
         }
     }

@@ -40,6 +40,8 @@ Re-encrypt 2 files? [y/N]
 
 **This confirmation is the security review.** Check that the name and keys are the ones Ben gave you (Ben sees their fingerprint with `klavo key list` and their age key with `klavo key show`), and that the files are the ones Ben should read. Only an explicit `y` continues.
 
+The plan shows more than who gains access. If a group's encryption rules change, it shows them from old to new. It also flags files that people who already read the rest of their group gain access to: such a file may have been copied from another group or repository, so check where it came from. That is information, and `--yes` works as before. Klavo can't flag a file when the only person gaining access is new to the group, so read the `gains access` block too. The plan also names the variables `klavo run` would set that the branch adds or removes, per group, so you can check that they're expected; see [Who can add variables](run.md#who-can-add-variables). A file whose first matching rule in `.sops.yaml` isn't its group's is listed under `Won't re-encrypt these files:`.
+
 `sync` checks every person's [proof](concepts.md#proofs) before it shows anything, and refuses, naming the person, if an entry was edited by hand.
 
 Because Ana is on a branch other than the default one, `sync` commits the re-encrypted files on **that** branch and pushes it. The pull request now holds both the membership change and the re-encrypted files.
@@ -97,6 +99,8 @@ Ben may still have copies of what they could read before. Klavo doesn't change y
 A file in a group might be encrypted for an age key that isn't a listed person or machine, for example a cluster key someone added by hand. `klavo status` shows such files as "has recipients Klavo doesn't know". `sync` lists those keys and asks `Drop these keys Klavo doesn't know?`. It keeps them unless you answer yes, or pass `--drop-unknown` when running non-interactively; `--yes` alone keeps them.
 
 Usually you want to keep them: make the key a member with `klavo machine add <name> --age <key>`.
+
+Klavo keeps recipient keys it doesn't recognise, as plain `sops` does, so adding one by hand may be your team's decision. It also means anyone can add one in a pull request. Review changes to `.sops.yaml` and to a file's recipients like code.
 
 ## `set` and `edit` never change who can read a file
 

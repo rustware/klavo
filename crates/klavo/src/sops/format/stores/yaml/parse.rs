@@ -13,15 +13,40 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// billions of values.
 const MAX_ALIAS_EXPANSION: usize = 100_000;
 
+/// How many containers may be nested in one another. Deeper files are
+/// refused instead of overflowing the stack of whatever walks the tree.
+pub(crate) const MAX_DEPTH: usize = 256;
+
 /// Parses a YAML document; returns it without its `sops` key, and that key's value.
 pub(crate) fn parse(src: &str) -> Result<(Node, Option<Node>), Error> {
     let mut collector = Collector::default();
-    Parser::new_from_str(src)
-        .load(&mut collector, true)
-        .map_err(|e| Error::Parse {
-            line: e.marker().line(),
-            message: e.info().to_string(),
+    // Not `Parser::load`, which recurses once per nesting level and would
+    // overflow the stack on a hostile file before any limit could apply.
+    let mut parser = Parser::new_from_str(src);
+    let mut open = 0;
+    while let Some(event) = parser.next_event() {
+        let (ev, span) = event.map_err(|e| {
+            // The scanner stops flow nesting at 255 levels on its own.
+            if e.info() == "recursion limit exceeded" {
+                return too_deep(e.marker().line());
+            }
+            Error::Parse {
+                line: e.marker().line(),
+                message: e.info().to_string(),
+            }
         })?;
+        match ev {
+            Event::SequenceStart(..) | Event::MappingStart(..) => {
+                open += 1;
+                if open > MAX_DEPTH + 1 {
+                    return Err(too_deep(span.start.line()));
+                }
+            }
+            Event::SequenceEnd | Event::MappingEnd => open -= 1,
+            _ => {}
+        }
+        collector.on_event(ev, span);
+    }
     let chars: Vec<char> = src.chars().collect();
     let masked: Vec<(usize, usize)> = collector
         .events
@@ -115,7 +140,9 @@ struct Builder {
     events: Vec<(Ev, Span)>,
     pos: usize,
     comments: VecDeque<Found>,
-    anchors: HashMap<usize, Node>,
+    /// Each anchored node with its height: how many containers are nested in
+    /// it along its deepest path (a scalar has 0).
+    anchors: HashMap<usize, (Node, usize)>,
     /// Values copied so far by aliases.
     expanded: usize,
 }
@@ -166,10 +193,13 @@ impl Builder {
                 anchor,
             ),
             Ev::Alias(id) => {
-                let n = self.anchors.get(&id).ok_or_else(|| Error::Parse {
+                let (n, height) = self.anchors.get(&id).ok_or_else(|| Error::Parse {
                     line,
                     message: "alias to an unknown anchor".into(),
                 })?;
+                if *height > 0 && depth + height > MAX_DEPTH + 1 {
+                    return Err(too_deep(line));
+                }
                 self.expanded += size(n);
                 if self.expanded > MAX_ALIAS_EXPANSION {
                     return Err(Error::Unsupported(format!(
@@ -188,13 +218,20 @@ impl Builder {
             }
         };
         if anchor != 0 {
-            self.anchors.insert(anchor, node.clone());
+            let height = height(&node);
+            self.anchors.insert(anchor, (node.clone(), height));
         }
         Ok(node)
     }
 
     fn container(&mut self, is_map: bool, depth: usize) -> Result<Node, Error> {
-        let start_col = self.events[self.pos - 1].1.start.col();
+        let (start_line, start_col) = {
+            let start = self.events[self.pos - 1].1.start;
+            (start.line(), start.col())
+        };
+        if depth > MAX_DEPTH {
+            return Err(too_deep(start_line));
+        }
         let mut entries = Vec::new();
         let mut keys = HashSet::new();
         let mut entry_col: Option<usize> = None;
@@ -290,6 +327,29 @@ impl Builder {
         } else {
             Node::List(entries)
         })
+    }
+}
+
+fn too_deep(line: usize) -> Error {
+    Error::Unsupported(format!(
+        "line {line}: YAML nested more than {MAX_DEPTH} levels deep"
+    ))
+}
+
+/// How many containers are nested in a node along its deepest path.
+fn height(node: &Node) -> usize {
+    match node {
+        Node::Scalar(_) => 0,
+        Node::Map(es) | Node::List(es) => {
+            1 + es
+                .iter()
+                .map(|e| match e {
+                    Entry::Pair(_, v) | Entry::Item(v) => height(v),
+                    Entry::Comment(_) => 0,
+                })
+                .max()
+                .unwrap_or(0)
+        }
     }
 }
 
@@ -707,5 +767,34 @@ mod tests {
                 }),
             ])
         );
+    }
+
+    #[test]
+    fn deep_nesting_is_refused() {
+        let deep = |n: usize| format!("a: {}{}\n", "[".repeat(n), "]".repeat(n));
+        let r = parse(&deep(300));
+        let Err(Error::Unsupported(m)) = r else {
+            panic!("{r:?}")
+        };
+        assert!(m.contains("nested more than 256"), "{m}");
+        assert!(parse(&deep(200)).is_ok());
+    }
+
+    #[test]
+    fn deep_aliases_are_refused() {
+        let doc = format!(
+            "x: &a {}x{}\ny: {}*a{}\n",
+            "[".repeat(200),
+            "]".repeat(200),
+            "[".repeat(100),
+            "]".repeat(100)
+        );
+        assert!(matches!(parse(&doc), Err(Error::Unsupported(_))));
+    }
+
+    #[test]
+    fn very_deep_nesting_fails_without_a_crash() {
+        let doc = format!("a:\n{}x\n", "- ".repeat(10_000));
+        assert!(parse(&doc).is_err());
     }
 }

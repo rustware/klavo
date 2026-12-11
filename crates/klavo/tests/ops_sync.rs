@@ -11,7 +11,7 @@ use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person, SopsYaml};
 use klavo::files::FileState;
 use klavo::key::{Salt, derive};
-use klavo::ops::{self, Access, Ctx, MemberKind, SyncPlan};
+use klavo::ops::{self, Access, Ctx, MemberKind, RulesChange, SyncPlan};
 use klavo::prompt::NoPrompt;
 #[cfg(unix)]
 use klavo::sops::Sops;
@@ -327,6 +327,61 @@ fn status_counts() {
 }
 
 #[test]
+fn status_reports_hand_edited_rules() {
+    let fx = Fx::new(&["ana", "ci"]);
+    let config = fx.read(".sops.yaml");
+    let stranger = fx.key_of("stranger");
+    let ci = fx.key_of("ci");
+    let (head, rules) = config.split_once("creation_rules:").unwrap();
+    let edited = format!(
+        "{head}creation_rules:{}",
+        rules.replacen(&ci, &format!("{ci},\n      {stranger}"), 1)
+    );
+    assert_ne!(edited, config);
+    fx.repo.write(".sops.yaml", &edited);
+    fx.commit("edit by hand");
+
+    let (mut unlock, _) = unlock_as(1);
+    let status = run(&fx.repo, &mut unlock, ops::status).unwrap();
+    assert_eq!(status.edited_rules, ["staging"]);
+}
+
+#[test]
+fn a_group_file_another_rule_claims_is_reported() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/app.yaml", &["ana", "ben"]);
+    fx.commit("file");
+    fx.write_config(&["ana"], &[]);
+    let config = fx.read(".sops.yaml");
+    let claimed = config.replacen(
+        "creation_rules:\n",
+        &format!(
+            "creation_rules:\n  - path_regex: ^secrets/staging/app\\.yaml$\n    age: {}\n",
+            fx.key_of("ana")
+        ),
+        1,
+    );
+    assert_ne!(claimed, config);
+    fx.repo.write(".sops.yaml", &claimed);
+    fx.commit("claim");
+
+    let (mut unlock, _) = unlock_as(1);
+    let plan = plan(&fx, &mut unlock);
+    let blocked = plan
+        .blocked
+        .iter()
+        .find(|(p, _)| p == "secrets/staging/app.yaml")
+        .unwrap_or_else(|| panic!("{:?}", plan.blocked));
+    assert!(
+        blocked
+            .1
+            .contains("the first creation rule in .sops.yaml that matches it isn't its group's"),
+        "{}",
+        blocked.1
+    );
+}
+
+#[test]
 fn status_without_attention() {
     let fx = Fx::new(&["ana", "ci"]);
     fx.secret("secrets/staging/ok.yaml", &["ana", "ci"]);
@@ -391,7 +446,7 @@ fn plan_gains_and_losses() {
         );
         assert!(f.unknown.is_empty());
         assert!(f.new_data_key);
-        assert!(!f.rules_change);
+        assert!(f.rules_change.is_none());
     }
     // One derivation, to check the files can be read.
     assert_eq!(calls.lock().unwrap().sign, 1);
@@ -587,7 +642,7 @@ fn rules_change_that_exposes_is_blocked() {
     assert_eq!(p.files.len(), 1);
     let f = &p.files[0];
     assert_eq!(f.path, "secrets/staging/suffix.yaml");
-    assert!(f.rules_change && f.new_data_key);
+    assert!(f.rules_change.is_some() && f.new_data_key);
     assert!(f.gains.is_empty() && f.loses.is_empty());
 
     assert_eq!(p.blocked.len(), 1);
@@ -610,6 +665,98 @@ fn rules_change_that_exposes_is_blocked() {
             .contains("password: ENC[")
     );
     assert_eq!(fx.read("secrets/staging/regex.yaml"), regex_before);
+}
+
+/// Adds a selector line to the staging group's rule in `.sops.yaml` and
+/// commits.
+fn add_rule_selector(fx: &Fx, line: &str) {
+    fx.repo.write(
+        ".sops.yaml",
+        &fx.read(".sops.yaml").replace(
+            "    klavo_group: staging\n",
+            &format!("    klavo_group: staging\n    {line}\n"),
+        ),
+    );
+    fx.commit("rules");
+}
+
+/// A staging file holding `src` under sops's default rules, then the
+/// group's rule given `selector`.
+fn rules_changed_to(src: &str, selector: &str) -> Fx {
+    let fx = Fx::new(&["ana", "ci"]);
+    fx.secret_with(
+        "secrets/staging/a.yaml",
+        src,
+        &Rules::sops_default(),
+        &["ana", "ci"],
+    );
+    fx.commit("files");
+    add_rule_selector(&fx, selector);
+    fx
+}
+
+#[test]
+fn rules_change_shows_old_and_new_rules() {
+    let fx = rules_changed_to("password: hunter2\n", "encrypted_regex: '^password$'");
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 1, "{p:?}");
+    assert_eq!(
+        p.files[0].rules_change,
+        Some(RulesChange {
+            from: Rules::sops_default(),
+            to: Rules {
+                encrypted_regex: Some("^password$".into()),
+                ..Rules::default()
+            },
+        })
+    );
+}
+
+/// Applying `p` stops with what sops would leave in plain text, before
+/// anything is written or committed.
+fn expect_exposed(fx: &Fx, what: &str) {
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(fx, &mut unlock);
+    let paths: Vec<&str> = p.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["secrets/staging/a.yaml"], "{p:?}");
+    let before = fx.read("secrets/staging/a.yaml");
+    let head = fx.head();
+    let err = run(&fx.repo, &mut unlock, |ctx| {
+        ops::apply(ctx, &p, false, false)
+    })
+    .unwrap_err();
+    match &err {
+        Error::WouldExpose { path, what: shown } => {
+            assert_eq!(path, "secrets/staging/a.yaml");
+            assert_eq!(shown, what);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!err.to_string().contains("hunter2"), "{err}");
+    assert!(!err.to_string().contains("s3cret"), "{err}");
+    assert_eq!(fx.read("secrets/staging/a.yaml"), before);
+    assert_eq!(fx.head(), head);
+}
+
+#[test]
+fn rules_sops_reads_differently_are_caught_before_writing() {
+    // Klavo's regex reads `[p&&[p]]` as `p`; sops's as a class of `p`, `&`
+    // and `[`, followed by `]`.
+    let fx = rules_changed_to(
+        "password: hunter2\n",
+        "encrypted_regex: '^[p&&[p]]assword$'",
+    );
+    expect_exposed(&fx, "`password`");
+}
+
+#[test]
+fn ascii_only_classes_in_sops_are_caught_before_writing() {
+    let fx = rules_changed_to(
+        "password: hunter2\ncontraseña: s3cret\n",
+        "encrypted_regex: '^\\w+$'",
+    );
+    expect_exposed(&fx, "`contraseña`");
 }
 
 #[test]
@@ -1632,7 +1779,7 @@ fn plan_needs_no_decryption_for_recipient_changes() {
     assert!(
         p.files
             .iter()
-            .all(|f| !f.gains.is_empty() && !f.loses.is_empty() && !f.rules_change),
+            .all(|f| !f.gains.is_empty() && !f.loses.is_empty() && f.rules_change.is_none()),
         "{p:?}"
     );
     // Whether a file can be read comes from its recipients.
@@ -1941,4 +2088,92 @@ fn ini_with_syntax_klavo_cant_check_is_blocked_for_that_reason() {
     assert!(reason.contains("INI syntax Klavo can't check"), "{reason}");
     assert!(!reason.contains("KMS"), "{reason}");
     assert_eq!(asked.get(), 0, "sops was asked for");
+}
+
+#[test]
+fn copied_file_is_flagged_in_the_plan() {
+    let fx = Fx::new(&["ana", "ben"]);
+    fx.secret("secrets/staging/a.yaml", &["ana", "ben"]);
+    fx.secret("secrets/prod/db.yaml", &["ana"]);
+    let root = fx.repo.path();
+    std::fs::copy(
+        root.join("secrets/prod/db.yaml"),
+        root.join("secrets/staging/new.yaml"),
+    )
+    .unwrap();
+    fx.commit("files");
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert!(p.blocked.is_empty(), "{p:?}");
+    let paths: Vec<&str> = p.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["secrets/staging/new.yaml"]);
+    let f = &p.files[0];
+    let gains: Vec<&str> = f.gains.iter().map(|a| a.who.as_str()).collect();
+    assert_eq!(gains, ["ben"]);
+    assert!(f.may_be_copied);
+}
+
+#[test]
+fn plan_names_the_variables_a_branch_adds() {
+    let fx = Fx::new(&["ana"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    fx.commit("files");
+    fx.repo.git(&["checkout", "-b", "feature"]);
+    fx.secret_with(
+        "secrets/staging/b.yaml",
+        "NEW: x\n",
+        &Rules::sops_default(),
+        &["ana"],
+    );
+    fx.commit("b");
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    let v = p.var_changes.expect("a base to compare with");
+    assert_eq!(v.since, "`main`");
+    assert_eq!(v.groups.len(), 1, "{v:?}");
+    assert_eq!(v.groups[0].group, "staging");
+    assert_eq!(v.groups[0].added, ["NEW"]);
+    assert!(v.groups[0].removed.is_empty());
+}
+
+#[test]
+fn new_member_is_not_flagged_as_a_copy() {
+    let fx = Fx::new(&["ana"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    fx.secret("secrets/staging/b.yaml", &["ana"]);
+    fx.commit("files");
+    fx.set_members(&["ana", "ben"], &[]);
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert_eq!(p.files.len(), 2, "{p:?}");
+    for f in &p.files {
+        let gains: Vec<&str> = f.gains.iter().map(|a| a.who.as_str()).collect();
+        assert_eq!(gains, ["ben"], "{}", f.path);
+        assert!(!f.may_be_copied, "{}", f.path);
+    }
+}
+
+#[test]
+fn duplicate_paths_are_blocked() {
+    let fx = Fx::new(&["ana"]);
+    fx.secret("secrets/staging/a.yaml", &["ana"]);
+    let staging = fx.repo.path().join("secrets/staging");
+    std::fs::hard_link(staging.join("a.yaml"), staging.join("b.yaml")).unwrap();
+    fx.commit("files");
+    fx.set_members(&["ana", "ben"], &[]);
+
+    let (mut unlock, _) = unlock_as(1);
+    let p = plan(&fx, &mut unlock);
+    assert!(p.files.is_empty(), "{p:?}");
+    let blocked: Vec<&str> = p.blocked.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(
+        blocked,
+        ["secrets/staging/a.yaml", "secrets/staging/b.yaml"]
+    );
+    for (path, reason) in &p.blocked {
+        assert!(reason.contains("same file on disk"), "{path}: {reason}");
+    }
 }

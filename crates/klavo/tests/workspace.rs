@@ -110,3 +110,48 @@ fn paths_are_not_verbatim_on_windows() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn reads_and_writes_refuse_links() {
+    let repo = TempRepo::new();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("db.yaml");
+    std::fs::write(&target, "a: 1\n").unwrap();
+    let dir = outside.path().join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    let staging = repo.path().join("secrets/staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::os::unix::fs::symlink(&target, staging.join("link.yaml")).unwrap();
+    std::os::unix::fs::symlink(&dir, staging.join("ext")).unwrap();
+
+    let ws = Workspace::find(repo.path()).unwrap();
+    assert!(ws.through_link("secrets/staging/link.yaml").unwrap());
+    assert!(ws.through_link("secrets/staging/ext/new.yaml").unwrap());
+    assert!(!ws.through_link("secrets/staging/plain.yaml").unwrap());
+    let err = ws.read("secrets/staging/link.yaml").unwrap_err();
+    assert!(matches!(err, Error::Linked { .. }), "{err}");
+    assert!(
+        err.to_string().contains("`secrets/staging/link.yaml`"),
+        "{err}"
+    );
+    let err = ws.write("secrets/staging/ext/new.yaml", "x").unwrap_err();
+    assert!(matches!(err, Error::Linked { .. }), "{err}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "a: 1\n");
+}
+
+#[test]
+fn hard_links_share_a_file_id() {
+    let repo = TempRepo::new();
+    repo.write("secrets/a.yaml", "a: 1\n");
+    repo.write("secrets/c.yaml", "a: 1\n");
+    let dir = repo.path().join("secrets");
+    std::fs::hard_link(dir.join("a.yaml"), dir.join("b.yaml")).unwrap();
+    let ws = Workspace::find(repo.path()).unwrap();
+    let id = |rel: &str| ws.file_id(rel).unwrap();
+    assert!(id("secrets/a.yaml").is_some());
+    assert_eq!(id("secrets/a.yaml"), id("secrets/b.yaml"));
+    assert_ne!(id("secrets/a.yaml"), id("secrets/c.yaml"));
+    assert_eq!(id("secrets/missing.yaml"), None);
+}

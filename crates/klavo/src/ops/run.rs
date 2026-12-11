@@ -13,7 +13,8 @@ use super::Ctx;
 use super::crypt::{self, Refused};
 use crate::Error;
 use crate::files::{self, FileState};
-use crate::sops::format::{Entry, Format, Node, PlainDoc, Scalar};
+use crate::sops::format::stores::is_enc;
+use crate::sops::format::{Entry, Format, Node, PlainDoc, Scalar, SopsFile};
 use crate::sops::{AgeKeys, SopsFailure};
 use crate::suggest;
 use crate::term::clean_line;
@@ -38,29 +39,77 @@ impl std::fmt::Debug for Env {
 }
 
 /// Names that change how programs start or where they connect. A trailing
-/// `*` means prefix, a leading `*` means suffix.
+/// `*` means prefix, a leading `*` means suffix. The list is best effort:
+/// it can't know every program, and broad prefixes (`RUBY*`, `AWS_*`,
+/// `DOCKER_*`, `CARGO_*`) would block real secrets.
 const DENIED: &[&str] = &[
     "PATH",
     "HOME",
     "ENV",
     "BASH_ENV",
+    "BASH_*",
+    "BASHOPTS",
+    "SHELLOPTS",
     "SHELL",
     "IFS",
+    "PS0",
+    "PS1",
+    "PS2",
+    "PS3",
     "PS4",
+    "PROMPT",
     "PROMPT_COMMAND",
+    "ZDOTDIR",
+    "CDPATH",
+    "INPUTRC",
     "LD_*",
     "DYLD_*",
+    "GCONV_PATH",
+    "LOCPATH",
     "NODE_*",
-    "PYTHONPATH",
-    "PYTHONSTARTUP",
-    "PYTHONHOME",
+    "NPM_CONFIG_SCRIPT_SHELL",
+    "NPM_CONFIG_USERCONFIG",
+    "NPM_CONFIG_GLOBALCONFIG",
+    "NPM_CONFIG_NODE_OPTIONS",
+    "YARN_YARN_PATH",
+    "KUBECONFIG",
+    "DOCKER_CONFIG",
+    "AWS_CONFIG_FILE",
+    "PYTHON*",
+    "BROWSER",
+    "LUA_INIT*",
     "RUBYOPT",
     "RUBYLIB",
-    "PERL5OPT",
-    "PERL5LIB",
+    "PERLLIB",
+    "PERL5*",
     "JAVA_TOOL_OPTIONS",
-    "_JAVA_OPTIONS",
-    "JDK_JAVA_OPTIONS",
+    "*JAVA_OPTIONS",
+    "CLASSPATH",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
+    "DOTNET_STARTUP_HOOKS",
+    "CORECLR_*",
+    "COMPLUS_*",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC",
+    "MAKEFILES",
+    "MAKEFLAGS",
+    "BUNDLE_GEMFILE",
+    "GOFLAGS",
+    "ERL_AFLAGS",
+    "ERL_ZFLAGS",
+    "ELIXIR_ERL_OPTIONS",
+    "LESSOPEN",
+    "LESSCLOSE",
+    "PAGER",
+    "MANPAGER",
+    "EDITOR",
+    "VISUAL",
+    "TERMINFO*",
     "GIT_*",
     "SSH_*",
     "*_PROXY",
@@ -72,12 +121,22 @@ const DENIED: &[&str] = &[
     "GNUPGHOME",
     "SOPS_*",
     "KLAVO_*",
-    "EDITOR",
-    "VISUAL",
-    "PAGER",
     "TMPDIR",
-    "XDG_CONFIG_HOME",
+    "XDG_*",
+    "COMSPEC",
+    "PATHEXT",
+    "PSMODULEPATH",
 ];
+
+/// Whether this can be the name of an environment variable that shells and
+/// interpreters treat as a plain variable: `[A-Za-z_][A-Za-z0-9_]*`.
+pub fn usable_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 
 /// Whether `klavo run` refuses to set this name (case-insensitive).
 pub fn denied(name: &str) -> bool {
@@ -146,13 +205,21 @@ fn is_k8s_secret(top: &[Entry]) -> bool {
     })
 }
 
-fn push_var(out: &mut Vars, path: &str, name: &str, value: Zeroizing<String>) -> Result<(), Error> {
+fn push_var(
+    out: &mut Vars,
+    notes: &mut Vec<String>,
+    path: &str,
+    name: &str,
+    value: Zeroizing<String>,
+) -> Result<(), Error> {
     let shown = || clean_line(path).into_owned();
-    if name.is_empty() || name.contains('=') || name.contains('\0') {
-        return Err(Error::BadEnvName {
-            file: shown(),
-            name: clean_line(name).into_owned(),
-        });
+    if !usable_name(name) {
+        notes.push(format!(
+            "`{}` in `{}` isn't a valid variable name (letters, digits and `_`, not starting with a digit), so it was skipped",
+            clean_line(name),
+            clean_line(path)
+        ));
+        return Ok(());
     }
     if denied(name) {
         return Err(Error::DeniedName {
@@ -177,6 +244,68 @@ fn push_var(out: &mut Vars, path: &str, name: &str, value: Zeroizing<String>) ->
     Ok(())
 }
 
+/// What `run` takes from one entry of a file's top level.
+enum Pick<'a> {
+    /// A variable, before its name is checked. `base64`: a Kubernetes
+    /// `data` value.
+    Var {
+        name: &'a str,
+        value: &'a Scalar,
+        base64: bool,
+    },
+    /// A key whose value isn't a single value.
+    Nested(&'a str),
+    /// A Kubernetes `data` or `stringData` that isn't a set of keys.
+    NotKeys(&'a str),
+}
+
+/// What `run` takes from a file's top level, in file order: as a
+/// Kubernetes Secret (`secret`), the keys under `data` and `stringData`;
+/// otherwise every top-level key. The one walk behind [`values_of`] and
+/// [`variable_names`].
+fn picks(top: &[Entry], secret: bool) -> Vec<Pick<'_>> {
+    let mut out = Vec::new();
+    for entry in top {
+        let Entry::Pair(key, node) = entry else {
+            continue;
+        };
+        if !secret {
+            out.push(match node {
+                Node::Scalar(value) => Pick::Var {
+                    name: key,
+                    value,
+                    base64: false,
+                },
+                _ => Pick::Nested(key),
+            });
+            continue;
+        }
+        let base64 = match key.as_str() {
+            "data" => true,
+            "stringData" => false,
+            _ => continue,
+        };
+        let Node::Map(items) = node else {
+            if !matches!(node, Node::Scalar(Scalar::Null)) {
+                out.push(Pick::NotKeys(key));
+            }
+            continue;
+        };
+        for item in items {
+            match item {
+                Entry::Pair(name, Node::Scalar(value)) => out.push(Pick::Var {
+                    name,
+                    value,
+                    base64,
+                }),
+                Entry::Pair(name, _) => out.push(Pick::Nested(name)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// The variables one decrypted file holds, and notes on what was skipped.
 /// `path` only names the file in errors and notes.
 ///
@@ -194,75 +323,101 @@ pub fn values_of(doc: &PlainDoc, path: &str) -> Result<(Vars, Vec<String>), Erro
         return Ok((vars, notes));
     };
     let k8s = doc.format != Format::Dotenv && is_k8s_secret(top);
-    for entry in top {
-        let Entry::Pair(key, node) = entry else {
-            continue;
-        };
-        let label = clean_line(key).into_owned();
-        if k8s {
-            let encoded = match key.as_str() {
-                "data" => true,
-                "stringData" => false,
-                _ => continue,
-            };
-            let Node::Map(items) = node else {
-                if !matches!(node, Node::Scalar(Scalar::Null)) {
-                    notes.push(format!(
-                        "`{label}` in `{shown}` isn't a set of keys, so it was skipped"
-                    ));
-                }
+    for pick in picks(top, k8s) {
+        let (name, value, base64) = match pick {
+            Pick::Var {
+                name,
+                value,
+                base64,
+            } => (name, value, base64),
+            Pick::Nested(name) => {
+                notes.push(format!(
+                    "`{}` in `{shown}` is nested, so it was skipped",
+                    clean_line(name)
+                ));
                 continue;
-            };
-            for item in items {
-                let Entry::Pair(name, Node::Scalar(s)) = item else {
-                    if let Entry::Pair(name, _) = item {
-                        notes.push(format!(
-                            "`{}` in `{shown}` is nested, so it was skipped",
-                            clean_line(name)
-                        ));
-                    }
+            }
+            Pick::NotKeys(key) => {
+                notes.push(format!(
+                    "`{}` in `{shown}` isn't a set of keys, so it was skipped",
+                    clean_line(key)
+                ));
+                continue;
+            }
+        };
+        let text = scalar_text(value);
+        let value = if base64 {
+            let decoded = STANDARD
+                .decode(text.trim())
+                .map(Zeroizing::new)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
+            match decoded {
+                Some(v) => Zeroizing::new(v),
+                None => {
+                    notes.push(format!(
+                        "`{}` in `{shown}` isn't base64 text, so it was skipped",
+                        clean_line(name)
+                    ));
                     continue;
-                };
-                let text = scalar_text(s);
-                let value = if encoded {
-                    let decoded = STANDARD
-                        .decode(text.trim())
-                        .map(Zeroizing::new)
-                        .ok()
-                        .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
-                    match decoded {
-                        Some(v) => Zeroizing::new(v),
-                        None => {
-                            notes.push(format!(
-                                "`{}` in `{shown}` isn't base64 text, so it was skipped",
-                                clean_line(name)
-                            ));
-                            continue;
-                        }
-                    }
-                } else {
-                    text
-                };
-                push_var(&mut vars, path, name, value)?;
+                }
             }
-            continue;
-        }
-        match node {
-            Node::Scalar(s) => {
-                let value = if doc.format == Format::Dotenv {
-                    dotenv_value(&scalar_text(s))
-                } else {
-                    scalar_text(s)
-                };
-                push_var(&mut vars, path, key, value)?;
-            }
-            _ => notes.push(format!(
-                "`{label}` in `{shown}` is nested, so it was skipped"
-            )),
-        }
+        } else if doc.format == Format::Dotenv {
+            dotenv_value(&text)
+        } else {
+            text
+        };
+        push_var(&mut vars, &mut notes, path, name, value)?;
     }
     Ok((vars, notes))
 }
+
+/// The names `run` would set from a file, read from its encrypted `tree`
+/// without decrypting anything: what [`values_of`] selects, kept only when
+/// it is a usable name that isn't denied, once each, in file order. A
+/// Kubernetes `data` value that isn't base64 can only be told once it is
+/// decrypted, so its name counts.
+///
+/// Whether a file is a Kubernetes Secret depends on its `kind`. When sops
+/// encrypted that too, it can't be told, so the names of both readings
+/// count: more names rather than a variable nobody was shown.
+pub fn variable_names(tree: &Node, format: Format) -> Vec<String> {
+    let Node::Map(top) = tree else {
+        return Vec::new();
+    };
+    let readings: &[bool] = if format == Format::Dotenv {
+        &[false]
+    } else if is_k8s_secret(top) {
+        &[true]
+    } else if kind_is_encrypted(top) {
+        &[true, false]
+    } else {
+        &[false]
+    };
+    let mut names: Vec<String> = Vec::new();
+    for &secret in readings {
+        for pick in picks(top, secret) {
+            if let Pick::Var { name, .. } = pick
+                && usable_name(name)
+                && !denied(name)
+                && !names.iter().any(|n| n == name)
+            {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+fn kind_is_encrypted(top: &[Entry]) -> bool {
+    top.iter().any(
+        |e| matches!(e, Entry::Pair(k, Node::Scalar(Scalar::Str(v))) if k == "kind" && is_enc(v)),
+    )
+}
+
+/// Why `run` stops at a file whose decrypted text has more variables than
+/// its encrypted file shows.
+const HIDDEN_VARIABLES: &str = "its decrypted text holds variables its encrypted file doesn't show, so it may have been tampered with";
 
 /// The fixed reason a file of your groups stops `run`.
 fn stop(path: &str, reason: &str) -> Error {
@@ -362,6 +517,10 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
                 continue;
             }
             FileState::NotManaged | FileState::NoGroup => continue,
+            FileState::Refused { reason } => {
+                notes.push(format!("`{shown}` was skipped: {reason}"));
+                continue;
+            }
             FileState::Plaintext => {
                 return Err(Error::PlaintextInGroup { path: shown });
             }
@@ -437,6 +596,15 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             ));
         }
         let (found, skipped) = values_of(&doc, &file.path)?;
+        // sops prints a decrypted comment as it is, so a forged comment
+        // holding a line break would add variables nobody sees in the
+        // encrypted file, and so in a review.
+        let shown_names = SopsFile::parse(format, &text)
+            .map(|f| variable_names(&f.tree, format))
+            .unwrap_or_default();
+        if found.iter().any(|(name, _)| !shown_names.contains(name)) {
+            return Err(stop(&file.path, HIDDEN_VARIABLES));
+        }
         notes.extend(skipped);
         for (name, value) in found {
             if let Some(i) = vars.iter().position(|(n, _)| *n == name) {

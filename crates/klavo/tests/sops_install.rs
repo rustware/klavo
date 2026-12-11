@@ -364,6 +364,38 @@ fn mirror_replaces_the_base_url() {
 }
 
 #[test]
+fn an_installed_sops_that_changed_is_refused() {
+    let server = Server::start(Reply::Bytes(BODY.to_vec()));
+    let home = home("sops-changed");
+    let pin = test_pin();
+    let path = install(&home, &pin, &source(&server), &mut no_progress()).unwrap();
+    std::fs::write(&path, b"tampered").unwrap();
+
+    match install(&home, &pin, &source(&server), &mut no_progress()).unwrap_err() {
+        Error::SopsChanged {
+            expected, actual, ..
+        } => {
+            assert_eq!(expected, pin.sha256);
+            assert_eq!(actual, sha(b"tampered"));
+        }
+        other => panic!("{other}"),
+    }
+    assert_eq!(server.count(), 1);
+}
+
+#[test]
+fn override_must_be_a_full_path() {
+    for relative in ["tools/sops", "sops"] {
+        match from_override(Path::new(relative)).unwrap_err() {
+            Error::SopsOverride { problem, .. } => {
+                assert!(problem.contains("isn't a full path"), "{problem}")
+            }
+            other => panic!("{other}"),
+        }
+    }
+}
+
+#[test]
 fn override_requires_3_13_or_newer() {
     let real = common::sops_path();
     assert_eq!(from_override(&real).unwrap(), real);

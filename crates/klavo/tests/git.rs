@@ -1,7 +1,7 @@
 mod common;
 
 use common::repo::TempRepo;
-use klavo::git::{Change, Git, pr_link};
+use klavo::git::{Base, Change, Git, pr_link};
 use klavo::workspace::Workspace;
 
 fn change(on_current_branch: bool) -> Change {
@@ -273,4 +273,86 @@ fn publish_avoids_branch_names_taken_on_origin() {
         Some("klavo/grant-ben-staging-2")
     );
     assert!(published.pushed, "{:?}", published.push_error);
+}
+
+#[test]
+fn base_is_where_the_branch_left_the_default_branch() {
+    let (repo, ws) = setup();
+    let git = Git::new(&ws);
+    let head = || repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    // On the default branch: HEAD itself.
+    let on_main = head();
+    assert_eq!(
+        git.base().unwrap(),
+        Some(Base {
+            commit: on_main.clone(),
+            branch: None,
+        })
+    );
+    repo.git(&["checkout", "-b", "feature"]);
+    // A branch without commits of its own: HEAD too.
+    assert_eq!(git.base().unwrap().unwrap().branch, None);
+    repo.write("a.txt", "a\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "-m", "a"]);
+    assert_eq!(
+        git.base().unwrap(),
+        Some(Base {
+            commit: on_main.clone(),
+            branch: Some("main".into()),
+        })
+    );
+    // Only `origin` has the default branch.
+    repo.git(&["branch", "-D", "main"]);
+    assert_eq!(
+        git.base().unwrap(),
+        Some(Base {
+            commit: on_main,
+            branch: Some("main".into()),
+        })
+    );
+}
+
+#[test]
+fn an_empty_repository_has_no_base() {
+    // Keeps git away from the machine's settings.
+    let _repo = TempRepo::new();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    std::process::Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    let ws = Workspace::find(&root).unwrap();
+    assert_eq!(Git::new(&ws).base().unwrap(), None);
+}
+
+#[test]
+fn files_at_a_commit_are_relative_to_the_config_dir_and_never_links() {
+    let repo = TempRepo::new();
+    repo.write("infra/.sops.yaml", "creation_rules: []\n");
+    repo.write("infra/secrets/a.env", "A=1\n");
+    repo.write("outside.txt", "x\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "infra"]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("a.env", repo.path().join("infra/secrets/link.env")).unwrap();
+        std::os::unix::fs::symlink("secrets", repo.path().join("infra/dir")).unwrap();
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-m", "links"]);
+    }
+    let commit = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    // Changes after the commit don't count.
+    repo.write("infra/secrets/a.env", "A=2\n");
+    let ws = Workspace::find(&repo.path().join("infra")).unwrap();
+    let git = Git::new(&ws);
+    let files = git.files_at(&commit).unwrap();
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, [".sops.yaml", "secrets/a.env"]);
+    assert_eq!(
+        git.blob_text(&files[1].blob).unwrap().as_deref(),
+        Some("A=1\n")
+    );
 }

@@ -1,7 +1,7 @@
 mod common;
 
 use klavo::agent::AgentKind;
-use klavo::agent::discover::{Candidate, Os, candidates};
+use klavo::agent::discover::{Candidate, Os, candidates, pipe_owner_trusted};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -88,6 +88,17 @@ fn windows_has_pipe() {
         found[0].location,
         PathBuf::from(r"\\.\pipe\openssh-ssh-agent")
     );
+}
+
+#[test]
+fn pipe_owners_klavo_trusts() {
+    let me = "S-1-5-21-1-2-3-1001";
+    assert!(pipe_owner_trusted(me, me));
+    assert!(pipe_owner_trusted("S-1-5-18", me));
+    assert!(pipe_owner_trusted("S-1-5-32-544", me));
+    assert!(!pipe_owner_trusted("S-1-5-21-1-2-3-1002", me));
+    assert!(!pipe_owner_trusted("S-1-1-0", me));
+    assert!(!pipe_owner_trusted("", me));
 }
 
 #[cfg(unix)]

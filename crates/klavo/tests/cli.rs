@@ -16,7 +16,7 @@ use klavo::cli::editor::editor_words_for;
 use klavo::cli::{ValueSource, render, value_source};
 use klavo::config::{Klavo, Machine};
 use klavo::ops::run::values_of;
-use klavo::ops::{Access, FilePlan, MemberKind, SyncPlan};
+use klavo::ops::{Access, FilePlan, MemberKind, RulesChange, SyncPlan, VarChange, VarChanges};
 use klavo::sops::format::{Format, PlainDoc, Rules};
 
 /// The test binary re-invoked by `run_passes_values_and_exit_code`.
@@ -440,6 +440,54 @@ fn usage_errors_exit_2() {
     assert_eq!(fx.klavo(&["run", "true"]).code, 2);
 }
 
+#[test]
+fn set_of_a_new_file_names_who_reads_it() {
+    let fx = Fx::new();
+    let out = fx.klavo_in(&["set", "secrets/staging/new.env", "X"], "v\n");
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(
+        out.stdout,
+        "Set X in `secrets/staging/new.env`, a new file encrypted for the members of staging: ana and ci.\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_of_a_new_file_names_who_reads_it() {
+    let fx = Fx::new();
+    let mut cmd = fx.command(&["edit", "secrets/staging/new.env"]);
+    cmd.env("EDITOR", "sh -c 'printf \"X=1\\n\" > \"$0\"'");
+    let out = fx.run_with(cmd, "");
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(
+        out.stdout,
+        "Created `secrets/staging/new.env`, encrypted for the members of staging: ana and ci.\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_names_the_keys_the_rules_leave_plain() {
+    let fx = Fx::with_config(|text| {
+        text.replace(
+            "klavo_group: staging\n",
+            "klavo_group: staging\n    encrypted_regex: ^api_key$\n",
+        )
+    });
+    let mut cmd = fx.command(&["edit", "secrets/staging/new.yaml"]);
+    cmd.env(
+        "EDITOR",
+        "sh -c 'printf \"api_key: a\\npassword: b\\n\\\"bad\\\\u0001key\\\": c\\n\" > \"$0\"'",
+    );
+    let out = fx.run_with(cmd, "");
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(
+        out.stdout,
+        "Created `secrets/staging/new.yaml`, encrypted for the members of staging: ana and ci.\n\
+         Stored in plain text by the group's rules: `password`, `bad\\u{1}key`.\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn edit_saves_and_wipes_the_temp_file() {
@@ -501,7 +549,8 @@ fn sync_plan_layout() {
         gains,
         loses,
         unknown: vec![],
-        rules_change: false,
+        rules_change: None,
+        may_be_copied: false,
     };
     let plan = SyncPlan {
         files: vec![
@@ -515,12 +564,164 @@ fn sync_plan_layout() {
         unreadable: vec![],
         blocked: vec![],
         leftovers: vec![],
+        var_changes: None,
     };
     let text = render::sync_plan(&plan, &t.klavo);
     let expected = format!(
         "ben (ssh-ed25519 SHA256:full \u{2192} age1ben) gains access\n  staging  secrets/staging/app.env\n           secrets/staging/db.yaml\n\nci (machine {ci}) loses access\n  staging  secrets/staging/app.env\n"
     );
     assert_eq!(text, expected);
+}
+
+#[test]
+fn sync_plan_shows_old_and_new_rules() {
+    let t = team();
+    let plan_to = |regex: &str| SyncPlan {
+        files: vec![FilePlan {
+            path: "secrets/staging/a.yaml".into(),
+            group: "staging".into(),
+            gains: vec![],
+            loses: vec![],
+            unknown: vec![],
+            new_data_key: true,
+            rules_change: Some(RulesChange {
+                from: Rules::sops_default(),
+                to: Rules {
+                    encrypted_regex: Some(regex.into()),
+                    ..Rules::default()
+                },
+            }),
+            may_be_copied: false,
+        }],
+        ..SyncPlan::default()
+    };
+    assert_eq!(
+        render::sync_plan(&plan_to("^[p&&[p]]assword$"), &t.klavo),
+        "Encryption rules change from `unencrypted_suffix: _unencrypted` to `encrypted_regex: ^[p&&[p]]assword$`\n  staging  secrets/staging/a.yaml\n"
+    );
+    let text = render::sync_plan(&plan_to("a\nb"), &t.klavo);
+    assert!(text.contains("`encrypted_regex: a\\u{A}b`"), "{text}");
+}
+
+#[test]
+fn sync_plan_flags_files_that_may_be_copied() {
+    let t = team();
+    let plan = SyncPlan {
+        files: vec![FilePlan {
+            path: "secrets/staging/new.yaml".into(),
+            group: "staging".into(),
+            gains: vec![person("ben", "SHA256:full", "age1ben")],
+            loses: vec![],
+            unknown: vec![],
+            new_data_key: false,
+            rules_change: None,
+            may_be_copied: true,
+        }],
+        ..SyncPlan::default()
+    };
+    let text = render::sync_plan(&plan, &t.klavo);
+    assert!(
+        text.contains("These files may have been copied from another group or repository: people who can already read the rest of their group gain access to them. Check where they came from.\n  staging  secrets/staging/new.yaml\n"),
+        "{text}"
+    );
+}
+
+fn var_change(group: &str, added: &[&str], removed: &[&str]) -> VarChange {
+    VarChange {
+        group: group.into(),
+        added: added.iter().map(|s| s.to_string()).collect(),
+        removed: removed.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[test]
+fn variable_changes_are_listed_per_group() {
+    let changes = VarChanges {
+        since: "`main`".into(),
+        groups: vec![
+            var_change("prod", &["DEBUG_HOOK", "TOKEN"], &["OLD_KEY"]),
+            var_change("staging", &["API_URL"], &[]),
+            var_change("ops\u{1b}[2J", &[], &["GONE\nX"]),
+        ],
+    };
+    assert_eq!(
+        render::var_changes(&changes),
+        "Variables `klavo run` would set that changed since `main`:\n  prod: added `DEBUG_HOOK`, `TOKEN`; removed `OLD_KEY`\n  staging: added `API_URL`\n  ops\\u{1B}[2J: removed `GONE\\u{A}X`\n"
+    );
+    let none = VarChanges {
+        since: "the last commit".into(),
+        groups: vec![],
+    };
+    assert_eq!(render::var_changes(&none), "");
+}
+
+#[test]
+fn sync_plan_shows_variable_changes() {
+    let t = team();
+    let plan = SyncPlan {
+        files: vec![FilePlan {
+            path: "secrets/staging/new.yaml".into(),
+            group: "staging".into(),
+            gains: vec![person("ben", "SHA256:full", "age1ben")],
+            loses: vec![],
+            unknown: vec![],
+            new_data_key: false,
+            rules_change: None,
+            may_be_copied: true,
+        }],
+        unreadable: vec![],
+        blocked: vec![("secrets/staging/y.env".into(), "it is broken".into())],
+        leftovers: vec![],
+        var_changes: Some(VarChanges {
+            since: "`main`".into(),
+            groups: vec![var_change("staging", &["NEW"], &[])],
+        }),
+    };
+    let text = render::sync_plan(&plan, &t.klavo);
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {text}"))
+    };
+    let block =
+        "Variables `klavo run` would set that changed since `main`:\n  staging: added `NEW`\n";
+    assert!(at("may have been copied") < at(block), "{text}");
+    assert!(at(block) < at("Won't re-encrypt"), "{text}");
+}
+
+#[test]
+fn status_shows_variable_changes_after_the_files() {
+    let mut st = common::tui::status_with(&["ana"], common::tui::two_files());
+    st.unmanaged_rules = 1;
+    st.var_changes = Some(VarChanges {
+        since: "the last commit".into(),
+        groups: vec![var_change("default", &["NEW"], &[])],
+    });
+    let text = render::status(&st, "ana");
+    let block = "Variables `klavo run` would set that changed since the last commit:\n  default: added `NEW`\n";
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {text}"))
+    };
+    assert!(at("Files:") < at(block), "{text}");
+    assert!(at(block) < at("1 creation rule"), "{text}");
+
+    st.var_changes = None;
+    assert!(!render::status(&st, "ana").contains("Variables"));
+}
+
+#[test]
+fn rules_text_lists_every_set_selector() {
+    assert_eq!(render::rules_text(&Rules::default()), "none");
+    let r = Rules {
+        unencrypted_comment_regex: Some("plain".into()),
+        unencrypted_suffix: Some("_u".into()),
+        mac_only_encrypted: true,
+        ..Rules::default()
+    };
+    assert_eq!(
+        render::rules_text(&r),
+        "unencrypted_suffix: _u, unencrypted_comment_regex: plain, mac_only_encrypted: true"
+    );
 }
 
 #[test]
@@ -536,11 +737,13 @@ fn sync_plan_names_former_members_and_unknown_keys() {
             loses: vec![gone],
             unknown: vec!["age1stranger".into()],
             new_data_key: true,
-            rules_change: false,
+            rules_change: None,
+            may_be_copied: false,
         }],
         unreadable: vec!["secrets/staging/x.env".into()],
         blocked: vec![("secrets/staging/y.env".into(), "it is broken".into())],
         leftovers: vec![],
+        var_changes: None,
     };
     let text = render::sync_plan(&plan, &t.klavo);
     assert!(
@@ -573,7 +776,8 @@ fn file_count_follows_what_apply_writes() {
             vec![]
         },
         new_data_key: rotate,
-        rules_change: false,
+        rules_change: None,
+        may_be_copied: false,
     };
     // Only unknown keys: written only when they are dropped.
     assert!(!plan_file(0, false, true).is_written(false));
@@ -743,11 +947,13 @@ fn sync_plan_tells_a_replaced_key_from_a_former_member() {
             loses: vec![old, gone],
             unknown: vec![],
             new_data_key: true,
-            rules_change: false,
+            rules_change: None,
+            may_be_copied: false,
         }],
         unreadable: vec![],
         blocked: vec![],
         leftovers: vec![],
+        var_changes: None,
     };
     assert_ne!(ana_now.age, "age1old");
     let text = render::sync_plan(&plan, &t.klavo);
@@ -977,6 +1183,27 @@ fn edit_again_in_a_terminal_reopens_the_editor() {
     assert!(gone_within(klavo, std::time::Duration::from_secs(10)));
     assert_eq!(fx.decrypted("secrets/staging/a.env", "X"), "fixed");
     assert!(!pty.temp_dir_exists());
+}
+
+#[test]
+fn status_names_linked_and_duplicate_files() {
+    let fx = Fx::new();
+    let staging = fx.repo.path().join("secrets/staging");
+    std::fs::hard_link(staging.join("a.env"), staging.join("b.env")).unwrap();
+    let out = fx.klavo(&["status"]);
+    assert_eq!(out.code, 3, "{}", out.all());
+    assert!(
+        out.stdout.contains("  linked or duplicated\n"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(
+            "secrets/staging/b.env  (staging): it is the same file on disk as `secrets/staging/a.env`"
+        ),
+        "{}",
+        out.stdout
+    );
 }
 
 #[test]
@@ -1447,4 +1674,162 @@ fn onboard_help_offers_a_new_key() {
         "{}",
         out.stdout
     );
+}
+
+#[test]
+fn status_says_which_rules_were_edited_by_hand() {
+    let fx = Fx::with_config(|text| {
+        let rules = text.find("creation_rules:").unwrap();
+        let tag = rules + text[rules..].find("klavo_group: staging").unwrap();
+        let end = tag
+            + text[tag..]
+                .find("\n  - ")
+                .unwrap_or(text.trim_end().len() - tag);
+        let key = Identity::generate().to_public().to_string();
+        format!("{},\n      {key}{}", &text[..end], &text[end..])
+    });
+    let out = fx.klavo(&["status"]);
+    assert!(
+        out.stdout
+            .contains("Klavo's creation rules for staging in .sops.yaml were edited by hand"),
+        "{}",
+        out.all()
+    );
+}
+
+mod editor_hardening {
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    use klavo::cli::editor::{
+        VIM_FLAGS, editor_args, hardening_args, is_klavo_temp_name, sweep_stale,
+    };
+
+    #[test]
+    fn vim_and_neovim_get_flags() {
+        for p in [
+            "/usr/bin/vim",
+            "/opt/x/bin/nvim",
+            "/usr/bin/vim.basic",
+            "nvim.exe",
+        ] {
+            assert_eq!(hardening_args(Path::new(p)), &VIM_FLAGS[..], "{p}");
+        }
+    }
+
+    #[test]
+    fn other_editors_get_no_flags() {
+        for p in [
+            "/bin/busybox",
+            "/usr/bin/nvi",
+            "/usr/bin/nano",
+            "/usr/bin/vi",
+            "code",
+        ] {
+            assert!(hardening_args(Path::new(p)).is_empty(), "{p}");
+        }
+    }
+
+    #[test]
+    fn editor_args_put_the_flags_before_the_users_words() {
+        let mut want: Vec<String> = VIM_FLAGS.iter().map(|s| s.to_string()).collect();
+        want.extend(["-u".to_string(), "NONE".to_string()]);
+        let got = editor_args(
+            &["vim".into(), "-u".into(), "NONE".into()],
+            Some(Path::new("/usr/bin/vim")),
+        );
+        assert_eq!(got, want);
+        assert_eq!(
+            editor_args(&["code".into(), "--wait".into()], None),
+            vec!["--wait".to_string()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vi_is_followed_to_vim() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("vim"), "").unwrap();
+        std::os::unix::fs::symlink("vim", dir.path().join("vi")).unwrap();
+        let found =
+            klavo::cli::editor::resolve_program("vi", Some(dir.path().as_os_str())).unwrap();
+        assert!(found.ends_with("vim"), "{found:?}");
+        assert!(!hardening_args(&found).is_empty());
+    }
+
+    #[test]
+    fn sweep_removes_only_stale_klavo_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("klavo-abc123")).unwrap();
+        std::fs::write(dir.path().join("klavo-abc123/a.env"), "K=v").unwrap();
+        std::fs::write(dir.path().join("klavo-x1y2z3"), "K=v").unwrap();
+        std::fs::create_dir(dir.path().join("klavo-fix")).unwrap();
+        std::fs::create_dir(dir.path().join("other")).unwrap();
+        sweep_stale(dir.path(), SystemTime::now());
+        assert!(dir.path().join("klavo-abc123/a.env").exists());
+        assert!(dir.path().join("klavo-x1y2z3").exists());
+        sweep_stale(
+            dir.path(),
+            SystemTime::now() + Duration::from_secs(25 * 3600),
+        );
+        assert!(!dir.path().join("klavo-abc123").exists());
+        assert!(!dir.path().join("klavo-x1y2z3").exists());
+        assert!(dir.path().join("klavo-fix").exists());
+        assert!(dir.path().join("other").exists());
+    }
+
+    #[test]
+    fn only_names_klavo_creates_are_swept() {
+        for name in ["klavo-a1B2c3", "klavo-sops-Z9y8X7"] {
+            assert!(is_klavo_temp_name(name), "{name}");
+        }
+        for name in [
+            "klavo-fix",
+            "klavo-a1B2c3d",
+            "klavo-",
+            "klavo-sops-abc",
+            "klavo-a1B2c!",
+        ] {
+            assert!(!is_klavo_temp_name(name), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_leaves_hard_links_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let theirs = outside.path().join("keys.txt");
+        std::fs::write(&theirs, "AGE-SECRET-KEY").unwrap();
+        std::fs::hard_link(&theirs, dir.path().join("klavo-abc123")).unwrap();
+        std::fs::create_dir(dir.path().join("klavo-def456")).unwrap();
+        std::fs::hard_link(&theirs, dir.path().join("klavo-def456/a.env")).unwrap();
+        sweep_stale(
+            dir.path(),
+            SystemTime::now() + Duration::from_secs(25 * 3600),
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "AGE-SECRET-KEY");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_leaves_links_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.txt"), "keep").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("klavo-lnk123")).unwrap();
+        sweep_stale(
+            dir.path(),
+            SystemTime::now() + Duration::from_secs(25 * 3600),
+        );
+        assert!(
+            dir.path()
+                .join("klavo-lnk123")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(outside.path().join("keep.txt").exists());
+    }
 }

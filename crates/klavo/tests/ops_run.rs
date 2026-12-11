@@ -4,7 +4,7 @@ use age::x25519::Identity;
 use common::child::{child_command, sha256_hex};
 use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
 use common::repo::TempRepo;
-use common::secrets::{encrypt_for_keys, sops_yaml};
+use common::secrets::{decrypt, encrypt_for_keys, sops_yaml, with_forged_comment};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person};
@@ -13,7 +13,7 @@ use klavo::ops::Ctx;
 use klavo::ops::run::{self, Env};
 use klavo::prompt::NoPrompt;
 use klavo::sops::LazySops;
-use klavo::sops::format::{Format, PlainDoc, Rules};
+use klavo::sops::format::{Format, PlainDoc, Rules, SopsFile};
 use klavo::unlock::Unlock;
 use klavo::workspace::Workspace;
 use std::cell::Cell;
@@ -65,18 +65,21 @@ struct Fx {
     ana: String,
     ben: String,
     ci: String,
+    ci_id: Identity,
 }
 
 impl Fx {
     fn new() -> Fx {
         let (ana, _) = person("ana", 1);
         let (ben, _) = person("ben", 2);
-        let ci = Identity::generate().to_public().to_string();
+        let ci_id = Identity::generate();
+        let ci = ci_id.to_public().to_string();
         let fx = Fx {
             repo: TempRepo::new(),
             ana: ana.age.clone(),
             ben: ben.age.clone(),
             ci: ci.clone(),
+            ci_id,
         };
         let mut k = Klavo::new();
         k.add_person(ana).unwrap();
@@ -215,11 +218,62 @@ fn denied_names() {
         "node_options",
         "SOPS_AGE_KEY",
         "KLAVO_AGE_KEY",
+        "BASH_FUNC_x",
+        "bash_env",
+        "PYTHONWARNINGS",
+        "BROWSER",
+        "LUA_INIT_5_4",
+        "ZDOTDIR",
+        "PS1",
+        "PERL5DB",
+        "JDK_JAVA_OPTIONS",
+        "XDG_DATA_DIRS",
+        "GIT_SSH_COMMAND",
+        "PROMPT_COMMAND",
+        "KUBECONFIG",
+        "DOCKER_CONFIG",
+        "AWS_CONFIG_FILE",
+        "MAKEFILES",
+        "MAKEFLAGS",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC",
+        "NPM_CONFIG_NODE_OPTIONS",
+        "YARN_YARN_PATH",
+        "BUNDLE_GEMFILE",
     ] {
         assert!(run::denied(name), "{name}");
     }
-    for name in ["DATABASE_URL", "PATHS", "MY_LD_X"] {
+    for name in [
+        "DATABASE_URL",
+        "PATHS",
+        "MY_LD_X",
+        "DOCKER_PASSWORD",
+        "CARGO_REGISTRY_TOKEN",
+        "GEM_HOST_API_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "RUBYGEMS_API_KEY",
+        "DOCKER_HOST",
+    ] {
         assert!(!run::denied(name), "{name}");
+    }
+}
+
+#[test]
+fn usable_names() {
+    for name in ["A", "_x", "DB_URL2"] {
+        assert!(run::usable_name(name), "{name}");
+    }
+    for name in [
+        "",
+        "1A",
+        "tls.crt",
+        "my-key",
+        "BASH_FUNC_ls%%",
+        "A=B",
+        "é",
+        ".dockerconfigjson",
+    ] {
+        assert!(!run::usable_name(name), "{name}");
     }
 }
 
@@ -252,19 +306,52 @@ fn conflict_names_both_files() {
 }
 
 #[test]
-fn unusable_names_refused() {
+fn unusable_names_are_skipped_with_a_note() {
     let fx = Fx::new();
-    fx.yaml("secrets/staging/a.yaml", "\"A=B\": sekrit1\n");
-    let err = fx.env(&[]).unwrap_err();
-    assert!(matches!(err, Error::BadEnvName { .. }), "{err:?}");
-    assert!(!err.to_string().contains("sekrit1"));
+    fx.yaml("secrets/staging/a.yaml", "\"A=B\": sekrit1\nOK: v\n");
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "OK"), Some("v"));
+    assert_eq!(var(&env, "A=B"), None);
+    let expected = "`A=B` in `secrets/staging/a.yaml` isn't a valid variable name (letters, digits and `_`, not starting with a digit), so it was skipped";
+    assert_eq!(env.notes.iter().filter(|n| *n == expected).count(), 1);
+    assert!(env.notes.iter().all(|n| !n.contains("sekrit1")));
 
-    let (name_err, value_err) = (
-        run::values_of(&doc(Format::Yaml, "\"\": x\n"), "f").unwrap_err(),
-        run::values_of(&doc(Format::Yaml, "K: \"a\\0b\"\n"), "f").unwrap_err(),
-    );
-    assert!(matches!(name_err, Error::BadEnvName { .. }));
+    let (vars, notes) = run::values_of(&doc(Format::Yaml, "\"\": x\n"), "f").unwrap();
+    assert!(vars.is_empty());
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("`` in `f`"), "{notes:?}");
+
+    let value_err = run::values_of(&doc(Format::Yaml, "K: \"a\\0b\"\n"), "f").unwrap_err();
     assert!(matches!(&value_err, Error::BadEnvValue { name, .. } if name == "K"));
+}
+
+#[test]
+fn bash_function_names_never_reach_the_child() {
+    let (vars, notes) = run::values_of(
+        &doc(Format::Yaml, "\"BASH_FUNC_ls%%\": \"() { echo pwned; }\"\n"),
+        "f",
+    )
+    .unwrap();
+    assert!(vars.is_empty());
+    assert!(
+        notes.iter().any(|n| n.contains("BASH_FUNC_ls%%")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn kubernetes_keys_that_arent_names_are_skipped_with_a_note() {
+    let (vars, notes) = run::values_of(
+        &doc(
+            Format::Yaml,
+            "kind: Secret\ndata:\n    tls.crt: aGk=\n    TOKEN: aGk=\n",
+        ),
+        "f",
+    )
+    .unwrap();
+    assert_eq!(vars.len(), 1);
+    assert_eq!((vars[0].0.as_str(), vars[0].1.as_str()), ("TOKEN", "hi"));
+    assert!(notes.iter().any(|n| n.contains("tls.crt")), "{notes:?}");
 }
 
 #[test]
@@ -619,4 +706,163 @@ fn run_resolves_sops_before_asking_for_keys() {
     let err = run::env_for(&mut ctx, &[]).unwrap_err();
     assert!(err.to_string().contains("sops was asked for"), "{err}");
     assert_eq!(calls.lock().unwrap().sign, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_file_is_skipped_with_a_note() {
+    let fx = Fx::new();
+    fx.yaml("elsewhere/a.yaml", "TOKEN: linked\n");
+    fx.yaml("secrets/staging/ok.yaml", "OK: v\n");
+    std::os::unix::fs::symlink(
+        "../../elsewhere/a.yaml",
+        fx.repo.path().join("secrets/staging/link.yaml"),
+    )
+    .unwrap();
+
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "OK"), Some("v"));
+    assert_eq!(var(&env, "TOKEN"), None);
+    assert!(
+        env.notes.iter().any(
+            |n| n.starts_with("`secrets/staging/link.yaml` was skipped: it is a symbolic link")
+        ),
+        "{:?}",
+        env.notes
+    );
+}
+
+/// What `variable_names` reads from `src` once the real `sops` encrypted it
+/// with `rules`, sorted.
+fn encrypted_names(format: Format, src: &str, rules: &Rules) -> Vec<String> {
+    let key = Identity::generate().to_public().to_string();
+    let text = encrypt_for_keys(format, src, rules, &[key]);
+    let file = SopsFile::parse(format, &text).unwrap();
+    let mut names = run::variable_names(&file.tree, format);
+    names.sort();
+    names
+}
+
+/// The names `values_of` gives for the plaintext `src`, sorted.
+fn names_run_sets(format: Format, src: &str) -> Vec<String> {
+    let mut names: Vec<String> = values(format, src).0.into_iter().map(|(n, _)| n).collect();
+    names.sort();
+    names
+}
+
+/// The way Kubernetes Secrets are usually encrypted: only their values.
+fn secret_rules() -> Rules {
+    Rules {
+        encrypted_regex: Some("^(data|stringData)$".into()),
+        ..Rules::default()
+    }
+}
+
+#[test]
+fn variable_names_match_what_run_sets() {
+    let default = Rules::sops_default();
+    let secret = "apiVersion: v1\nkind: Secret\nmetadata:\n    name: app\ntype: Opaque\ndata:\n    tls.crt: aGk=\n    TOKEN: aGk=\nstringData:\n    S: s\n";
+    let cases = [
+        (Format::Dotenv, "A=1\nB=\"x y\"\nC='z'\n", &default),
+        (
+            Format::Yaml,
+            "port: 5432\nDB_URL: x\nnested:\n    a: 1\nlist:\n    - 1\n\"A=B\": x\nplain_unencrypted: y\n",
+            &default,
+        ),
+        (
+            Format::Json,
+            "{\"API\": \"x\", \"N\": 1, \"obj\": {\"a\": 1}, \"T\": true}\n",
+            &default,
+        ),
+        (Format::Yaml, secret, &secret_rules()),
+        (
+            Format::Json,
+            "{\"kind\": \"Secret\", \"data\": {\"T\": \"aGk=\"}, \"stringData\": {\"S\": \"s\"}}\n",
+            &secret_rules(),
+        ),
+        // Not a Secret: `data` is just a nested key.
+        (
+            Format::Yaml,
+            "kind: Other\ndata:\n    X: 1\nY: 2\n",
+            &secret_rules(),
+        ),
+    ];
+    for (format, src, rules) in cases {
+        let names = encrypted_names(format, src, rules);
+        assert!(!names.is_empty(), "{src}");
+        assert_eq!(names, names_run_sets(format, src), "{src}");
+    }
+    assert_eq!(
+        encrypted_names(Format::Yaml, secret, &secret_rules()),
+        ["S", "TOKEN"]
+    );
+
+    // `run` refuses a denied name; it is never one it would set.
+    for (format, src, rules) in [
+        (Format::Dotenv, "LD_PRELOAD=x\nTOKEN=y\n", &default),
+        (Format::Yaml, "LD_PRELOAD: x\nTOKEN: y\n", &default),
+        (
+            Format::Yaml,
+            "kind: Secret\nstringData:\n    LD_PRELOAD: x\n    TOKEN: y\n",
+            &secret_rules(),
+        ),
+    ] {
+        assert!(run::values_of(&doc(format, src), "f").is_err(), "{src}");
+        assert_eq!(encrypted_names(format, src, rules), ["TOKEN"], "{src}");
+    }
+}
+
+#[test]
+fn a_secret_whose_kind_is_encrypted_gives_the_names_of_both_readings() {
+    // With sops's default rules `kind` is encrypted too, so the names can't
+    // tell a Secret from another file: they include what either would set.
+    let src = "apiVersion: v1\nkind: Secret\nmetadata:\n    name: app\ndata:\n    tls.crt: aGk=\n    TOKEN: aGk=\nstringData:\n    S: s\n";
+    assert_eq!(
+        encrypted_names(Format::Yaml, src, &Rules::sops_default()),
+        ["S", "TOKEN", "apiVersion", "kind"]
+    );
+    assert_eq!(names_run_sets(Format::Yaml, src), ["S", "TOKEN"]);
+}
+
+#[test]
+fn a_forged_comment_that_adds_variables_stops_run() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.env";
+    fx.put(path, Format::Dotenv, "A=1\n#hello\n", &["ana", "ben", "ci"]);
+    let full = fx.repo.path().join(path);
+    let text = std::fs::read_to_string(&full).unwrap();
+    let forged = with_forged_comment(&text, &fx.ci_id, "hello\nEVIL=1");
+    fx.repo.write(path, &forged);
+    // What a review sees: one variable, and an encrypted comment.
+    let file = SopsFile::parse(Format::Dotenv, &forged).unwrap();
+    assert_eq!(run::variable_names(&file.tree, Format::Dotenv), ["A"]);
+    // What sops prints: a second variable.
+    assert_eq!(decrypt(&full, &fx.ci_id), "A=1\n#hello\nEVIL=1\n");
+
+    let err = fx.env(&[]).unwrap_err();
+    let Error::CantUse {
+        path: shown,
+        reason,
+    } = &err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(shown, path);
+    assert_eq!(
+        reason,
+        "its decrypted text holds variables its encrypted file doesn't show, so it may have been tampered with"
+    );
+}
+
+#[test]
+fn comments_that_stay_comments_dont_stop_run() {
+    let fx = Fx::new();
+    fx.put(
+        "secrets/staging/app.env",
+        Format::Dotenv,
+        "#first\nA=1\n#second\n",
+        &["ana", "ben", "ci"],
+    );
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "A"), Some("1"));
 }

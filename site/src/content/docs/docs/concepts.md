@@ -35,7 +35,7 @@ Every person has an age key, but nobody has an age key *file*. Instead:
 
 Ed25519 signatures are deterministic: the same key signing the same message always gives the same signature. So the same SSH key gives you the same age key on every computer, through any agent, without anything being stored, as long as the salt is the same. When you onboard, Klavo signs twice and compares the results (`klavo key check`), because an agent that signs differently each time can't hold an age key.
 
-The salt is 16 random bytes that Klavo picks when you set up a repository or onboard, and writes into your entry in `.sops.yaml`. It isn't secret. It makes your age key specific to this repository: the same SSH key gives a different age key in each repository, and a new salt gives you a new age key without a new SSH key.
+The salt is 16 random bytes that Klavo picks when you set up a repository or onboard, and writes into your entry in `.sops.yaml`. It isn't secret. It makes your age key differ between repositories you onboard separately: the same SSH key gives a different age key with each salt, and a new salt gives you a new age key without a new SSH key. That isn't a guarantee: a `.sops.yaml` can list an entry copied from another repository, which gives the same age key there. See [What the salt does](security.md#what-the-salt-does).
 
 When you set up a repository, onboard or run `klavo whoami`, Klavo asks for one more signature: your SSH key signs a public message that names your age key and your salt. That signature is your **proof**; see [Proofs](#proofs).
 

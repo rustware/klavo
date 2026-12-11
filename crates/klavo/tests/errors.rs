@@ -235,6 +235,17 @@ fn every_error() -> Vec<Error> {
             path: s("secrets/a.yaml"),
             reason: s("is for other recipients than the group's members"),
         },
+        Error::WouldExpose {
+            path: s("secrets/a.yaml"),
+            what: s("`password`"),
+        },
+        Error::RulesEncryptNothing {
+            path: s("secrets/a.yaml"),
+            group: s("staging"),
+        },
+        Error::Linked {
+            path: s("secrets/staging/link.yaml"),
+        },
         Error::DeniedName {
             file: s("secrets/a.env"),
             name: s("PATH"),
@@ -242,10 +253,6 @@ fn every_error() -> Vec<Error> {
         Error::NameConflict {
             name: s("X"),
             files: (s("a.env"), s("b.env")),
-        },
-        Error::BadEnvName {
-            file: s("a.yaml"),
-            name: s("a=b"),
         },
         Error::BadEnvValue {
             file: s("a.yaml"),
@@ -276,6 +283,11 @@ fn every_error() -> Vec<Error> {
         },
         Error::SopsChecksum {
             url: s("https://example.com/v3.13.3/sops"),
+            expected: s("abc123"),
+            actual: s("def456"),
+        },
+        Error::SopsChanged {
+            path: s("/home/me/.klavo/sops/3.13.2/sops"),
             expected: s("abc123"),
             actual: s("def456"),
         },

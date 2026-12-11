@@ -105,5 +105,27 @@ pub fn rule_lines(r: &CreationRule, col: usize) -> Vec<String> {
             }
         }
     }
+    let selectors = [
+        ("unencrypted_suffix", &r.rules.unencrypted_suffix),
+        ("encrypted_suffix", &r.rules.encrypted_suffix),
+        ("unencrypted_regex", &r.rules.unencrypted_regex),
+        ("encrypted_regex", &r.rules.encrypted_regex),
+        (
+            "unencrypted_comment_regex",
+            &r.rules.unencrypted_comment_regex,
+        ),
+        ("encrypted_comment_regex", &r.rules.encrypted_comment_regex),
+    ];
+    for (key, value) in selectors {
+        if let Some(v) = value {
+            out.push(format!(
+                "{body}{key}: {}",
+                crate::sops::format::stores::yaml::double_quoted(v)
+            ));
+        }
+    }
+    if r.rules.mac_only_encrypted {
+        out.push(format!("{body}mac_only_encrypted: true"));
+    }
     out
 }

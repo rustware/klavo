@@ -219,6 +219,43 @@ fn former_members_are_not_unknown() {
 }
 
 #[test]
+fn former_members_come_from_versions_with_overlapping_groups() {
+    let (repo, mut t) = repo_with_config();
+    let old = age::x25519::Identity::generate();
+    t.klavo
+        .add_machine(klavo::config::Machine {
+            name: "old".into(),
+            age: Team::pub_of(&old),
+        })
+        .unwrap();
+    let overlapping = sops_yaml(&t.klavo, &[]).replacen(
+        "  groups:\n",
+        "  groups:\n    wide:\n      paths:\n        - \"**\"\n      members:\n        - ana\n",
+        1,
+    );
+    assert!(overlapping.contains("    wide:\n"));
+    repo.write(".sops.yaml", &overlapping);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "old machine"]);
+    t.klavo.remove_member("old").unwrap();
+    repo.write(".sops.yaml", &sops_yaml(&t.klavo, &[]));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "remove old"]);
+
+    repo.write(
+        "secrets/staging/former.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci, &old]),
+    );
+    let files = scan_repo(&repo);
+    assert_eq!(
+        state_of(&files, "secrets/staging/former.yaml"),
+        &FileState::NeedsSync {
+            rules_differ: false
+        }
+    );
+}
+
+#[test]
 fn recipients_are_reported_even_when_unknown() {
     let (repo, t) = repo_with_config();
     let stray = Team::pub_of(&t.stranger);
@@ -436,5 +473,77 @@ fn ini_with_a_quoted_plaintext_value_is_up_to_date() {
             FileState::NeedsSync { .. } | FileState::UpToDate
         ),
         "{files:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_files_in_a_group_are_refused() {
+    let (repo, t) = repo_with_config();
+    repo.write(
+        "elsewhere/db.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci]),
+    );
+    let staging = repo.path().join("secrets/staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::os::unix::fs::symlink("../../elsewhere/db.yaml", staging.join("link.yaml")).unwrap();
+    // A link outside every group is none of Klavo's business.
+    std::os::unix::fs::symlink("db.yaml", repo.path().join("elsewhere/link.yaml")).unwrap();
+
+    let files = scan_repo(&repo);
+    let state = state_of(&files, "secrets/staging/link.yaml");
+    let FileState::Refused { reason } = state else {
+        panic!("expected Refused: {files:?}");
+    };
+    assert!(reason.contains("symbolic link"), "{reason}");
+    assert!(state.needs_attention());
+    assert_eq!(state_of(&files, "elsewhere/db.yaml"), &FileState::NoGroup);
+    assert!(
+        !files.iter().any(|f| f.path == "elsewhere/link.yaml"),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn same_file_under_two_paths_is_refused() {
+    let (repo, t) = repo_with_config();
+    repo.write(
+        "secrets/staging/a.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci]),
+    );
+    let staging = repo.path().join("secrets/staging");
+    std::fs::hard_link(staging.join("a.yaml"), staging.join("b.yaml")).unwrap();
+
+    let files = scan_repo(&repo);
+    for (path, other) in [("a", "b"), ("b", "a")] {
+        let path = format!("secrets/staging/{path}.yaml");
+        let FileState::Refused { reason } = state_of(&files, &path) else {
+            panic!("expected Refused: {files:?}");
+        };
+        assert!(
+            reason.contains(&format!("`secrets/staging/{other}.yaml`")),
+            "{reason}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_reached_through_a_link_still_works() {
+    let (repo, t) = repo_with_config();
+    repo.write(
+        "secrets/staging/ok.yaml",
+        &encrypt_yaml("a: 1\n", &[&t.ana, &t.ci]),
+    );
+    let links = tempfile::tempdir().unwrap();
+    let via = links.path().join("repo");
+    std::os::unix::fs::symlink(repo.path(), &via).unwrap();
+
+    let ws = Workspace::find(&via).unwrap();
+    let cfg = ws.load().unwrap().unwrap();
+    let files = scan(&ws, &cfg).unwrap();
+    assert_eq!(
+        state_of(&files, "secrets/staging/ok.yaml"),
+        &FileState::UpToDate
     );
 }

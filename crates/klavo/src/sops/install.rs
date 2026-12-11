@@ -2,8 +2,8 @@
 //!
 //! The release is downloaded over HTTPS, or copied from a folder someone
 //! downloaded it into, hashed while it streams in, and installed only if
-//! its SHA-256 is the pinned one. The hash is checked at install time, not
-//! on every run.
+//! its SHA-256 is the pinned one. The hash is checked on install and again
+//! on every use, so a file swapped afterwards is refused.
 
 use super::pin::{self, Pin};
 use crate::Error;
@@ -135,6 +135,7 @@ fn install_with_limits(
 ) -> Result<PathBuf, Error> {
     let dest = installed_path(home, pin);
     if dest.is_file() {
+        verify_installed(&dest, pin)?;
         return Ok(dest);
     }
     let dir = dest.parent().expect("the path has a parent").to_path_buf();
@@ -226,9 +227,36 @@ fn install_with_limits(
     // Another process may have finished first: its file is as good as ours.
     match fs::rename(&part.path, &dest) {
         Ok(()) => Ok(dest),
-        Err(_) if dest.is_file() => Ok(dest),
+        Err(_) if dest.is_file() => {
+            verify_installed(&dest, pin)?;
+            Ok(dest)
+        }
         Err(e) => Err(io_error(&dest, e)),
     }
+}
+
+/// Streams the installed file through SHA-256 and checks it is the pinned
+/// release.
+fn verify_installed(path: &Path, pin: &Pin) -> Result<(), Error> {
+    let mut file = fs::File::open(path).map_err(|e| io_error(path, e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| io_error(path, e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != pin.sha256 {
+        return Err(Error::SopsChanged {
+            path: term::clean_line(&path.display().to_string()).into_owned(),
+            expected: pin.sha256.to_string(),
+            actual,
+        });
+    }
+    Ok(())
 }
 
 /// `url` without a `user:password@` part, cleaned for the terminal.
@@ -343,14 +371,19 @@ fn remove_stale_parts(dir: &Path) {
 /// 3.13.2 or newer. Each path is checked once per process.
 pub fn from_override(path: &Path) -> Result<PathBuf, Error> {
     static CHECKED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
-    let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
-    if checked.as_ref().is_some_and(|set| set.contains(path)) {
-        return Ok(path.to_path_buf());
-    }
     let bad = |problem: String| Error::SopsOverride {
         path: term::clean_line(&path.display().to_string()).into_owned(),
         problem,
     };
+    if !path.is_absolute() {
+        return Err(bad(
+            "it isn't a full path, so it would be looked up from the current folder".into(),
+        ));
+    }
+    let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+    if checked.as_ref().is_some_and(|set| set.contains(path)) {
+        return Ok(path.to_path_buf());
+    }
     if !path.is_file() {
         return Err(bad("there is no file there".into()));
     }
