@@ -63,7 +63,8 @@ test("the message for a skipped package names it and the other installs", () => 
     explainMissing("linux", "x64"),
     "klavo: no Klavo binary for linux-x64.\n" +
       "The npm package installs it through the optional dependency @klavo/linux-x64; " +
-      "it may have been skipped (for example with --omit=optional).\n" +
+      "it may have been skipped (for example with --omit=optional), or this " +
+      "node_modules folder was copied or mounted from another operating system.\n" +
       "Install Klavo with `cargo install klavo`, or download it from " +
       "https://github.com/rustware/klavo/releases.\n",
   );

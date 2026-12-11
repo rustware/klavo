@@ -10,6 +10,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isMain } from "./entry.mjs";
+
 // The section's text, or `null` when there is no such section or it is empty.
 export function releaseNotes(changelog, version) {
   const lines = changelog.split(/\r?\n/);
@@ -50,6 +52,6 @@ function main() {
   process.stdout.write(notes);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main();
 }

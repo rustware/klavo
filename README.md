@@ -37,7 +37,7 @@ klavo run -- npm run dev            # run your app with them as environment vari
 
 ## Documentation
 
-Read the documentation on [klavo.dev](https://klavo.dev), or [here in the repository](site/src/content/docs/docs/README.md).
+Read the documentation on [klavo.dev](https://klavo.dev), or [here in the repository](https://github.com/rustware/klavo/blob/main/site/src/content/docs/docs/README.md).
 
 ## License
 

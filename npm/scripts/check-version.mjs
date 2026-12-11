@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isMain } from "./entry.mjs";
 import { platformPackages } from "./pack.mjs";
 
 const LAUNCHER = "npm/klavo/package.json";
@@ -93,6 +94,6 @@ function main() {
   process.stdout.write(`${version}\n`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main();
 }
