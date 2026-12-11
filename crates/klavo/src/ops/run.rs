@@ -14,7 +14,7 @@ use super::crypt::{self, Refused};
 use crate::Error;
 use crate::files::{self, FileState};
 use crate::sops::format::stores::is_enc;
-use crate::sops::format::{Entry, Format, Node, PlainDoc, Scalar};
+use crate::sops::format::{Entry, Format, Node, PlainDoc, Scalar, SopsFile};
 use crate::sops::{AgeKeys, SopsFailure};
 use crate::suggest;
 use crate::term::clean_line;
@@ -415,6 +415,10 @@ fn kind_is_encrypted(top: &[Entry]) -> bool {
     )
 }
 
+/// Why `run` stops at a file whose decrypted text has more variables than
+/// its encrypted file shows.
+const HIDDEN_VARIABLES: &str = "its decrypted text holds variables its encrypted file doesn't show, so it may have been tampered with";
+
 /// The fixed reason a file of your groups stops `run`.
 fn stop(path: &str, reason: &str) -> Error {
     Error::CantUse {
@@ -592,6 +596,15 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             ));
         }
         let (found, skipped) = values_of(&doc, &file.path)?;
+        // sops prints a decrypted comment as it is, so a forged comment
+        // holding a line break would add variables nobody sees in the
+        // encrypted file, and so in a review.
+        let shown_names = SopsFile::parse(format, &text)
+            .map(|f| variable_names(&f.tree, format))
+            .unwrap_or_default();
+        if found.iter().any(|(name, _)| !shown_names.contains(name)) {
+            return Err(stop(&file.path, HIDDEN_VARIABLES));
+        }
         notes.extend(skipped);
         for (name, value) in found {
             if let Some(i) = vars.iter().position(|(n, _)| *n == name) {

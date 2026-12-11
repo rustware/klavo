@@ -4,7 +4,7 @@ use age::x25519::Identity;
 use common::child::{child_command, sha256_hex};
 use common::fake_agent::{Calls, FakeAgent, proof, seeded_key};
 use common::repo::TempRepo;
-use common::secrets::{encrypt_for_keys, sops_yaml};
+use common::secrets::{decrypt, encrypt_for_keys, sops_yaml, with_forged_comment};
 use klavo::Error;
 use klavo::agent::{Agent, AgentKey, AgentKind};
 use klavo::config::{Group, Klavo, Machine, Person};
@@ -65,18 +65,21 @@ struct Fx {
     ana: String,
     ben: String,
     ci: String,
+    ci_id: Identity,
 }
 
 impl Fx {
     fn new() -> Fx {
         let (ana, _) = person("ana", 1);
         let (ben, _) = person("ben", 2);
-        let ci = Identity::generate().to_public().to_string();
+        let ci_id = Identity::generate();
+        let ci = ci_id.to_public().to_string();
         let fx = Fx {
             repo: TempRepo::new(),
             ana: ana.age.clone(),
             ben: ben.age.clone(),
             ci: ci.clone(),
+            ci_id,
         };
         let mut k = Klavo::new();
         k.add_person(ana).unwrap();
@@ -819,4 +822,47 @@ fn a_secret_whose_kind_is_encrypted_gives_the_names_of_both_readings() {
         ["S", "TOKEN", "apiVersion", "kind"]
     );
     assert_eq!(names_run_sets(Format::Yaml, src), ["S", "TOKEN"]);
+}
+
+#[test]
+fn a_forged_comment_that_adds_variables_stops_run() {
+    let fx = Fx::new();
+    let path = "secrets/staging/app.env";
+    fx.put(path, Format::Dotenv, "A=1\n#hello\n", &["ana", "ben", "ci"]);
+    let full = fx.repo.path().join(path);
+    let text = std::fs::read_to_string(&full).unwrap();
+    let forged = with_forged_comment(&text, &fx.ci_id, "hello\nEVIL=1");
+    fx.repo.write(path, &forged);
+    // What a review sees: one variable, and an encrypted comment.
+    let file = SopsFile::parse(Format::Dotenv, &forged).unwrap();
+    assert_eq!(run::variable_names(&file.tree, Format::Dotenv), ["A"]);
+    // What sops prints: a second variable.
+    assert_eq!(decrypt(&full, &fx.ci_id), "A=1\n#hello\nEVIL=1\n");
+
+    let err = fx.env(&[]).unwrap_err();
+    let Error::CantUse {
+        path: shown,
+        reason,
+    } = &err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(shown, path);
+    assert_eq!(
+        reason,
+        "its decrypted text holds variables its encrypted file doesn't show, so it may have been tampered with"
+    );
+}
+
+#[test]
+fn comments_that_stay_comments_dont_stop_run() {
+    let fx = Fx::new();
+    fx.put(
+        "secrets/staging/app.env",
+        Format::Dotenv,
+        "#first\nA=1\n#second\n",
+        &["ana", "ben", "ci"],
+    );
+    let env = fx.env(&[]).unwrap();
+    assert_eq!(var(&env, "A"), Some("1"));
 }

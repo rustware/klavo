@@ -123,9 +123,12 @@ fn names_at(git: &Git, cfg: &SopsYaml, commit: &str) -> Result<Names, Error> {
         let Some(text) = git.blob_text(&f.blob)? else {
             continue;
         };
-        // Keys of former members only change which state needs a sync.
-        let state = files::state_of_text(cfg, &[], &f.path, &text)?;
-        if !state.as_ref().is_some_and(read_by_run) {
+        // Keys of former members only change which state needs a sync. A
+        // file that can't be judged is left out, not the whole comparison.
+        let Ok(Some(state)) = files::state_of_text(cfg, &[], &f.path, &text) else {
+            continue;
+        };
+        if !read_by_run(&state) {
             continue;
         }
         if let Some(names) = names_in(format, &text) {

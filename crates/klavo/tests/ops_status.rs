@@ -233,3 +233,35 @@ fn files_klavo_cant_read_count_for_nothing() {
     let v = fx.status().var_changes.unwrap();
     assert_eq!(v.groups, vec![]);
 }
+
+#[test]
+fn a_committed_file_klavo_cant_judge_is_left_out_of_the_comparison() {
+    let fx = Fx::new();
+    fx.put("secrets/prod/a.env", "A=1\n");
+    fx.put("secrets/prod/b.env", "B=1\n");
+    fx.commit("secrets");
+    fx.repo.git(&["checkout", "-b", "feature"]);
+    fx.repo
+        .git(&["rm", "-q", "secrets/prod/a.env", "secrets/prod/b.env"]);
+    fx.commit("removed");
+    // A rule whose regex doesn't compile, before the groups' rules: the
+    // committed files can't be judged. The scan has no file to judge.
+    let config = fx.config.replacen(
+        "creation_rules:\n",
+        &format!(
+            "creation_rules:\n  - path_regex: \"(\"\n    age: {}\n",
+            fx.keys[0]
+        ),
+        1,
+    );
+    assert_ne!(config, fx.config);
+    fx.repo.write(".sops.yaml", &config);
+
+    assert_eq!(
+        fx.status().var_changes,
+        Some(VarChanges {
+            since: "`main`".into(),
+            groups: vec![],
+        })
+    );
+}

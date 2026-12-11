@@ -149,6 +149,55 @@ pub fn try_decrypt(path: &Path, id: &Identity) -> Result<String, SopsFailure> {
     Ok(String::from_utf8(plain.to_vec()).expect("the plaintext is text"))
 }
 
+/// `text`, a dotenv sops file `id` can decrypt, with its first encrypted
+/// comment replaced by one that decrypts to `forged`, with the file's own
+/// data key, as anyone holding a public key of the file could write it.
+/// `sops set` encrypts `forged` as the value of the key `""`, whose
+/// additional data (`:`) is a top-level comment's; that value becomes the
+/// comment. The MAC doesn't cover comments, so it still matches.
+pub fn with_forged_comment(text: &str, id: &Identity, forged: &str) -> String {
+    use age::secrecy::ExposeSecret;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("forged.env");
+    std::fs::write(&path, text).unwrap();
+    let value = serde_json::to_string(forged).unwrap();
+    let out = std::process::Command::new(super::sops_path())
+        .arg("set")
+        .arg(&path)
+        .arg("[\"\"]")
+        .arg(&value)
+        .current_dir(dir.path())
+        .env("SOPS_AGE_KEY", id.to_string().expose_secret())
+        .env_remove("SOPS_AGE_KEY_FILE")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "sops set failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let set = std::fs::read_to_string(&path).unwrap();
+    let enc = set
+        .lines()
+        .find_map(|l| l.strip_prefix('='))
+        .expect("sops wrote the value")
+        .replace(",type:str]", ",type:comment]");
+    let mut done = false;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if !done && line.starts_with("#ENC[") {
+                done = true;
+                format!("#{enc}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    assert!(done, "no encrypted comment in the file");
+    lines.join("\n") + "\n"
+}
+
 /// `text`, a YAML sops file, with the value of the top-level `key` marked
 /// as an integer instead of a string: the MAC still matches, but sops then
 /// fails while decrypting it, quoting the plaintext in its message.
