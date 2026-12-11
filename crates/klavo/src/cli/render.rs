@@ -190,6 +190,22 @@ pub fn new_file_readers(f: &NewFile) -> String {
     )
 }
 
+/// The line that names the keys a save left in plain text; nothing when
+/// there are none.
+pub fn plain_keys_line(keys: &[String]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = keys
+        .iter()
+        .map(|k| format!("`{}`", clean_line(k)))
+        .collect();
+    format!(
+        "Stored in plain text by the group's rules: {}.\n",
+        names.join(", ")
+    )
+}
+
 /// `remove`: what changed, and what the person could read.
 pub fn removed(r: &Removed) -> (String, bool) {
     let (mut out, failed) = changed(&r.changed);

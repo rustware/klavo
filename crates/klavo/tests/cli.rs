@@ -467,6 +467,29 @@ fn edit_of_a_new_file_names_who_reads_it() {
 
 #[cfg(unix)]
 #[test]
+fn edit_names_the_keys_the_rules_leave_plain() {
+    let fx = Fx::with_config(|text| {
+        text.replace(
+            "klavo_group: staging\n",
+            "klavo_group: staging\n    encrypted_regex: ^api_key$\n",
+        )
+    });
+    let mut cmd = fx.command(&["edit", "secrets/staging/new.yaml"]);
+    cmd.env(
+        "EDITOR",
+        "sh -c 'printf \"api_key: a\\npassword: b\\n\\\"bad\\\\u0001key\\\": c\\n\" > \"$0\"'",
+    );
+    let out = fx.run_with(cmd, "");
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(
+        out.stdout,
+        "Created `secrets/staging/new.yaml`, encrypted for the members of staging: ana and ci.\n\
+         Stored in plain text by the group's rules: `password`, `bad\\u{1}key`.\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn edit_saves_and_wipes_the_temp_file() {
     let fx = Fx::new();
     let seen = fx.home.path().join("temp-path");

@@ -302,6 +302,133 @@ pub(super) fn encrypts_nothing(
     }
 }
 
+/// The keys of `after` (the text just encrypted to `out`) that are new or
+/// changed since `before` and that `out` stores in plain text, named by
+/// their path joined with `.`. Empty values are left out. Meant for
+/// telling people, so text that can't be read gives no keys.
+pub(super) fn plain_keys(format: Format, before: &str, after: &str, out: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    match format {
+        Format::Yaml | Format::Json | Format::Dotenv => {
+            let (Ok(after), Ok(out)) =
+                (PlainDoc::parse(format, after), SopsFile::parse(format, out))
+            else {
+                return keys;
+            };
+            let before = PlainDoc::parse(format, before).ok();
+            plain_keys_in(
+                before.as_ref().map(|d| &d.tree),
+                &after.tree,
+                Some(&out.tree),
+                &mut Vec::new(),
+                &mut keys,
+            );
+        }
+        Format::Ini => {
+            let before: Vec<_> = ini_entries(before).collect();
+            let out: Vec<_> = ini_entries(before_sops_section(out)).collect();
+            for (key, value) in ini_entries(after) {
+                let stored = |list: &[(String, &'_ str)]| -> Option<String> {
+                    list.iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| v.to_string())
+                };
+                if !matches!(value, "" | "\"\"" | "''")
+                    && stored(&before).as_deref() != Some(value)
+                    && !stored(&out).is_some_and(|v| is_enc(&v))
+                {
+                    keys.push(key);
+                }
+            }
+        }
+        Format::Binary => {}
+    }
+    keys
+}
+
+fn plain_keys_in(
+    before: Option<&Node>,
+    after: &Node,
+    out: Option<&Node>,
+    path: &mut Vec<String>,
+    keys: &mut Vec<String>,
+) {
+    match after {
+        Node::Scalar(a) => {
+            let changed = !matches!(before, Some(Node::Scalar(b)) if b == a);
+            let encrypted = matches!(out, Some(Node::Scalar(Scalar::Str(v))) if is_enc(v));
+            if changed && !a.sops_bytes().is_empty() && !encrypted {
+                keys.push(path.join("."));
+            }
+        }
+        Node::Map(entries) => {
+            for entry in entries {
+                if let Entry::Pair(key, value) = entry {
+                    path.push(key.clone());
+                    plain_keys_in(member(before, key), value, member(out, key), path, keys);
+                    path.pop();
+                }
+            }
+        }
+        Node::List(entries) => {
+            for (at, value) in items(entries).enumerate() {
+                path.push(at.to_string());
+                plain_keys_in(item(before, at), value, item(out, at), path, keys);
+                path.pop();
+            }
+        }
+    }
+}
+
+/// The value of `key` in a map node.
+fn member<'a>(node: Option<&'a Node>, key: &str) -> Option<&'a Node> {
+    match node {
+        Some(Node::Map(entries)) => entries.iter().find_map(|e| match e {
+            Entry::Pair(k, v) if k == key => Some(v),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// The `at`th value of a list node, comments not counted.
+fn item(node: Option<&Node>, at: usize) -> Option<&Node> {
+    match node {
+        Some(Node::List(entries)) => items(entries).nth(at),
+        _ => None,
+    }
+}
+
+fn items(entries: &[Entry]) -> impl Iterator<Item = &Node> {
+    entries.iter().filter_map(|e| match e {
+        Entry::Item(v) => Some(v),
+        _ => None,
+    })
+}
+
+/// The key lines of an INI text as (`section.key`, trimmed value).
+fn ini_entries(text: &str) -> impl Iterator<Item = (String, &str)> {
+    let mut section = String::new();
+    text.lines().filter_map(move |line| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            return None;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_string();
+            return None;
+        }
+        let at = line.find(['=', ':'])?;
+        let key = line[..at].trim();
+        let key = if section.is_empty() {
+            key.to_string()
+        } else {
+            format!("{section}.{key}")
+        };
+        Some((key, line[at + 1..].trim()))
+    })
+}
+
 /// Whether a value in `node` (not a comment) is `wanted`.
 fn holds(node: &Node, wanted: &dyn Fn(&Scalar) -> bool) -> bool {
     match node {
@@ -442,6 +569,15 @@ mod tests {
             plain_between(&format!("a: {E}\n"), &format!("a: {E}\nc: {E}\n")),
             Err(())
         );
+    }
+
+    #[test]
+    fn plain_keys_in_ini_are_named_by_section() {
+        let after = "top = 1\n[db]\nuser = ana\npassword = p\nempty =\n";
+        let out = "top = ENC[AES256_GCM,data:x]\n[db]\nuser = ana\npassword = ENC[AES256_GCM,data:y]\nempty =\n\n[sops]\n";
+        let named = |before: &str| plain_keys(Format::Ini, before, after, out);
+        assert_eq!(named(""), vec!["db.user".to_string()]);
+        assert!(named("top = 1\n[db]\nuser = ana\n").is_empty());
     }
 
     #[test]

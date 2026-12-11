@@ -63,9 +63,16 @@ pub struct NewFile {
 pub enum SaveOutcome {
     /// The text didn't change: nothing was written.
     Unchanged,
-    Saved,
+    Saved {
+        /// The keys added or changed that the group's rules store in plain text.
+        plain: Vec<String>,
+    },
     /// The file didn't exist: it was created.
-    Created(NewFile),
+    Created {
+        file: NewFile,
+        /// As for `Saved`.
+        plain: Vec<String>,
+    },
 }
 
 /// What a file's group asks of a write.
@@ -280,13 +287,14 @@ fn encrypt(ctx: &mut Ctx, t: &Target, plain: &str, source: Plain) -> Result<Stri
 
 /// Sets one top-level value (in a Kubernetes Secret: under `stringData`).
 /// An existing key keeps its place and comments; a new one goes last.
-/// Returns who can read the file when this created it.
+/// Returns who can read the file when this created it, and the keys other
+/// than this one that the group's rules store in plain text.
 pub fn set(
     ctx: &mut Ctx,
     path: &str,
     name: &str,
     value: Zeroizing<String>,
-) -> Result<Option<NewFile>, Error> {
+) -> Result<(Option<NewFile>, Vec<String>), Error> {
     let t = guard(ctx, path, Command::Set)?;
     if !valid_name(t.format, name) {
         return Err(cant_use(
@@ -295,6 +303,7 @@ pub fn set(
         ));
     }
     let mut doc = decrypt_doc(ctx, &t)?;
+    let before = Zeroizing::new(doc.to_string());
     let Node::Map(top) = &mut doc.tree else {
         return Err(cant_use(
             path,
@@ -336,7 +345,8 @@ pub fn set(
         ));
     }
     ctx.ws.write(&t.path, &text)?;
-    Ok(t.new_file())
+    let plain_keys = crypt::plain_keys(t.format, &before, &plain, &text);
+    Ok((t.new_file(), plain_keys))
 }
 
 /// Whether the top-level `name` (under `stringData` for a Kubernetes
@@ -450,8 +460,11 @@ pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome,
         });
     }
     ctx.ws.write(&t.path, &encrypted)?;
-    Ok(t.new_file()
-        .map_or(SaveOutcome::Saved, SaveOutcome::Created))
+    let plain = crypt::plain_keys(t.format, &editing.plain, &plain, &encrypted);
+    Ok(match t.new_file() {
+        Some(file) => SaveOutcome::Created { file, plain },
+        None => SaveOutcome::Saved { plain },
+    })
 }
 
 /// The edited text as a document. The reasons say where, never what.
