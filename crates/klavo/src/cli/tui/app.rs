@@ -158,6 +158,8 @@ enum Flow {
 
 pub struct App {
     repo: String,
+    /// Whether changes are committed: false outside a git repository.
+    git: bool,
     you: String,
     color: bool,
     loaded: Loaded,
@@ -198,6 +200,7 @@ impl App {
     pub fn new(repo: String, you: String, loaded: Loaded, color: bool) -> App {
         App {
             repo: safe(&repo),
+            git: true,
             you: safe(&you),
             color,
             loaded,
@@ -208,6 +211,12 @@ impl App {
             flow: Flow::None,
             events: Vec::new(),
         }
+    }
+
+    /// Says that changes aren't committed: the folder isn't in a git repository.
+    pub fn without_git(mut self) -> App {
+        self.git = false;
+        self
     }
 
     /// Takes a fresh look at the repository, keeping the selected member and
@@ -569,9 +578,13 @@ impl App {
                 if let Some(name) = self.member_name(self.member_sel) {
                     self.dialog = Some(Dialog::Confirm {
                         text: format!(
-                            "Remove {} from every group and from .sops.yaml? Klavo commits the \
-                             change on a new branch and pushes it. Type y, then Enter.",
-                            safe(&name)
+                            "Remove {} from every group and from .sops.yaml?{} Type y, then Enter.",
+                            safe(&name),
+                            if self.git {
+                                " Klavo commits the change on a new branch and pushes it."
+                            } else {
+                                ""
+                            }
                         ),
                         typed: String::new(),
                     });
@@ -836,10 +849,12 @@ impl App {
                     (false, true) => ("grant", grants),
                     (true, false) => ("revoke", revokes),
                     (false, false) => {
-                        self.message(
+                        self.message(if self.git {
                             "Nothing was changed. Add groups and remove groups in separate steps: \
-                             each becomes its own pull request.",
-                        );
+                             each becomes its own pull request."
+                        } else {
+                            "Nothing was changed. Add groups and remove groups in separate steps."
+                        });
                         return None;
                     }
                 };

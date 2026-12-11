@@ -46,6 +46,12 @@ pub fn sentence(summary: &str) -> String {
 /// What happened to a commit. The flag is true when the push failed, which
 /// makes the command exit 1; that text belongs on stderr.
 pub fn published(p: &Published) -> (String, bool) {
+    if p.no_repo {
+        return (
+            "This folder isn't in a git repository, so nothing was committed: share the changed files with your team.\n".into(),
+            false,
+        );
+    }
     let Some(branch) = &p.branch else {
         return (
             "Changed `.sops.yaml`. Nothing was committed.\n".into(),
@@ -91,10 +97,17 @@ fn changed_with(c: &Changed, more: &str) -> (String, bool) {
     let mut out = String::new();
     if let Some(rest) = c.summary.strip_prefix("replaced ") {
         let name = clean_line(rest.split("'s keys").next().unwrap_or(rest));
-        let _ = writeln!(
-            out,
-            "Warning: replaced {name}'s keys. If you aren't {name}, don't merge this: close the pull request and run `klavo onboard --name <your name>`.\n"
-        );
+        let _ = if c.published.no_repo {
+            writeln!(
+                out,
+                "Warning: replaced {name}'s keys. If you aren't {name}, don't share this change: put back the files it changed from your copy of them, then run `klavo onboard --name <your name>`.\n"
+            )
+        } else {
+            writeln!(
+                out,
+                "Warning: replaced {name}'s keys. If you aren't {name}, don't merge this: close the pull request and run `klavo onboard --name <your name>`.\n"
+            )
+        };
     }
     let _ = writeln!(out, "{}", sentence(&c.summary));
     out.push_str(more);
@@ -118,8 +131,13 @@ pub fn onboarded(o: &Onboarded) -> (String, bool) {
     if !o.teammates.is_empty() {
         let _ = writeln!(
             out,
-            "Ask a teammate in {} to run `klavo sync` on this branch: it re-encrypts the files for your new age key.",
-            and_list(&o.teammates)
+            "Ask a teammate in {} to run `klavo sync`{}: it re-encrypts the files for your new age key.",
+            and_list(&o.teammates),
+            if o.changed.published.no_repo {
+                " once they have the new `.sops.yaml`"
+            } else {
+                " on this branch"
+            }
         );
     }
     (out, failed)
@@ -218,7 +236,15 @@ pub fn removed(r: &Removed) -> (String, bool) {
         for f in &r.could_read {
             let _ = writeln!(out, "  {}", clean_line(f));
         }
-        out.push_str("Run `klavo sync` to re-encrypt them with new data keys.\n");
+        if r.changed.published.no_repo {
+            // Without the history of `.sops.yaml`, their key is one `sync`
+            // doesn't know, and keeps unless told otherwise.
+            out.push_str(
+                "Run `klavo sync --drop-unknown` to re-encrypt them with new data keys and without their key: outside a git repository, `sync` can't tell it from a key it doesn't know.\n",
+            );
+        } else {
+            out.push_str("Run `klavo sync` to re-encrypt them with new data keys.\n");
+        }
     }
     (out, failed)
 }

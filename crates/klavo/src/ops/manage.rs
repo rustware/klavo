@@ -365,6 +365,7 @@ pub fn machine_add(
                 summary,
                 published: Published {
                     branch: None,
+                    no_repo: false,
                     pushed: false,
                     link: None,
                     push_error: None,

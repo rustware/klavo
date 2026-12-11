@@ -136,7 +136,6 @@ fn every_error() -> Vec<Error> {
             reason: s("the result doesn't parse"),
         },
         Error::FlowRules,
-        Error::NotARepo,
         Error::Dirty {
             files: vec![s(".sops.yaml")],
         },

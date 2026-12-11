@@ -1,5 +1,6 @@
 //! Where Klavo works: the git repository, the nearest `.sops.yaml`, and the
-//! files around it.
+//! files around it. Without git (none installed, or no repository), the
+//! nearest `.sops.yaml` alone says where.
 //!
 //! Every Klavo path is `/`-separated and relative to the directory holding
 //! `.sops.yaml` (the config dir), which is what generated rules match.
@@ -9,16 +10,20 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::config::SopsYaml;
-use crate::git::{check, run_git};
+use crate::git::{check, repo_top, run_git};
 
 const SOPS_YAML: &str = ".sops.yaml";
 
 #[derive(Debug, Clone)]
 pub struct Workspace {
-    /// The repository's top-level directory.
+    /// The repository's top-level directory; outside a repository, the
+    /// config dir.
     pub root: PathBuf,
     /// The directory holding the nearest `.sops.yaml` (or `root` if there is none).
     pub config_dir: PathBuf,
+    /// Whether `root` is a git repository Klavo can use. When it isn't,
+    /// Klavo lists files by walking the folder and commits nothing.
+    pub in_git: bool,
 }
 
 /// Which file a path leads to on disk: two paths with the same id are the
@@ -42,28 +47,38 @@ pub(crate) fn io_error(path: &Path, source: std::io::Error) -> Error {
 
 impl Workspace {
     /// Finds the repository containing `cwd`, and the nearest `.sops.yaml`
-    /// between `cwd` and the repository root.
+    /// between `cwd` and the repository root. Outside a repository, or
+    /// when git isn't installed, the nearest `.sops.yaml` from `cwd` up is
+    /// both root and config dir; with none, `cwd` is.
     pub fn find(cwd: &Path) -> Result<Workspace, Error> {
-        let out = run_git(cwd, &["rev-parse", "--show-toplevel"])?;
-        if !out.ok {
-            if out.stderr.contains("not a git repository") {
-                return Err(Error::NotARepo);
-            }
-            return Err(check("find the repository", out).unwrap_err());
-        }
-        let top = String::from_utf8_lossy(&out.stdout);
+        let start = dunce::canonicalize(cwd).map_err(|e| io_error(cwd, e))?;
+        let Some(top) = repo_top(cwd)? else {
+            let config_dir = start
+                .ancestors()
+                .find(|dir| dir.join(SOPS_YAML).is_file())
+                .unwrap_or(&start)
+                .to_path_buf();
+            return Ok(Workspace {
+                root: config_dir.clone(),
+                config_dir,
+                in_git: false,
+            });
+        };
         // `dunce`: on Windows, `canonicalize` gives `\\?\C:\…` paths that
         // git refuses as a working directory and that read badly.
-        let root = dunce::canonicalize(Path::new(top.trim_end_matches(['\n', '\r'])))
-            .map_err(|e| io_error(Path::new(top.trim()), e))?;
-        let start = dunce::canonicalize(cwd).map_err(|e| io_error(cwd, e))?;
+        let root =
+            dunce::canonicalize(Path::new(&top)).map_err(|e| io_error(Path::new(&top), e))?;
         let config_dir = start
             .ancestors()
             .take_while(|dir| dir.starts_with(&root))
             .find(|dir| dir.join(SOPS_YAML).is_file())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| root.clone());
-        Ok(Workspace { root, config_dir })
+        Ok(Workspace {
+            root,
+            config_dir,
+            in_git: true,
+        })
     }
 
     /// The parsed `.sops.yaml`, or `None` if the file doesn't exist.
@@ -75,8 +90,13 @@ impl Workspace {
     }
 
     /// The files git knows or would add (ignored files excluded), sorted,
-    /// relative to the config dir.
+    /// relative to the config dir. Outside a repository, every file under
+    /// the config dir but those in hidden folders (`.git`, `.venv`, …);
+    /// links to files are listed, links to folders aren't followed.
     pub fn files(&self) -> Result<Vec<String>, Error> {
+        if !self.in_git {
+            return self.walk();
+        }
         let out = run_git(
             &self.config_dir,
             &[
@@ -143,6 +163,45 @@ impl Workspace {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(io_error(&path, e)),
         }
+    }
+
+    /// [`Workspace::files`] without git.
+    fn walk(&self) -> Result<Vec<String>, Error> {
+        let mut files = Vec::new();
+        let mut dirs = vec![(self.config_dir.clone(), String::new())];
+        while let Some((dir, prefix)) = dirs.pop() {
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                // As git does, a folder below the config dir that can't be
+                // read is passed over.
+                Err(e)
+                    if !prefix.is_empty() && e.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(io_error(&dir, e)),
+            };
+            for entry in entries {
+                let entry = entry.map_err(|e| io_error(&dir, e))?;
+                // A name that isn't UTF-8 can't be matched by a rule.
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let rel = format!("{prefix}{name}");
+                let path = entry.path();
+                // Doesn't follow a link.
+                let kind = entry.file_type().map_err(|e| io_error(&path, e))?;
+                if kind.is_dir() {
+                    if !name.starts_with('.') {
+                        dirs.push((path, format!("{rel}/")));
+                    }
+                } else if kind.is_file() || (kind.is_symlink() && path.is_file()) {
+                    files.push(rel);
+                }
+            }
+        }
+        files.sort();
+        Ok(files)
     }
 
     /// A file's text, or `None` if it doesn't exist. Refuses a path that
@@ -289,6 +348,7 @@ mod tests {
         let ws = Workspace {
             root: dir.path().to_path_buf(),
             config_dir: dir.path().to_path_buf(),
+            in_git: false,
         };
         (dir, ws)
     }

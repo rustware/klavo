@@ -26,6 +26,20 @@ pub(crate) struct Out {
 /// Runs git in `dir`. The result doesn't depend on the user's git settings
 /// for paths (`core.quotepath`, pathspec magic) or on the language.
 pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<Out, Error> {
+    spawn_git(dir, args).map_err(|e| {
+        let reason = if e.kind() == std::io::ErrorKind::NotFound {
+            "git isn't installed or isn't on PATH".to_string()
+        } else {
+            e.to_string()
+        };
+        Error::Git {
+            action: "run git".into(),
+            reason,
+        }
+    })
+}
+
+fn spawn_git(dir: &Path, args: &[&str]) -> std::io::Result<Out> {
     let output = Command::new("git")
         .args(["-c", "core.quotepath=off", "--literal-pathspecs"])
         .args(args)
@@ -33,24 +47,36 @@ pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<Out, Error> {
         .env("LC_ALL", "C")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
-        .output()
-        .map_err(|e| {
-            let reason = if e.kind() == std::io::ErrorKind::NotFound {
-                "git isn't installed or isn't on PATH".to_string()
-            } else {
-                e.to_string()
-            };
-            Error::Git {
-                action: "run git".into(),
-                reason,
-            }
-        })?;
+        .output()?;
     Ok(Out {
         ok: output.status.success(),
         code: output.status.code(),
         stdout: output.stdout,
         stderr: term::clean(String::from_utf8_lossy(&output.stderr).trim()).into_owned(),
     })
+}
+
+/// The top-level directory of the git repository containing `dir`, as git
+/// prints it; `None` when `dir` isn't in one or git isn't installed.
+pub(crate) fn repo_top(dir: &Path) -> Result<Option<String>, Error> {
+    let out = match spawn_git(dir, &["rev-parse", "--show-toplevel"]) {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(Error::Git {
+                action: "run git".into(),
+                reason: e.to_string(),
+            });
+        }
+    };
+    if out.ok {
+        let top = String::from_utf8_lossy(&out.stdout);
+        return Ok(Some(top.trim_end_matches(['\n', '\r']).to_string()));
+    }
+    if out.stderr.contains("not a git repository") {
+        return Ok(None);
+    }
+    check("find the repository", out).map(|_| None)
 }
 
 /// Turns a failed run into `Error::Git`.
@@ -96,6 +122,8 @@ pub struct Change {
 pub struct Published {
     /// The branch the commit is on; `None` when nothing was committed.
     pub branch: Option<String>,
+    /// Nothing was committed because the workspace isn't in a git repository.
+    pub no_repo: bool,
     pub pushed: bool,
     /// The page that opens a pull request for the branch, once it is pushed.
     pub link: Option<String>,
@@ -132,6 +160,9 @@ pub struct TreeFile {
     pub blob: String,
 }
 
+/// Git for a workspace. Outside a git repository every method answers as
+/// for a repository with nothing to report: no changes, no history, no
+/// branch, and [`Git::publish`] commits nothing.
 pub struct Git<'a> {
     ws: &'a Workspace,
 }
@@ -139,6 +170,10 @@ pub struct Git<'a> {
 impl<'a> Git<'a> {
     pub fn new(ws: &'a Workspace) -> Git<'a> {
         Git { ws }
+    }
+
+    fn repo(&self) -> bool {
+        self.ws.in_git
     }
 
     fn run(&self, args: &[&str]) -> Result<Out, Error> {
@@ -166,7 +201,7 @@ impl<'a> Git<'a> {
     }
 
     fn changed(&self, paths: &[String], untracked: bool) -> Result<Vec<String>, Error> {
-        if paths.is_empty() {
+        if paths.is_empty() || !self.repo() {
             return Ok(Vec::new());
         }
         let untracked = if untracked {
@@ -206,6 +241,9 @@ impl<'a> Git<'a> {
     /// `None` before the first commit, when HEAD has no such file, or when
     /// it isn't text.
     pub fn at_head(&self, path: &str) -> Result<Option<String>, Error> {
+        if !self.repo() {
+            return Ok(None);
+        }
         let out = self.run(&["cat-file", "blob", &format!("HEAD:{}", self.in_repo(path))])?;
         if !out.ok {
             return Ok(None);
@@ -217,8 +255,11 @@ impl<'a> Git<'a> {
     /// branch left the default branch (the local one, else `origin`'s).
     /// On the default branch itself, on a branch without commits of its
     /// own, or without a default branch: HEAD. `None` before the first
-    /// commit.
+    /// commit and without a repository.
     pub fn base(&self) -> Result<Option<Base>, Error> {
+        if !self.repo() {
+            return Ok(None);
+        }
         let Some(head) = self.commit_of("HEAD")? else {
             return Ok(None);
         };
@@ -312,10 +353,10 @@ impl<'a> Git<'a> {
     /// Every age key listed for a person or machine in any committed
     /// version of `.sops.yaml` reachable from HEAD, newest version first,
     /// once per key. Versions that don't parse or have no `klavo:` section
-    /// are skipped. Empty before the first commit.
+    /// are skipped. Empty before the first commit and without a repository.
     pub fn former_members(&self) -> Result<Vec<FormerMember>, Error> {
         let mut former: Vec<FormerMember> = Vec::new();
-        if !self.succeeds(&["rev-parse", "--verify", "--quiet", "HEAD"])? {
+        if !self.repo() || !self.succeeds(&["rev-parse", "--verify", "--quiet", "HEAD"])? {
             return Ok(former);
         }
         let log = self.run_ok(
@@ -352,8 +393,12 @@ impl<'a> Git<'a> {
         Ok(former)
     }
 
-    /// The checked-out branch, or `None` when HEAD is detached.
+    /// The checked-out branch, or `None` when HEAD is detached or there is
+    /// no repository.
     pub fn current_branch(&self) -> Result<Option<String>, Error> {
+        if !self.repo() {
+            return Ok(None);
+        }
         let out = self.run(&["symbolic-ref", "--short", "-q", "HEAD"])?;
         if out.ok {
             return Ok(Some(
@@ -400,12 +445,19 @@ impl<'a> Git<'a> {
     pub fn publish(&self, change: &Change) -> Result<Published, Error> {
         let none = Published {
             branch: None,
+            no_repo: false,
             pushed: false,
             link: None,
             push_error: None,
         };
         if change.no_commit {
             return Ok(none);
+        }
+        if !self.repo() {
+            return Ok(Published {
+                no_repo: true,
+                ..none
+            });
         }
         // Check before creating a branch, so a no-op leaves nothing behind.
         if self.dirty(&change.paths)?.is_empty() {
@@ -459,6 +511,7 @@ impl<'a> Git<'a> {
                 pushed: true,
                 link,
                 push_error: None,
+                ..none
             })
         } else {
             let reason = match push.stderr {
