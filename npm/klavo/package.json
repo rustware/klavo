@@ -1,0 +1,28 @@
+{
+  "name": "klavo",
+  "version": "0.1.0",
+  "description": "Team secrets in your repo, encrypted with SOPS and unlocked by your password manager's SSH agent",
+  "keywords": ["sops", "age", "secrets", "ssh-agent", "cli"],
+  "homepage": "https://klavo.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rustware/klavo.git",
+    "directory": "npm/klavo"
+  },
+  "license": "MIT OR Apache-2.0",
+  "bin": {
+    "klavo": "bin/klavo.js"
+  },
+  "files": ["bin", "lib", "README.md"],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@klavo/darwin-arm64": "0.1.0",
+    "@klavo/darwin-x64": "0.1.0",
+    "@klavo/linux-arm64": "0.1.0",
+    "@klavo/linux-x64": "0.1.0",
+    "@klavo/win32-arm64": "0.1.0",
+    "@klavo/win32-x64": "0.1.0"
+  }
+}

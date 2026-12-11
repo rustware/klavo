@@ -60,3 +60,23 @@ jobs:
           "$dir/sops" --version --disable-version-check
           echo "KLAVO_TEST_SOPS=$dir/sops" >> "$GITHUB_ENV"
       - run: cargo test --workspace --no-fail-fast --locked
+
+  npm:
+    # The npm launcher and the scripts that build the npm packages.
+    name: npm (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        # The oldest Node the launcher supports, and a current one.
+        node: [18, 22]
+    defaults:
+      run:
+        working-directory: npm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test

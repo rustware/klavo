@@ -1,0 +1,325 @@
+name: Release
+
+# Pushing a tag `vX.Y.Z` builds Klavo for every platform and publishes it:
+# the crate, the npm packages and a GitHub release. Every other run (a pull
+# request that touches the release files, or a manual run) builds and checks
+# the same things and publishes nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - npm/**
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+
+# Each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  # A newer push replaces a check of an older one. A release is never cut short.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: Check versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the versions agree
+        id: check
+        env:
+          PUBLISH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          if [ "$PUBLISH" = true ]; then
+            version=$(node npm/scripts/check-version.mjs "$GITHUB_REF_NAME")
+            # A release is only cut from a commit on main.
+            git fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main'
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::$GITHUB_REF_NAME isn't on main"
+              exit 1
+            fi
+          else
+            version=$(node npm/scripts/check-version.mjs)
+          fi
+          # The release notes come from the changelog.
+          node npm/scripts/release-notes.mjs "$version" > /dev/null
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-latest }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+      # Keeps macOS's tar from adding `._` files to the archive.
+      COPYFILE_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust target
+        run: rustup target add "$TARGET"
+      - name: Install the musl C compiler
+        # A dependency compiles some C.
+        if: contains(matrix.target, '-musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+      - name: Build
+        run: cargo build --release --locked -p klavo --target "$TARGET"
+      - name: Check the binary
+        run: |
+          case "$TARGET" in
+            *windows*) exe=klavo.exe ;;
+            *) exe=klavo ;;
+          esac
+          binary="target/$TARGET/release/$exe"
+          said=$("$binary" --version | tr -d '\r')
+          if [ "$said" != "klavo $VERSION" ]; then
+            echo "::error::\`$exe --version\` said \`$said\`, not \`klavo $VERSION\`"
+            exit 1
+          fi
+          "$binary" --help > /dev/null
+          case "$TARGET" in
+            *-musl)
+              # One Linux binary has to run on every distribution, so it may
+              # not need a system library or a dynamic loader.
+              if readelf --program-headers --dynamic "$binary" | grep -E 'INTERP|NEEDED'; then
+                echo "::error::the $TARGET binary isn't static"
+                exit 1
+              fi
+              ;;
+          esac
+          echo "EXE=$exe" >> "$GITHUB_ENV"
+          echo "BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Stage the files
+        run: |
+          mkdir -p stage "out/archive" "out/bin/$TARGET"
+          cp "$BINARY" README.md LICENSE-MIT LICENSE-APACHE stage/
+          cp "$BINARY" "out/bin/$TARGET/"
+          echo "ARCHIVE=klavo-v$VERSION-$TARGET" >> "$GITHUB_ENV"
+      - name: Archive (.tar.gz)
+        if: ${{ !contains(matrix.target, 'windows') }}
+        run: tar -C stage -czf "out/archive/$ARCHIVE.tar.gz" "$EXE" README.md LICENSE-MIT LICENSE-APACHE
+      - name: Archive (.zip)
+        if: contains(matrix.target, 'windows')
+        shell: pwsh
+        run: Compress-Archive -Path stage/* -DestinationPath "out/archive/$env:ARCHIVE.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: Package
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: out
+      - name: Write the checksums
+        run: |
+          mkdir dist
+          mv out/archive/* dist/
+          cd dist
+          sha256sum klavo-v* > SHA256SUMS
+          cat SHA256SUMS
+          if [ "$(wc -l < SHA256SUMS)" -ne 6 ]; then
+            echo "::error::expected six archives"
+            exit 1
+          fi
+      - name: Build the npm packages
+        run: |
+          node npm/scripts/pack.mjs --version "$VERSION" --binaries out/bin --out npm-out
+          mkdir npm-dist
+          for dir in npm-out/*/; do
+            npm pack "./$dir" --pack-destination npm-dist
+          done
+          ls -l npm-dist
+          # A program that isn't executable inside its package can't be run.
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+            mode=$(tar -tvzf "npm-dist/klavo-$platform-$VERSION.tgz" package/bin/klavo | cut -c1-10)
+            if [ "$mode" != "-rwxr-xr-x" ]; then
+              echo "::error::bin/klavo in the $platform package has mode $mode"
+              exit 1
+            fi
+          done
+      - name: Install the npm packages and run Klavo
+        run: |
+          mkdir "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try"
+          npm init -y > /dev/null
+          # The other platforms' packages aren't on npm yet.
+          npm install --omit=optional \
+            "$GITHUB_WORKSPACE/npm-dist/klavo-$VERSION.tgz" \
+            "$GITHUB_WORKSPACE/npm-dist/klavo-linux-x64-$VERSION.tgz"
+          said=$(npx --no-install klavo --version)
+          if [ "$said" != "klavo $VERSION" ]; then
+            echo "::error::\`npx klavo --version\` said \`$said\`, not \`klavo $VERSION\`"
+            exit 1
+          fi
+      - name: Rehearse the npm publish
+        # The same script publishes for real; here npm uploads nothing.
+        run: node npm/scripts/publish.mjs --dir npm-dist --version "$VERSION" --dry-run
+      - name: Check the crate would publish
+        run: cargo publish -p klavo --dry-run --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-dist
+          path: npm-dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: [version, package]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the registry tokens, and waits for an approval.
+    environment: release
+    permissions:
+      # The GitHub release.
+      contents: write
+      # Provenance for the archives and the npm packages.
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-dist
+          path: npm-dist
+      - name: Check the archives
+        run: cd dist && sha256sum --check SHA256SUMS
+      - name: Check the registry tokens
+        # Before anything is published: a release that reaches one registry
+        # and not the other is the outcome to avoid.
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ] || [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::the release environment needs the secrets CARGO_REGISTRY_TOKEN and NPM_TOKEN"
+            exit 1
+          fi
+          if ! npm whoami > /dev/null; then
+            echo "::error::npm doesn't accept NPM_TOKEN"
+            exit 1
+          fi
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      # Each step below leaves alone what an earlier run already published,
+      # so a release that failed halfway can be run again.
+      - name: Draft the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node npm/scripts/release-notes.mjs "$VERSION" > "$RUNNER_TEMP/notes.md"
+          state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2> /dev/null || echo none)
+          case "$state" in
+            none)
+              gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+                --title "Klavo $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+              ;;
+            true) gh release upload "$GITHUB_REF_NAME" dist/* --clobber ;;
+            *) echo "The release $GITHUB_REF_NAME is already public." ;;
+          esac
+      - name: Publish the crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --user-agent 'klavo-release (https://github.com/rustware/klavo)' \
+            "https://crates.io/api/v1/crates/klavo/$VERSION")
+          case "$status" in
+            200) echo "klavo $VERSION is already on crates.io." ;;
+            # The package job built this same commit's package. Building it
+            # again here would run every dependency's build script next to
+            # the tokens.
+            404) cargo publish -p klavo --locked --no-verify ;;
+            *)
+              echo "::error::crates.io answered $status"
+              exit 1
+              ;;
+          esac
+      - name: Publish the npm packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node npm/scripts/publish.mjs --dir npm-dist --version "$VERSION"
+      - name: Make the GitHub release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest

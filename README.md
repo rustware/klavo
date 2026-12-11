@@ -11,11 +11,19 @@ which files, onboarding by pull request, and running your app with the right val
 Klavo is one binary. It runs the official `sops` release for the encryption, and fetches it,
 checked against a pinned hash, the first time it needs it: there's no `sops` or `age` to install.
 
-> **Work in progress.** Klavo isn't released yet.
-
 ## Install
 
-Coming soon: `npm i -g klavo` or `cargo install klavo`.
+```sh
+npm i -g klavo        # or run it once with: npx klavo
+cargo install klavo   # builds from source
+```
+
+Binaries for macOS, Linux and Windows are on [GitHub Releases](https://github.com/rustware/klavo/releases),
+with a `SHA256SUMS` file and build provenance you can check:
+
+```sh
+gh attestation verify <the archive you downloaded> --repo rustware/klavo
+```
 
 ## Quick start
 
@@ -29,7 +37,7 @@ klavo run -- npm run dev            # run your app with them as environment vari
 
 ## Documentation
 
-Read the [documentation](site/src/content/docs/docs/README.md) here, or on [klavo.dev](https://klavo.dev) once it launches with 0.1.
+Read the documentation on [klavo.dev](https://klavo.dev), or [here in the repository](site/src/content/docs/docs/README.md).
 
 ## License
 
