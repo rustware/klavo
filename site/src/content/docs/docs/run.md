@@ -72,6 +72,15 @@ If a tool really needs one of these, set it outside Klavo, in your shell or your
 
 Anyone who can push a branch can add a file to a group's paths, and so add variables to that group's `run`, using only the group's public keys, which are in `.sops.yaml`. They need no private key. Once the branch is merged, `klavo run` passes those variables to your command. Review new key names in secret files like code. Names are plain text in diffs, even though values are encrypted.
 
+To help with that review, `klavo status` and the plan `klavo sync` shows name the variables a branch adds or removes, per group:
+
+```text
+Variables `klavo run` would set that changed since `main`:
+  prod: added `DEBUG_HOOK`, `TOKEN`; removed `OLD_KEY`
+```
+
+They compare the group files in your working tree with the ones where your branch left the default branch, or, on the default branch, with the last commit, so they also show changes you haven't committed. Names come from the encrypted files, so this needs no key. It's information, not a gate: nothing is asked, and the exit code stays the same. It needs git's history: without a commit to compare with, as in a repository with no commits yet, there is no such block. When sops encrypted a Kubernetes Secret's `kind` too, Klavo can't tell it from another file without decrypting it, so the list also has the names its other top-level keys would give.
+
 ## What the command doesn't get
 
 The child process gets the values, not your age key. Klavo also removes `KLAVO_AGE_KEY`, `SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` from the environment it passes on, even if your shell set them.

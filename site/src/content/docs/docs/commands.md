@@ -235,6 +235,7 @@ The plan has more than who gains and loses access:
 
 - When a file's encryption rules change, it shows them old to new: ``Encryption rules change from `…` to `…` ``, with the files it covers.
 - It flags files that people who already read the rest of their group gain access to, because such a file may have been copied from another group or repository. Check where it came from. This is information: it doesn't stop the sync, and `--yes` works as before. It can't flag a file when the only person gaining access is new to the group. The `gains access` block still shows them.
+- It names the variables `klavo run` would set that the branch adds or removes, per group, under ``Variables `klavo run` would set that changed since `main`:`` (or `since the last commit` on the default branch). This is information too; see [Who can add variables](run.md#who-can-add-variables).
 
 `sync` uses `.sops.yaml` as it is in your working tree, so it can run on someone's onboarding branch. On a branch other than the default one it commits on that branch and pushes it to its upstream; on the default branch it creates a new branch. It refuses to commit while `.sops.yaml` has uncommitted changes; commit them first, or use `--no-commit`.
 
@@ -257,6 +258,8 @@ Shows who you are, the people, the machines, the groups with their members, and 
 Exits with 3 when something needs attention: a person whose entry has no valid salt or proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, is linked or duplicated, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
 
 Klavo refuses symbolic links, and two paths that are the same file on disk: such files are shown as *linked or duplicated*, and no command reads or changes them. Put the file itself in the repository, and keep one path for it. A file in a group whose first matching creation rule in `.sops.yaml` isn't its group's shows as *not managed by Klavo*, with that reason; that alone doesn't make `status` exit 3. `status` also names creation rules in `.sops.yaml` that were edited by hand. They don't list their group's keys and paths, so plain `sops` would encrypt new files differently. Check who changed them. Klavo writes them again with its next change to `.sops.yaml`.
+
+After the files, `status` names the variables `klavo run` would set that your branch adds or removes compared with the default branch, or, on the default branch, compared with the last commit, per group. That is information: it doesn't change the exit code. See [Who can add variables](run.md#who-can-add-variables).
 
 Approvals: 0.
 
