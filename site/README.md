@@ -39,9 +39,9 @@ Docs are Markdown that reads well on GitHub too:
 - `> [!NOTE]` and `> [!WARNING]` render as callouts.
 - Every command needs a heading in `commands.md` (the build checks the list in `scripts/checks.mjs`).
 
-## Before launch
+## Search engines
 
-Until 0.1, `LAUNCHED` in `src/site.config.mjs` is `false`: every page carries `noindex` and `robots.txt` turns crawlers away, so the site can be reviewed at its workers.dev address without showing up in search. At launch, set it to `true` and remove the "isn't released yet" note from the docs index.
+`LAUNCHED` in `src/site.config.mjs` is `true`: `robots.txt` allows crawling and points to the sitemap, and pages carry no `noindex`. The 404 page always carries `noindex`. Setting `LAUNCHED` to `false` hides the whole site from search again: every page gets `noindex` and `robots.txt` turns crawlers away.
 
 ## What the build checks
 
