@@ -1,11 +1,11 @@
 // Site-wide settings for klavo.dev.
 
 /**
- * Flip to true when 0.1 ships. Until then every page carries `noindex` and
- * robots.txt turns crawlers away, so the site can be reviewed on its
- * workers.dev address without showing up in search.
+ * Whether search engines may index the site. When true, robots.txt allows
+ * crawling and points to the sitemap, and pages carry no `noindex`. When
+ * false, every page carries `noindex` and robots.txt turns crawlers away.
  */
-export const LAUNCHED = false;
+export const LAUNCHED = true;
 
 export const SITE_URL = 'https://klavo.dev';
 export const REPO_URL = 'https://github.com/rustware/klavo';
