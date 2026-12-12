@@ -37,6 +37,18 @@ function install(withBinary) {
   };
 }
 
+// Removes a folder `install` made. Windows lets go of a program's file a
+// moment after the program has ended, and until then the folder can't be
+// removed, so this tries again for a few seconds.
+function uninstall(installed) {
+  fs.rmSync(installed.root, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 100,
+  });
+}
+
 let withBinary;
 let withoutBinary;
 
@@ -47,7 +59,7 @@ test.before(() => {
 
 test.after(() => {
   for (const installed of [withBinary, withoutBinary]) {
-    fs.rmSync(installed.root, { recursive: true, force: true });
+    uninstall(installed);
   }
 });
 
@@ -147,6 +159,6 @@ test("a binary that can't start is reported", { skip: !unix }, async () => {
     assert.equal(result.code, 1);
     assert.match(result.stderr, /^klavo: couldn't start /);
   } finally {
-    fs.rmSync(broken.root, { recursive: true, force: true });
+    uninstall(broken);
   }
 });
