@@ -144,7 +144,7 @@ pub enum Error {
     AlreadyKubernetes { group: String },
     /// The `klavo:` section is from a newer Klavo.
     #[error(
-        "the klavo section of .sops.yaml is version {found}; this Klavo understands version 1, so update Klavo"
+        "the klavo section of .sops.yaml is version {found}; this Klavo understands versions 1 and 2, so update Klavo"
     )]
     UnsupportedVersion { found: u32 },
     /// A name with characters Klavo doesn't allow.

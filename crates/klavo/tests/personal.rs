@@ -137,6 +137,31 @@ fn each_member_gets_rules_for_their_own_key() {
     );
 }
 
+/// Klavo 0.1 reads only version 1, and says to update Klavo for any other:
+/// a personal group makes the section version 2, and without one it is 1
+/// again.
+#[test]
+fn a_personal_group_makes_the_section_version_2() {
+    let p = People::new(vec![group("staging", &["secrets/staging/**"], &["ana"])]);
+    assert!(p.read(".sops.yaml").contains("\n  version: 1\n"));
+    p.as_(1, |ctx| {
+        ops::group_add(ctx, "certs", &[CERTS.into()], &[], false, true)
+    })
+    .unwrap();
+    assert!(p.read(".sops.yaml").contains("\n  version: 2\n"));
+    assert_eq!(p.sops_yaml().klavo().unwrap().version, 2);
+    // Other changes keep it.
+    p.as_(1, |ctx| ops::grant(ctx, "ben", &["certs".into()], true))
+        .unwrap();
+    assert!(p.read(".sops.yaml").contains("\n  version: 2\n"));
+    p.as_(1, |ctx| ops::group_remove(ctx, "certs", true))
+        .unwrap();
+    assert!(p.read(".sops.yaml").contains("\n  version: 1\n"));
+    // What Klavo 0.1 says to a version 2 section.
+    let text = Error::UnsupportedVersion { found: 2 }.to_string();
+    assert!(text.ends_with("so update Klavo"), "{text}");
+}
+
 #[test]
 fn granting_adds_a_rule_and_revoking_leaves_the_files_outside() {
     let p = People::new(vec![group("certs", &[CERTS], &["ana"])]);

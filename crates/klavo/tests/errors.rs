@@ -63,7 +63,7 @@ fn every_error() -> Vec<Error> {
         },
         Error::NotKubernetes { group: s("deploy") },
         Error::AlreadyKubernetes { group: s("deploy") },
-        Error::UnsupportedVersion { found: 2 },
+        Error::UnsupportedVersion { found: 3 },
         Error::BadName { name: s("Ana") },
         Error::DuplicateName { name: s("ana") },
         Error::DuplicateKey {

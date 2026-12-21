@@ -12,8 +12,9 @@ repository; the notes say so when it does.
   files for that member alone, for secrets such as a personal client
   certificate. Klavo writes one creation rule per member, and `klavo run`
   reads only your own files there, so everyone can use the same variable
-  names. Everyone on the team needs this version: older ones refuse a
-  `.sops.yaml` with `{name}` in a pattern.
+  names. A personal group makes the `klavo:` section `version: 2`, which
+  Klavo 0.1 refuses with a message to update Klavo, so everyone on the team
+  needs this version. Repositories without personal groups stay at version 1.
 - `--kubernetes` on `klavo group add` and `klavo group edit` makes a group's
   rules encrypt only `data` and `stringData`
   (`encrypted_regex: "^(data|stringData)$"`), as Flux and KSOPS need, instead

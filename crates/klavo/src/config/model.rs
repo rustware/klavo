@@ -174,7 +174,23 @@ impl Group {
     }
 }
 
+/// The newest version of the `klavo:` section this Klavo reads and writes.
+pub const LATEST_VERSION: u32 = 2;
+
 impl Klavo {
+    /// The version the section is written with: 2 when a group is
+    /// personal, else 1. Klavo 0.1 reads only version 1, and refuses a
+    /// newer one with a message that says to update Klavo, so it never
+    /// changes personal groups it doesn't understand; repositories that
+    /// don't use them stay readable by it.
+    pub fn needed_version(&self) -> u32 {
+        if self.groups.iter().any(Group::is_personal) {
+            2
+        } else {
+            1
+        }
+    }
+
     /// An empty section, version 1.
     pub fn new() -> Klavo {
         Klavo {
@@ -245,7 +261,7 @@ impl Klavo {
     /// Everything [`Klavo::validate`] checks but whether groups' paths
     /// overlap.
     pub(crate) fn validate_entries(&self) -> Result<(), Error> {
-        if self.version != 1 {
+        if !(1..=LATEST_VERSION).contains(&self.version) {
             return Err(Error::UnsupportedVersion {
                 found: self.version,
             });

@@ -104,7 +104,7 @@ klavo run -- ./connect.sh        # Ana gets her CLIENT_CERT, Ben gets his
 
 `{name}` must make up the start of a part of the path, followed by `/`, `.` or nothing, with no `*`, `?` or `**` before it: `secrets/certs/{name}/**` and `certs/{name}.pem` work, `**/{name}/cert.pem` doesn't. That keeps each member's files apart, because names can't contain `.` or `/`. In a personal group every pattern holds `{name}`: put shared files in another group. When Klavo checks that groups don't overlap, `{name}` stands for any name, so another group can't take `secrets/certs/shared/**` even if nobody is called `shared`.
 
-Everyone on the team needs a Klavo with personal groups. An older Klavo refuses a `.sops.yaml` with `{name}` in a pattern, so it can't change those rules by mistake.
+Everyone on the team needs a Klavo with personal groups. While a group is personal, Klavo writes `version: 2` in its section of `.sops.yaml`. Klavo 0.1 refuses that version and says to update Klavo, so it can't change rules it doesn't understand. Without personal groups the section stays at version 1.
 
 ## Kubernetes Secrets
 

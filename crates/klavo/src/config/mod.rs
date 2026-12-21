@@ -11,6 +11,6 @@ pub use glob::{
     NAME, any_member, check_pattern, for_member, glob_to_regex, globs_overlap, is_personal,
     path_matches,
 };
-pub use model::{Group, Klavo, Machine, Overlap, Person, Readers};
+pub use model::{Group, Klavo, LATEST_VERSION, Machine, Overlap, Person, Readers};
 pub(crate) use model::{check_age, check_ssh, valid_name};
 pub use sops_yaml::{CreationRule, GroupRules, SopsYaml, generated_rules};

@@ -523,6 +523,10 @@ impl SopsYaml {
     /// encryption selectors in all their generated rules.
     pub fn with_klavo_rules(&self, klavo: &Klavo, set: &[GroupRules]) -> Result<String, Error> {
         klavo.validate()?;
+        let klavo = &Klavo {
+            version: klavo.needed_version(),
+            ..klavo.clone()
+        };
         for s in set {
             s.selectors
                 .validate()
