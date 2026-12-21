@@ -27,6 +27,9 @@ pub struct Status {
     /// Groups whose creation rules in `.sops.yaml` were edited by hand in
     /// their keys or paths, so plain `sops` would encrypt differently.
     pub edited_rules: Vec<String>,
+    /// Groups whose generated rules encrypt only `data` and `stringData`
+    /// (`klavo group edit <group> --kubernetes`).
+    pub kubernetes: Vec<String>,
     pub files: Vec<SecretFile>,
     /// The variables `klavo run` would set that this branch adds or
     /// removes; `None` without a commit to compare with. Information only:
@@ -65,9 +68,15 @@ pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
         me,
         machine,
         unproven: klavo.unproven(),
-        klavo,
         unmanaged_rules,
         edited_rules: cfg.hand_edited_groups(),
+        kubernetes: klavo
+            .groups
+            .iter()
+            .filter(|g| cfg.group_rules(&g.name).is_some_and(|r| r.is_kubernetes()))
+            .map(|g| g.name.clone())
+            .collect(),
+        klavo,
         files,
         var_changes,
     })

@@ -39,7 +39,7 @@ Your [proof](concepts.md#proofs) is a signature of another message, in another n
 
 ## What Klavo trusts
 
-- **Whoever re-encrypts can decrypt.** `klavo sync` needs a key that can already read the files. So only someone who already has access can give it to someone else.
+- **Whoever re-encrypts can decrypt.** `klavo sync` needs a key that can already read the files. So only someone who already has access can give it to someone else. For a file in a [personal group](team.md#personal-secrets), that's its owner alone.
 - **A change to `.sops.yaml` is a request until it's merged.** Anyone can open a pull request adding themselves. Nothing happens until a person with access runs `klavo sync`.
 - **`sync`'s confirmation is the review.** It lists everyone who gains or loses access, per file, by name and key fingerprint, and needs an explicit `y`. Check the fingerprint with the person before you confirm. It can't tell where a file's content came from: a file copied in from another group or repository looks like any other. Klavo flags files that people gain access to and that may have been copied, but it can't flag one when the only person gaining access is new to the group. The "gains access" block still shows them.
 - **Anyone who can push a branch can add secrets to a group's `klavo run`.** A new file in the group's paths, encrypted with the group's public keys (which are in `.sops.yaml`), becomes environment variables in everyone's `run` once it's merged. No private key is needed. Review new key names in secret files like code. Names are plain text in diffs.

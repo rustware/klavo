@@ -5,6 +5,29 @@ What changed in each release of Klavo. Versions follow
 release (0.2, 0.3) may change commands or what Klavo writes into a
 repository; the notes say so when it does.
 
+## Unreleased
+
+- Personal groups: a group whose patterns hold `{name}`, such as
+  `klavo group add certs 'secrets/certs/{name}/**'`, encrypts each member's
+  files for that member alone, for secrets such as a personal client
+  certificate. Klavo writes one creation rule per member, and `klavo run`
+  reads only your own files there, so everyone can use the same variable
+  names. Everyone on the team needs this version: older ones refuse a
+  `.sops.yaml` with `{name}` in a pattern.
+- `--kubernetes` on `klavo group add` and `klavo group edit` makes a group's
+  rules encrypt only `data` and `stringData`
+  (`encrypted_regex: "^(data|stringData)$"`), as Flux and KSOPS need, instead
+  of editing `.sops.yaml` by hand. `klavo group edit --no-kubernetes` goes
+  back. `klavo sync` moves existing Secrets to the new rules: it lets their
+  `apiVersion`, `kind`, `metadata`, `type` and `immutable` become plain text,
+  and still refuses anything else the rules would expose.
+- `klavo group edit` takes no patterns when it only changes the rules.
+- `klavo set` and `klavo edit` suggest `--kubernetes` after saving a
+  Kubernetes Secret in a group that encrypts every value, and `klavo set`
+  explains that a `--kubernetes` group only takes Kubernetes Secrets.
+- `klavo status` says which groups are personal or use the Kubernetes
+  rules, and whose each personal file is.
+
 ## 0.1.2 - 2026-12-12
 
 - When the npm package can't find Klavo's binary for your platform, its

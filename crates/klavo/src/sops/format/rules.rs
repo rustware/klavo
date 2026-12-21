@@ -15,12 +15,52 @@ pub struct Rules {
     pub mac_only_encrypted: bool,
 }
 
+/// The `encrypted_regex` of Kubernetes Secrets: only the values under
+/// `data` and `stringData` are encrypted, so tools such as Flux and KSOPS
+/// can still read `apiVersion`, `kind` and `metadata`.
+pub const KUBERNETES_REGEX: &str = "^(data|stringData)$";
+
 impl Rules {
     /// What sops uses when nothing else is configured.
     pub fn sops_default() -> Rules {
         Rules {
             unencrypted_suffix: Some("_unencrypted".into()),
             ..Rules::default()
+        }
+    }
+
+    /// The selectors for Kubernetes Secrets: `encrypted_regex:
+    /// ^(data|stringData)$`.
+    pub fn kubernetes() -> Rules {
+        Rules {
+            encrypted_regex: Some(KUBERNETES_REGEX.into()),
+            ..Rules::default()
+        }
+    }
+
+    /// Whether the selectors are exactly [`Rules::kubernetes`]'s, whatever
+    /// `mac_only_encrypted` is.
+    pub fn is_kubernetes(&self) -> bool {
+        Rules {
+            mac_only_encrypted: false,
+            ..self.clone()
+        } == Rules::kubernetes()
+    }
+
+    /// Whether no selector is set, so sops's default applies.
+    pub fn no_selectors(&self) -> bool {
+        Rules {
+            mac_only_encrypted: false,
+            ..self.clone()
+        } == Rules::default()
+    }
+
+    /// These rules with the selectors of `selectors`, keeping
+    /// `mac_only_encrypted`.
+    pub fn with_selectors(&self, selectors: &Rules) -> Rules {
+        Rules {
+            mac_only_encrypted: self.mac_only_encrypted,
+            ..selectors.clone()
         }
     }
 

@@ -38,6 +38,7 @@ impl Target {
         self.existing.is_none().then(|| NewFile {
             group: self.group.clone(),
             members: self.members.clone(),
+            personal: self.personal,
         })
     }
 }
@@ -55,8 +56,11 @@ impl std::fmt::Debug for Editing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewFile {
     pub group: String,
-    /// The group's member names, in member order.
+    /// The group's member names, in member order; in a personal group,
+    /// the file's owner alone.
     pub members: Vec<String>,
+    /// Whether the group is personal.
+    pub personal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,12 +70,15 @@ pub enum SaveOutcome {
     Saved {
         /// The keys added or changed that the group's rules store in plain text.
         plain: Vec<String>,
+        /// See [`kubernetes_hint`].
+        kubernetes_hint: Option<String>,
     },
     /// The file didn't exist: it was created.
     Created {
         file: NewFile,
         /// As for `Saved`.
         plain: Vec<String>,
+        kubernetes_hint: Option<String>,
     },
 }
 
@@ -80,7 +87,10 @@ struct Target {
     path: String,
     format: Format,
     group: String,
+    /// Who reads it: the group's members, or a personal file's owner.
     members: Vec<String>,
+    /// Whether the group is personal, so `members` is the file's owner.
+    personal: bool,
     rules: Rules,
     recipients: Vec<String>,
     people: Vec<Person>,
@@ -178,6 +188,13 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
     } else {
         // A new file: it must fall in a group, and that group's own rule must
         // be the first one sops would pick.
+        if let Some((group, name)) = klavo.unowned(path) {
+            return Err(Error::NotAnOwner {
+                path: shown(),
+                group: clean_line(&group).into_owned(),
+                name,
+            });
+        }
         let group = klavo.group_for(path).ok_or_else(not_klavos)?.name.clone();
         let rule = cfg.rule_for(path)?.ok_or_else(not_klavos)?;
         if rule.group.as_ref() != Some(&group) {
@@ -185,25 +202,22 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
         }
         group
     };
-    // The group's people are the recipients: none may have an age key that
-    // their SSH key doesn't vouch for.
-    require_proofs(klavo.unproven_in(&group))?;
+    // The file's readers are the recipients: none may have an age key that
+    // their SSH key doesn't vouch for. In a personal group, that is the
+    // file's owner alone.
+    require_proofs(klavo.unproven_for(path))?;
     let rule = cfg
         .rule_for(path)?
         .filter(|r| r.group.as_ref() == Some(&group))
         .ok_or_else(not_klavos)?;
-    let members = klavo
-        .groups
-        .iter()
-        .find(|g| g.name == group)
-        .map(|g| g.members.clone())
-        .unwrap_or_default();
+    let readers = klavo.readers(path).ok_or_else(not_klavos)?;
     Ok(Target {
         path: path.to_string(),
         format,
         rules: effective_rules(rule),
-        members,
-        recipients: klavo.recipients(&group),
+        members: readers.members,
+        personal: readers.owner.is_some(),
+        recipients: klavo.recipients_for(path),
         people: klavo.people,
         existing: ctx.ws.read(path)?,
         group,
@@ -285,16 +299,26 @@ fn encrypt(ctx: &mut Ctx, t: &Target, plain: &str, source: Plain) -> Result<Stri
     )
 }
 
+/// What [`set`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetOutcome {
+    /// Who can read the file, when this created it.
+    pub created: Option<NewFile>,
+    /// The keys other than this one that the group's rules store in plain
+    /// text.
+    pub plain: Vec<String>,
+    /// See [`kubernetes_hint`].
+    pub kubernetes_hint: Option<String>,
+}
+
 /// Sets one top-level value (in a Kubernetes Secret: under `stringData`).
 /// An existing key keeps its place and comments; a new one goes last.
-/// Returns who can read the file when this created it, and the keys other
-/// than this one that the group's rules store in plain text.
 pub fn set(
     ctx: &mut Ctx,
     path: &str,
     name: &str,
     value: Zeroizing<String>,
-) -> Result<(Option<NewFile>, Vec<String>), Error> {
+) -> Result<SetOutcome, Error> {
     let t = guard(ctx, path, Command::Set)?;
     if !valid_name(t.format, name) {
         return Err(cant_use(
@@ -304,13 +328,14 @@ pub fn set(
     }
     let mut doc = decrypt_doc(ctx, &t)?;
     let before = Zeroizing::new(doc.to_string());
+    let hint = kubernetes_hint(&t, &doc.tree);
     let Node::Map(top) = &mut doc.tree else {
         return Err(cant_use(
             path,
             "its top level isn't a set of keys and values: fix it with `klavo edit`",
         ));
     };
-    let k8s = t.format != Format::Dotenv && is_k8s_secret(top);
+    let k8s = t.format != Format::Dotenv && is_k8s_secret_map(top);
     let entries = if k8s {
         string_data(top).ok_or_else(|| {
             cant_use(
@@ -321,6 +346,16 @@ pub fn set(
     } else {
         top
     };
+    if t.rules.is_kubernetes() && !k8s {
+        return Err(cant_use(
+            path,
+            &format!(
+                "its group {} encrypts only `data` and `stringData` of Kubernetes Secrets, and this file isn't one (`kind: Secret`): write the Secret with `klavo edit {}`",
+                clean_line(&t.group),
+                clean_line(path)
+            ),
+        ));
+    }
     let node = Node::Scalar(Scalar::Str(value.to_string()));
     match entries
         .iter_mut()
@@ -346,7 +381,20 @@ pub fn set(
     }
     ctx.ws.write(&t.path, &text)?;
     let plain_keys = crypt::plain_keys(t.format, &before, &plain, &text);
-    Ok((t.new_file(), plain_keys))
+    Ok(SetOutcome {
+        created: t.new_file(),
+        plain: plain_keys,
+        kubernetes_hint: hint,
+    })
+}
+
+/// The group's name when the document is a Kubernetes Secret and the
+/// group's rules are sops's default, which encrypts `kind` and `metadata`
+/// too: Flux and KSOPS can't read such a Secret, so `klavo group edit
+/// <group> --kubernetes` is worth suggesting.
+fn kubernetes_hint(t: &Target, tree: &Node) -> Option<String> {
+    let default = t.rules.with_selectors(&Rules::sops_default()) == t.rules;
+    (t.format != Format::Dotenv && default && is_k8s_secret(tree)).then(|| t.group.clone())
 }
 
 /// Whether the top-level `name` (under `stringData` for a Kubernetes
@@ -384,10 +432,15 @@ fn valid_name(format: Format, name: &str) -> bool {
     }
 }
 
-fn is_k8s_secret(top: &[Entry]) -> bool {
+fn is_k8s_secret_map(top: &[Entry]) -> bool {
     top.iter().any(|e| {
         matches!(e, Entry::Pair(k, Node::Scalar(Scalar::Str(v))) if k == "kind" && v == "Secret")
     })
+}
+
+/// Whether a document is a Kubernetes Secret: `kind: Secret` at its top.
+pub(crate) fn is_k8s_secret(tree: &Node) -> bool {
+    matches!(tree, Node::Map(top) if is_k8s_secret_map(top))
 }
 
 /// The entries of `stringData`, created when missing.
@@ -460,10 +513,23 @@ pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome,
         });
     }
     ctx.ws.write(&t.path, &encrypted)?;
+    let kubernetes_hint = match editing.format {
+        Format::Ini => None,
+        format => PlainDoc::parse(format, &plain)
+            .ok()
+            .and_then(|doc| kubernetes_hint(&t, &doc.tree)),
+    };
     let plain = crypt::plain_keys(t.format, &editing.plain, &plain, &encrypted);
     Ok(match t.new_file() {
-        Some(file) => SaveOutcome::Created { file, plain },
-        None => SaveOutcome::Saved { plain },
+        Some(file) => SaveOutcome::Created {
+            file,
+            plain,
+            kubernetes_hint,
+        },
+        None => SaveOutcome::Saved {
+            plain,
+            kubernetes_hint,
+        },
     })
 }
 

@@ -66,4 +66,4 @@ If you edit the creation rules Klavo wrote for a group by hand, `klavo status` s
 
 ## Your own settings stay yours
 
-Klavo honours the encryption settings in your existing rules and files, such as `encrypted_regex` or `unencrypted_suffix`, and writes files the same way `sops` does, so switching between the two doesn't produce noisy diffs. Before changing a file, Klavo checks that the settings written in that file match its rule and refuses otherwise.
+Klavo honours the encryption settings in your existing rules and files, such as `encrypted_regex` or `unencrypted_suffix`, and writes files the same way `sops` does, so switching between the two doesn't produce noisy diffs. A group's generated rules keep the settings you add to them by hand. For the common case of Kubernetes Secrets there's a flag instead: `klavo group edit <group> --kubernetes` (see [Kubernetes Secrets](team.md#kubernetes-secrets)). Before changing a file, Klavo checks that the settings written in that file match its rule and refuses otherwise.

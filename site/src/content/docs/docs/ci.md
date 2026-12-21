@@ -71,3 +71,5 @@ It needs no key: it compares the recipients written in each file with the member
 ## Clusters and Flux
 
 Clusters don't need Klavo at all. Files are plain SOPS, so Flux, the SOPS operator, or anything else that decrypts SOPS with an age key reads them directly. Add the cluster's age public key with `klavo machine add <name> --age <key>` and grant it the groups it needs.
+
+Flux's kustomize-controller and KSOPS read a Secret's `apiVersion`, `kind` and `metadata` before they decrypt it, so those must stay in plain text. Create the group with `--kubernetes`, or switch an existing one with `klavo group edit <group> --kubernetes` and run `klavo sync`. Its files then encrypt only `data` and `stringData`. See [Kubernetes Secrets](team.md#kubernetes-secrets).

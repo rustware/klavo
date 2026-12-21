@@ -218,7 +218,7 @@ fn group_add_defaults_to_me() {
     let mut u = unlock_with(&[1]);
     let globs = vec!["pay/**".to_string()];
     let done = run(&repo, &mut u, |ctx| {
-        ops::group_add(ctx, "payments", &globs, &[], false)
+        ops::group_add(ctx, "payments", &globs, &[], false, false)
     })
     .unwrap();
     assert_eq!(
@@ -234,7 +234,7 @@ fn group_add_defaults_to_me() {
     let repo = team();
     let mut none = Unlock::new(vec![], vec![], vec![], false);
     let err = run(&repo, &mut none, |ctx| {
-        ops::group_add(ctx, "payments", &globs, &[], false)
+        ops::group_add(ctx, "payments", &globs, &[], false, false)
     })
     .unwrap_err();
     assert!(
@@ -244,7 +244,7 @@ fn group_add_defaults_to_me() {
     // An explicit member needs no key.
     let members = vec!["ben".to_string()];
     run(&repo, &mut none, |ctx| {
-        ops::group_add(ctx, "payments", &globs, &members, false)
+        ops::group_add(ctx, "payments", &globs, &members, false, false)
     })
     .unwrap();
 }
@@ -258,7 +258,7 @@ fn group_overlap_names_file() {
     let mut u = unlock_with(&[1]);
     let globs = vec!["**".to_string()];
     let err = run(&repo, &mut u, |ctx| {
-        ops::group_add(ctx, "all", &globs, &[], false)
+        ops::group_add(ctx, "all", &globs, &[], false, false)
     })
     .unwrap_err();
     match err {
@@ -277,7 +277,7 @@ fn group_refuses_non_age_file() {
     let mut u = unlock_with(&[1]);
     let globs = vec!["deploy/**".to_string()];
     let err = run(&repo, &mut u, |ctx| {
-        ops::group_add(ctx, "deploy", &globs, &[], false)
+        ops::group_add(ctx, "deploy", &globs, &[], false, false)
     })
     .unwrap_err();
     match err {
@@ -291,7 +291,7 @@ fn group_refuses_non_age_file() {
     // Editing an existing group's patterns checks the same way.
     let globs = vec!["staging/**".to_string(), "deploy/**".to_string()];
     let err = run(&repo, &mut u, |ctx| {
-        ops::group_edit(ctx, "staging", &globs, false)
+        ops::group_edit(ctx, "staging", &globs, None, false)
     })
     .unwrap_err();
     assert!(matches!(err, Error::NonAgeInGroup { .. }), "{err}");
@@ -311,7 +311,7 @@ fn group_refuses_ini_file_with_syntax_klavo_cant_check() {
     let mut u = unlock_with(&[1]);
     let globs = vec!["deploy/**".to_string()];
     let err = run(&repo, &mut u, |ctx| {
-        ops::group_add(ctx, "deploy", &globs, &[], false)
+        ops::group_add(ctx, "deploy", &globs, &[], false, false)
     })
     .unwrap_err()
     .to_string();
@@ -325,7 +325,7 @@ fn group_edit_changes_paths() {
     let mut u = unlock_with(&[1]);
     let globs = vec!["stg/**".to_string()];
     let done = run(&repo, &mut u, |ctx| {
-        ops::group_edit(ctx, "staging", &globs, false)
+        ops::group_edit(ctx, "staging", &globs, None, false)
     })
     .unwrap();
     assert_eq!(
@@ -505,12 +505,12 @@ fn group_accepts_ini_and_binary_sops_files() {
     let mut u = unlock_with(&[1]);
     let globs = vec!["deploy/**".to_string()];
     run(&repo, &mut u, |ctx| {
-        ops::group_add(ctx, "deploy", &globs, &["ana".to_string()], false)
+        ops::group_add(ctx, "deploy", &globs, &["ana".to_string()], false, false)
     })
     .unwrap();
     let globs = vec!["staging/**".to_string(), "extra/**".to_string()];
     run(&repo, &mut u, |ctx| {
-        ops::group_edit(ctx, "staging", &globs, false)
+        ops::group_edit(ctx, "staging", &globs, None, false)
     })
     .unwrap();
 
@@ -614,7 +614,14 @@ fn team_with_qa() -> TempRepo {
     let repo = team();
     let mut u = unlock_with(&[1]);
     run(&repo, &mut u, |ctx| {
-        ops::group_add(ctx, "qa", &groups(&["qa/**"]), &groups(&["ana"]), true)
+        ops::group_add(
+            ctx,
+            "qa",
+            &groups(&["qa/**"]),
+            &groups(&["ana"]),
+            false,
+            true,
+        )
     })
     .unwrap();
     repo.git(&["commit", "-qam", "qa"]);

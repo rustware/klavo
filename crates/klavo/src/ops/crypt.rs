@@ -213,31 +213,58 @@ pub(super) fn spot_text(spot: &Spot) -> String {
 /// document encrypted again, stores in plain text. `Err` when either isn't
 /// a sops file Klavo can read, or they don't hold the same document. INI
 /// and binary files aren't looked into.
-fn newly_plain(format: Format, before: &str, after: &str) -> Result<Option<Spot>, ()> {
+///
+/// With `kubernetes` (the new rules are [`Rules::kubernetes`]) and `after`
+/// a Kubernetes Secret, the fields in [`K8S_PLAIN`] may become plain text.
+fn newly_plain(
+    format: Format,
+    before: &str,
+    after: &str,
+    kubernetes: bool,
+) -> Result<Option<Spot>, ()> {
     if matches!(format, Format::Ini | Format::Binary) {
         return Ok(None);
     }
     let before = SopsFile::parse(format, before).map_err(|_| ())?;
     let after = SopsFile::parse(format, after).map_err(|_| ())?;
-    newly_plain_in(&before.tree, &after.tree, &mut Vec::new())
+    let k8s = kubernetes && super::values::is_k8s_secret(&after.tree);
+    newly_plain_in(&before.tree, &after.tree, &mut Vec::new(), &|path| {
+        k8s && k8s_plain(path)
+    })
 }
 
-fn newly_plain_in(before: &Node, after: &Node, path: &mut Vec<String>) -> Result<Option<Spot>, ()> {
+/// The top-level fields of a Kubernetes Secret that say what it is, not
+/// what it holds: the Kubernetes rules leave them in plain text, as Flux
+/// and KSOPS need them.
+pub(super) const K8S_PLAIN: [&str; 5] = ["apiVersion", "kind", "metadata", "type", "immutable"];
+
+/// Whether a value at `path` is under one of [`K8S_PLAIN`].
+pub(super) fn k8s_plain(path: &[String]) -> bool {
+    path.first()
+        .is_some_and(|k| K8S_PLAIN.contains(&k.as_str()))
+}
+
+fn newly_plain_in(
+    before: &Node,
+    after: &Node,
+    path: &mut Vec<String>,
+    allowed: &dyn Fn(&[String]) -> bool,
+) -> Result<Option<Spot>, ()> {
     let encrypted = |s: &Scalar| matches!(s, Scalar::Str(v) if is_enc(v));
     match (before, after) {
-        (Node::Scalar(b), Node::Scalar(a)) => {
-            Ok((encrypted(b) && !encrypted(a)).then(|| Spot::Value(path.clone())))
-        }
+        (Node::Scalar(b), Node::Scalar(a)) => Ok(
+            (encrypted(b) && !encrypted(a) && !allowed(path)).then(|| Spot::Value(path.clone()))
+        ),
         (Node::Map(b), Node::Map(a)) | (Node::List(b), Node::List(a)) if b.len() == a.len() => {
             for pair in b.iter().zip(a) {
                 let found = match pair {
                     (Entry::Pair(kb, vb), Entry::Pair(ka, va)) if kb == ka => {
                         path.push(kb.clone());
-                        let found = newly_plain_in(vb, va, path);
+                        let found = newly_plain_in(vb, va, path, allowed);
                         path.pop();
                         found?
                     }
-                    (Entry::Item(vb), Entry::Item(va)) => newly_plain_in(vb, va, path)?,
+                    (Entry::Item(vb), Entry::Item(va)) => newly_plain_in(vb, va, path, allowed)?,
                     (Entry::Comment(cb), Entry::Comment(ca)) => {
                         (is_enc(&cb.text) && !is_enc(&ca.text)).then(|| Spot::Comment(path.clone()))
                     }
@@ -262,8 +289,9 @@ pub(super) fn check_still_encrypted(
     format: Format,
     before: &str,
     after: &str,
+    kubernetes: bool,
 ) -> Result<(), Error> {
-    match newly_plain(format, before, after) {
+    match newly_plain(format, before, after, kubernetes) {
         Ok(None) => Ok(()),
         Ok(Some(spot)) => Err(Error::WouldExpose {
             path: clean_line(path).into_owned(),
@@ -542,7 +570,7 @@ mod tests {
     const C: &str = "ENC[AES256_GCM,data:eg==,iv:x,tag:y,type:comment]";
 
     fn plain_between(before: &str, after: &str) -> Result<Option<Spot>, ()> {
-        newly_plain(Format::Yaml, &with_body(before), &with_body(after))
+        newly_plain(Format::Yaml, &with_body(before), &with_body(after), false)
     }
 
     #[test]

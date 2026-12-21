@@ -201,10 +201,30 @@ fn and_list(list: &[String]) -> String {
 
 /// Who can read a file that was just created.
 pub fn new_file_readers(f: &NewFile) -> String {
+    if f.personal {
+        return format!(
+            "{} alone (the personal group {})",
+            and_list(&f.members),
+            clean_line(&f.group)
+        );
+    }
     format!(
         "the members of {}: {}",
         clean_line(&f.group),
         and_list(&f.members)
+    )
+}
+
+/// The suggestion to encrypt only `data` and `stringData` after saving a
+/// Kubernetes Secret in `group`, whose rules encrypt it whole; nothing
+/// without a group.
+pub fn kubernetes_hint(group: Option<&str>) -> String {
+    let Some(group) = group else {
+        return String::new();
+    };
+    let g = clean_line(group);
+    format!(
+        "This is a Kubernetes Secret, and {g} encrypts every value in it, `apiVersion`, `kind` and `metadata` too, which Flux and KSOPS can't read. To encrypt only `data` and `stringData`, run `klavo group edit {g} --kubernetes`, then `klavo sync`.\n"
     )
 }
 
@@ -304,8 +324,14 @@ const STATE_ORDER: [&str; 10] = [
 
 fn file_line(f: &SecretFile) -> String {
     let mut line = format!("    {}", clean_line(&f.path));
-    if let Some(g) = &f.group {
-        let _ = write!(line, "  ({})", clean_line(g));
+    match (&f.group, &f.owner) {
+        (Some(g), Some(o)) => {
+            let _ = write!(line, "  ({}, {}'s)", clean_line(g), clean_line(o));
+        }
+        (Some(g), None) => {
+            let _ = write!(line, "  ({})", clean_line(g));
+        }
+        _ => {}
     }
     match &f.state {
         FileState::NeedsSync { rules_differ: true } => {
@@ -362,6 +388,14 @@ pub fn status(s: &Status, you: &str) -> String {
             let paths: Vec<String> = g.paths.iter().map(|p| clean_line(p).into_owned()).collect();
             let _ = writeln!(out, "  {}: {}", clean_line(&g.name), paths.join(", "));
             let _ = writeln!(out, "    members: {}", names(g.members.iter()));
+            if g.is_personal() {
+                out.push_str(
+                    "    personal: each member's files are encrypted for that member alone\n",
+                );
+            }
+            if s.kubernetes.contains(&g.name) {
+                out.push_str("    Kubernetes: only `data` and `stringData` are encrypted\n");
+            }
         }
     }
     if s.files.is_empty() {

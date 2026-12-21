@@ -6,12 +6,15 @@ use age::secrecy::ExposeSecret;
 use zeroize::Zeroizing;
 
 use super::Ctx;
-use super::config_change::{ChangeMeta, Changed, change_config, current_klavo};
+use super::config_change::{
+    ChangeMeta, Changed, change_config, change_config_rules, current_klavo,
+};
 use super::join::{grant_all, resolve_me};
 use crate::Error;
-use crate::config::{Group, Klavo, Machine, SopsYaml};
+use crate::config::{Group, GroupRules, Klavo, Machine, SopsYaml};
 use crate::files::{self, FileState, SecretFile};
 use crate::git::Published;
+use crate::sops::format::Rules;
 use crate::term::clean_line;
 use crate::workspace::Workspace;
 
@@ -201,12 +204,14 @@ pub fn revoke(
     })
 }
 
-/// Creates a group. Without `members` it holds you.
+/// Creates a group. Without `members` it holds you. With `kubernetes`, its
+/// rules encrypt only `data` and `stringData`.
 pub fn group_add(
     ctx: &mut Ctx,
     name: &str,
     globs: &[String],
     members: &[String],
+    kubernetes: bool,
     no_commit: bool,
 ) -> Result<Changed, Error> {
     let members = if members.is_empty() {
@@ -226,7 +231,7 @@ pub fn group_add(
         format!("Add the group {name}"),
         no_commit,
     );
-    change_config(ctx, m, |klavo| {
+    change_config_rules(ctx, m, |klavo, rules| {
         let group = Group {
             name: name.into(),
             paths: globs.to_vec(),
@@ -239,12 +244,29 @@ pub fn group_add(
             |k| k.groups.push(group.clone()),
         )?;
         check_foreign(ws, klavo, name)?;
+        let personal = if group.is_personal() {
+            ", each with their own files"
+        } else {
+            ""
+        };
+        let only = if kubernetes {
+            rules.push(GroupRules {
+                group: name.into(),
+                selectors: Rules::kubernetes(),
+            });
+            format!(", encrypting only {K8S_FIELDS}")
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "added the group {name} with {}",
+            "added the group {name} with {}{personal}{only}",
             members.join(", ")
         ))
     })
 }
+
+/// How the Kubernetes rules are named in summaries.
+const K8S_FIELDS: &str = "`data` and `stringData`";
 
 fn needs_member() -> Error {
     Error::NeedsFlag {
@@ -252,33 +274,82 @@ fn needs_member() -> Error {
     }
 }
 
-/// Replaces a group's path patterns.
+/// Replaces a group's path patterns, unless `globs` is empty, and with
+/// `kubernetes`, makes its rules encrypt only `data` and `stringData`
+/// (`true`) or every value again (`false`).
 pub fn group_edit(
     ctx: &mut Ctx,
     name: &str,
     globs: &[String],
+    kubernetes: Option<bool>,
     no_commit: bool,
 ) -> Result<Changed, Error> {
     let ws = ctx.ws;
+    let current = ws.load()?.ok_or(Error::NoSopsYaml)?;
+    let is_kubernetes = current.group_rules(name).is_some_and(Rules::is_kubernetes);
     let m = meta(
         "group-edit",
         name.into(),
-        format!("Change the paths of {name}"),
+        if globs.is_empty() {
+            format!("Change the encryption rules of {name}")
+        } else {
+            format!("Change the paths of {name}")
+        },
         no_commit,
     );
-    change_config(ctx, m, |klavo| {
-        apply_checked(
-            ws,
-            klavo,
-            |k| k.set_group_paths(name, globs.to_vec()),
-            |k| {
-                if let Some(g) = k.groups.iter_mut().find(|g| g.name == name) {
-                    g.paths = globs.to_vec();
-                }
-            },
-        )?;
-        check_foreign(ws, klavo, name)?;
-        Ok(format!("{name} now covers {}", globs.join(", ")))
+    change_config_rules(ctx, m, |klavo, rules| {
+        // Unknown names get the model's suggestion.
+        if !klavo.groups.iter().any(|g| g.name == name) {
+            klavo.set_group_paths(name, Vec::new())?;
+        }
+        let mut parts = Vec::new();
+        if !globs.is_empty() {
+            apply_checked(
+                ws,
+                klavo,
+                |k| k.set_group_paths(name, globs.to_vec()),
+                |k| {
+                    if let Some(g) = k.groups.iter_mut().find(|g| g.name == name) {
+                        g.paths = globs.to_vec();
+                    }
+                },
+            )?;
+            check_foreign(ws, klavo, name)?;
+            parts.push(format!("{name} now covers {}", globs.join(", ")));
+        }
+        match kubernetes {
+            Some(true) if is_kubernetes => {
+                return Err(Error::AlreadyKubernetes { group: name.into() });
+            }
+            Some(false) if !is_kubernetes => {
+                return Err(Error::NotKubernetes { group: name.into() });
+            }
+            Some(on) => {
+                rules.push(GroupRules {
+                    group: name.into(),
+                    selectors: if on {
+                        Rules::kubernetes()
+                    } else {
+                        Rules::default()
+                    },
+                });
+                let what = if on {
+                    format!("only {K8S_FIELDS}")
+                } else {
+                    "every value".to_string()
+                };
+                let text = if parts.is_empty() {
+                    format!("{name} now encrypts {what}")
+                } else {
+                    format!("encrypts {what}")
+                };
+                parts.push(format!(
+                    "{text}; run `klavo sync` to re-encrypt its files that way"
+                ));
+            }
+            None => {}
+        }
+        Ok(parts.join(" and "))
     })
 }
 

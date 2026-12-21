@@ -179,7 +179,7 @@ fn target(
         }
     }
     Ok(Some(Target {
-        members: roster.klavo.recipients(&group),
+        members: roster.klavo.recipients_for(path),
         rules: effective_rules(rule),
         group,
         unknown,
@@ -255,13 +255,20 @@ fn refused_reason(path: &str, action: &str, refused: Refused) -> String {
 /// The first value or comment `old` encrypts that `new` would leave in
 /// plain text. Walks the tree the way sops does when it encrypts, with the
 /// same comments stack, so both rule sets see what encryption would see.
+///
+/// When `new` are the Kubernetes rules and the file is a Kubernetes Secret,
+/// the values of the fields that name and describe it ([`crypt::K8S_PLAIN`]) may
+/// become plain text: that is what the Kubernetes rules are for.
 fn exposed(tree: &Node, old: &Rules, new: &Rules) -> Option<Spot> {
+    let k8s = new.is_kubernetes() && super::values::is_k8s_secret(tree);
+    let allowed = |path: &[String]| k8s && crypt::k8s_plain(path);
     find_exposed(
         tree,
         &mut Vec::new(),
         &mut Vec::new(),
         &old.compile(),
         &new.compile(),
+        &allowed,
     )
 }
 
@@ -271,6 +278,7 @@ fn find_exposed(
     comments: &mut Vec<Vec<String>>,
     old: &CompiledRules,
     new: &CompiledRules,
+    allowed: &dyn Fn(&[String]) -> bool,
 ) -> Option<Spot> {
     match node {
         Node::Scalar(s) => {
@@ -278,7 +286,8 @@ fn find_exposed(
             let has_value = !s.sops_bytes().is_empty();
             (has_value
                 && old.encrypted(path, comments, false)
-                && !new.encrypted(path, comments, false))
+                && !new.encrypted(path, comments, false)
+                && !allowed(path))
             .then(|| Spot::Value(path.clone()))
         }
         Node::Map(entries) | Node::List(entries) => {
@@ -287,13 +296,13 @@ fn find_exposed(
                 let found = match &entries[i] {
                     Entry::Pair(key, value) => {
                         path.push(key.clone());
-                        let found = find_exposed(value, path, comments, old, new);
+                        let found = find_exposed(value, path, comments, old, new, allowed);
                         path.pop();
                         clear_level(comments);
                         found
                     }
                     Entry::Item(value) => {
-                        let found = find_exposed(value, path, comments, old, new);
+                        let found = find_exposed(value, path, comments, old, new, allowed);
                         clear_level(comments);
                         found
                     }
@@ -929,7 +938,13 @@ pub(super) fn reencrypt(
             })?;
             // sops, not Klavo's prediction, decides what new rules encrypt.
             if f.rules_change.is_some() {
-                crypt::check_still_encrypted(&f.path, job.format, &job.text, &new)?;
+                crypt::check_still_encrypted(
+                    &f.path,
+                    job.format,
+                    &job.text,
+                    &new,
+                    job.rules.is_kubernetes(),
+                )?;
             }
             new
         } else {

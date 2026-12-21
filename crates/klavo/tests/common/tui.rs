@@ -25,6 +25,7 @@ pub fn file(path: &str, group: &str, state: FileState) -> SecretFile {
         path: path.into(),
         format: Format::Yaml,
         group: Some(group.into()),
+        owner: None,
         recipients: Vec::new(),
         state,
     }
@@ -57,6 +58,7 @@ pub fn status_with(people: &[&str], files: Vec<SecretFile>) -> Status {
         unproven: Vec::new(),
         unmanaged_rules: 0,
         edited_rules: Vec::new(),
+        kubernetes: Vec::new(),
         files,
         var_changes: None,
     }

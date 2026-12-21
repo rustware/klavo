@@ -81,6 +81,47 @@ klavo group remove production
 
 Klavo refuses to remove the last member of a group, and refuses patterns that overlap another group's.
 
+## Personal secrets
+
+Some secrets belong to one person: a client certificate that identifies them to a server, their own API token, a VPN profile. Put `{name}` in a group's pattern, and the group becomes **personal**: each member's files are encrypted for that member alone.
+
+```sh
+klavo group add certs 'secrets/certs/{name}/**' -m ana -m ben
+```
+
+Klavo writes one creation rule per member, with `{name}` replaced by their name, so `secrets/certs/ana/**` is encrypted for Ana's key only and `secrets/certs/ben/**` for Ben's. Plain `sops` follows the same rules.
+
+```sh
+klavo set secrets/certs/ana/client.yaml CLIENT_CERT < ana.pem
+klavo run -- ./connect.sh        # Ana gets her CLIENT_CERT, Ben gets his
+```
+
+- `klavo run` reads only your own files in a personal group. Everyone's files can use the same variable names, and each person gets their own values.
+- Anyone can create a file in someone else's folder, for example to hand a new teammate their certificate. It's encrypted for that person alone, so whoever created it can't read it back. `klavo set` and `klavo edit` say whom a new file is encrypted for.
+- `klavo grant ana certs` gives Ana her own folder. A folder for a name that isn't a member belongs to no group, and `set` and `edit` refuse to create files there.
+- `klavo revoke ana certs`, or `klavo remove ana`, leaves Ana's files encrypted for her alone and outside every group. `remove` lists them with the rest of what Ana could read. Delete them, and revoke the certificate at the server.
+- Only the owner can re-encrypt their files, as with any file: `sync` needs a key that can read it. A change to `.sops.yaml` that would give someone else access shows up in the owner's `sync` confirmation, like any other access change.
+
+`{name}` must make up the start of a part of the path, followed by `/`, `.` or nothing, with no `*`, `?` or `**` before it: `secrets/certs/{name}/**` and `certs/{name}.pem` work, `**/{name}/cert.pem` doesn't. That keeps each member's files apart, because names can't contain `.` or `/`. In a personal group every pattern holds `{name}`: put shared files in another group. When Klavo checks that groups don't overlap, `{name}` stands for any name, so another group can't take `secrets/certs/shared/**` even if nobody is called `shared`.
+
+Everyone on the team needs a Klavo with personal groups. An older Klavo refuses a `.sops.yaml` with `{name}` in a pattern, so it can't change those rules by mistake.
+
+## Kubernetes Secrets
+
+By default `sops` encrypts every value in a file. In a Kubernetes Secret that includes `apiVersion`, `kind` and `metadata`, which tools that read Secrets before decrypting them, such as Flux's kustomize-controller and KSOPS, can't use. With `--kubernetes`, a group's rules encrypt only `data` and `stringData`:
+
+```sh
+klavo group add k8s 'deploy/**' --kubernetes
+klavo group edit k8s --kubernetes      # an existing group
+klavo group edit k8s --no-kubernetes   # back to encrypting every value
+```
+
+This writes `encrypted_regex: "^(data|stringData)$"` into the group's generated creation rules, which is what Flux's documentation asks for. `klavo status` lists the group with `Kubernetes: only data and stringData are encrypted`. Klavo keeps the rule through every later change to the group. Older Klavo versions keep it too.
+
+Files already in the group are re-encrypted with the new rules by the next `klavo sync`, which shows the change as ``Encryption rules change from `…` to `…` ``. `sync` normally refuses a rule change that leaves a value unencrypted that was encrypted before. For a Kubernetes Secret (`kind: Secret`) moving to these rules, it lets `apiVersion`, `kind`, `metadata`, `type` and `immutable` become plain text, because that's the point of the change. Any other value outside `data` and `stringData`, and any comment the new rules would leave in plain text, still stops it. Move it into `stringData`, or remove the comment.
+
+In a group with these rules, `klavo set` only writes into Kubernetes Secrets, under `stringData`. Create a new Secret with `klavo edit`. When you save a Kubernetes Secret in a group that encrypts every value, `set` and `edit` suggest `--kubernetes`.
+
 ## Removing someone
 
 ```sh

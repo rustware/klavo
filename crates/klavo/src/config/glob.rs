@@ -65,6 +65,63 @@ fn segments(glob: &str) -> Result<Vec<&str>, Error> {
     Ok(segs)
 }
 
+/// What stands for each member's name in a personal group's patterns.
+pub const NAME: &str = "{name}";
+
+/// Whether a pattern holds [`NAME`], which makes its group personal.
+pub fn is_personal(glob: &str) -> bool {
+    glob.contains(NAME)
+}
+
+/// One member's glob: [`NAME`] replaced by their name. Names are made of
+/// `a-z`, `0-9`, `-` and `_`, which globs read literally.
+pub fn for_member(glob: &str, name: &str) -> String {
+    glob.replace(NAME, name)
+}
+
+/// The glob every member's version of `glob` falls within: [`NAME`] as
+/// `*`. Overlaps between groups are checked with it.
+pub fn any_member(glob: &str) -> String {
+    glob.replace(NAME, "*")
+}
+
+/// Checks a group's pattern: a valid glob, where [`NAME`], if there, comes
+/// once, starts a part, is followed by `/`, `.` or nothing, and has no
+/// wildcard before it. Then no path can match two members' versions: the
+/// part that holds a name is that name up to the first `.`, and names
+/// have no `.`.
+pub fn check_pattern(glob: &str) -> Result<(), Error> {
+    let Some(at) = glob.find(NAME) else {
+        glob_to_regex(glob)?;
+        return Ok(());
+    };
+    let placeholder = |reason: &str| bad(glob, reason);
+    if glob.matches(NAME).count() > 1 {
+        return Err(placeholder("`{name}` can appear only once"));
+    }
+    let (before, after) = (&glob[..at], &glob[at + NAME.len()..]);
+    if !(before.is_empty() || before.ends_with('/')) {
+        return Err(placeholder(
+            "`{name}` must start a part of the path, as in `secrets/{name}/**`",
+        ));
+    }
+    if !(after.is_empty() || after.starts_with('/') || after.starts_with('.')) {
+        return Err(placeholder(
+            "`{name}` must be followed by `/`, `.` or nothing, as in `secrets/{name}/**` or `certs/{name}.pem`",
+        ));
+    }
+    if before.contains(['*', '?']) {
+        return Err(placeholder(
+            "no `*`, `?` or `**` can come before `{name}`, so each member's files stay apart",
+        ));
+    }
+    glob_to_regex(&any_member(glob)).map_err(|e| match e {
+        Error::BadGlob { reason, .. } => placeholder(&reason),
+        other => other,
+    })?;
+    Ok(())
+}
+
 /// Escapes regex syntax, leaving common path characters (`-`, `_`) readable.
 fn escape(literal: &str, out: &mut String) {
     for c in literal.chars() {
