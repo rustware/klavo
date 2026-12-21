@@ -1,8 +1,6 @@
 //! The `klavo:` section of `.sops.yaml`: people, machines and groups.
 
-use super::glob::{
-    any_member, check_pattern, for_member, glob_to_regex, globs_overlap, is_personal,
-};
+use super::glob::{NAME, any_member, check_pattern, for_member, glob_to_regex, globs_overlap};
 use crate::{Error, suggest};
 use std::str::FromStr;
 
@@ -57,6 +55,10 @@ pub struct Klavo {
     pub people: Vec<Person>,
     pub machines: Vec<Machine>,
     pub groups: Vec<Group>,
+    /// Where personal files go: patterns with `{name}`, such as
+    /// `secrets/personal/{name}/**`. Every person and machine has their
+    /// own, encrypted for them alone. Empty when the repository has none.
+    pub personal: Vec<String>,
 }
 
 /// Two groups that would both claim a file.
@@ -112,65 +114,56 @@ pub(crate) fn check_ssh(name: &str, ssh: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Who reads a file in a group: the whole group, or, in a personal group,
-/// the member whose folder it is in.
+/// Who reads a file: the members of its group, or the owner of the
+/// personal folder it is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Readers {
-    pub group: String,
-    /// Member names, in member order.
-    pub members: Vec<String>,
-    /// In a personal group: the member the file belongs to.
+    /// The file's group; `None` for a personal file.
+    pub group: Option<String>,
+    /// For a personal file: the person or machine it belongs to.
     pub owner: Option<String>,
+    /// Who reads it, in member order: the group's members, or the owner.
+    pub members: Vec<String>,
+}
+
+impl Readers {
+    /// How the file's readers are named in lists: the group, or
+    /// `<owner> (personal)`, which no group can be called.
+    pub fn label(&self) -> String {
+        match (&self.group, &self.owner) {
+            (Some(g), _) => g.clone(),
+            (None, Some(o)) => personal_label(o),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+/// How the personal files of `owner` are named in lists that name groups.
+pub fn personal_label(owner: &str) -> String {
+    format!("{owner} (personal)")
+}
+
+fn matches_globs(globs: impl Iterator<Item = String>, path: &str) -> bool {
+    globs
+        .filter_map(|g| glob_to_regex(&g).ok())
+        .filter_map(|r| regex::Regex::new(&r).ok())
+        .any(|r| r.is_match(path))
+}
+
+/// The name a personal pattern gives `path`, whether or not anyone has it.
+fn name_in(pattern: &str, path: &str) -> Option<String> {
+    // A marker that globs and regexes read literally stands in for
+    // `{name}`, then becomes a capture of any valid name.
+    let marker = "klavonamemarker";
+    let regex = glob_to_regex(&for_member(pattern, marker)).ok()?;
+    let regex = regex.replace(marker, "([a-z][a-z0-9_-]{0,31})");
+    let found = regex::Regex::new(&regex).ok()?.captures(path)?;
+    Some(found.get(1)?.as_str().to_string())
 }
 
 impl Group {
-    /// Whether its patterns hold `{name}`: each member's files are then
-    /// encrypted for that member alone.
-    pub fn is_personal(&self) -> bool {
-        self.paths.iter().any(|p| is_personal(p))
-    }
-
-    fn matches_globs<'a>(globs: impl Iterator<Item = String> + 'a, path: &str) -> bool {
-        globs
-            .filter_map(|g| glob_to_regex(&g).ok())
-            .filter_map(|r| regex::Regex::new(&r).ok())
-            .any(|r| r.is_match(path))
-    }
-
-    /// The member whose own patterns match `path`, in a personal group.
-    pub fn owner(&self, path: &str) -> Option<&str> {
-        if !self.is_personal() {
-            return None;
-        }
-        self.members
-            .iter()
-            .find(|m| Group::matches_globs(self.paths.iter().map(|p| for_member(p, m)), path))
-            .map(String::as_str)
-    }
-
-    /// Whether the patterns of a personal group would match `path` for
-    /// some name, member or not. Returns that name.
-    pub fn any_owner(&self, path: &str) -> Option<String> {
-        if !self.is_personal() {
-            return None;
-        }
-        self.paths.iter().find_map(|p| {
-            // A marker that globs and regexes read literally stands in for
-            // `{name}`, then becomes a capture of any valid name.
-            let marker = "klavonamemarker";
-            let regex = glob_to_regex(&for_member(p, marker)).ok()?;
-            let regex = regex.replace(marker, "([a-z][a-z0-9_-]{0,31})");
-            let found = regex::Regex::new(&regex).ok()?.captures(path)?;
-            Some(found.get(1)?.as_str().to_string())
-        })
-    }
-
     fn matches(&self, path: &str) -> bool {
-        if self.is_personal() {
-            self.owner(path).is_some()
-        } else {
-            Group::matches_globs(self.paths.iter().cloned(), path)
-        }
+        matches_globs(self.paths.iter().cloned(), path)
     }
 }
 
@@ -178,17 +171,13 @@ impl Group {
 pub const LATEST_VERSION: u32 = 2;
 
 impl Klavo {
-    /// The version the section is written with: 2 when a group is
-    /// personal, else 1. Klavo 0.1 reads only version 1, and refuses a
-    /// newer one with a message that says to update Klavo, so it never
-    /// changes personal groups it doesn't understand; repositories that
-    /// don't use them stay readable by it.
+    /// The version the section is written with: 2 with personal folders,
+    /// else 1. Klavo 0.1 reads only version 1, and refuses a newer one
+    /// with a message that says to update Klavo, so it never changes
+    /// personal folders it doesn't understand; repositories without them
+    /// stay readable by it.
     pub fn needed_version(&self) -> u32 {
-        if self.groups.iter().any(Group::is_personal) {
-            2
-        } else {
-            1
-        }
+        if self.personal.is_empty() { 1 } else { 2 }
     }
 
     /// An empty section, version 1.
@@ -198,6 +187,7 @@ impl Klavo {
             people: Vec::new(),
             machines: Vec::new(),
             groups: Vec::new(),
+            personal: Vec::new(),
         }
     }
 
@@ -243,9 +233,9 @@ impl Klavo {
             })
     }
 
-    /// Checks the whole section: the version, every name and key, and every
-    /// group's members and paths, including that no two groups' paths
-    /// overlap.
+    /// Checks the whole section: the version, every name and key, every
+    /// group's members and paths, and the personal patterns, including that
+    /// no two of all these patterns overlap.
     pub fn validate(&self) -> Result<(), Error> {
         self.validate_entries()?;
         if let Some(o) = self.pattern_overlaps()?.into_iter().next() {
@@ -253,6 +243,12 @@ impl Klavo {
                 a: o.groups.0,
                 b: o.groups.1,
                 file: None,
+            });
+        }
+        if let Some((pattern, with)) = self.personal_overlap()? {
+            return Err(Error::PersonalOverlap {
+                pattern: crate::term::clean_line(&pattern).into_owned(),
+                with: crate::term::clean_line(&with).into_owned(),
             });
         }
         Ok(())
@@ -326,12 +322,13 @@ impl Klavo {
                 });
             }
             for p in &g.paths {
-                check_pattern(p)?;
-            }
-            if g.is_personal() && !g.paths.iter().all(|p| is_personal(p)) {
-                return Err(Error::MixedPersonal {
-                    group: g.name.clone(),
-                });
+                if p.contains(NAME) {
+                    return Err(Error::BadGlob {
+                        glob: crate::term::clean_line(p).into_owned(),
+                        reason: "`{name}` only works in personal folders, which `klavo personal <pattern>` sets".into(),
+                    });
+                }
+                glob_to_regex(p)?;
             }
             for (i, m) in g.members.iter().enumerate() {
                 if !self.is_member_name(m) {
@@ -345,7 +342,38 @@ impl Klavo {
                 }
             }
         }
+        for p in &self.personal {
+            if !p.contains(NAME) {
+                return Err(Error::BadGlob {
+                    glob: crate::term::clean_line(p).into_owned(),
+                    reason: "a personal pattern needs `{name}` where each person's or machine's name goes, as in `secrets/personal/{name}/**`".into(),
+                });
+            }
+            check_pattern(p)?;
+        }
         Ok(())
+    }
+
+    /// The first personal pattern that can claim a file another personal
+    /// pattern or a group's pattern claims, and what it overlaps. `{name}`
+    /// stands for any name: people and machines can be added later.
+    fn personal_overlap(&self) -> Result<Option<(String, String)>, Error> {
+        for (i, p) in self.personal.iter().enumerate() {
+            let any = any_member(p);
+            for q in &self.personal[i + 1..] {
+                if globs_overlap(&any, &any_member(q))? {
+                    return Ok(Some((p.clone(), format!("the personal pattern `{q}`"))));
+                }
+            }
+            for g in &self.groups {
+                for q in &g.paths {
+                    if globs_overlap(&any, q)? {
+                        return Ok(Some((p.clone(), format!("the group {}", g.name))));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Pairs of groups whose patterns can claim the same file.
@@ -354,10 +382,9 @@ impl Klavo {
         for (i, a) in self.groups.iter().enumerate() {
             for b in &self.groups[i + 1..] {
                 let mut hit = false;
-                // A personal group's patterns cover every member's files.
                 for p in &a.paths {
                     for q in &b.paths {
-                        hit = hit || globs_overlap(&any_member(p), &any_member(q))?;
+                        hit = hit || globs_overlap(p, q)?;
                     }
                 }
                 if hit {
@@ -531,42 +558,59 @@ impl Klavo {
             .collect()
     }
 
-    /// The globs of a group's generated rules, each with the age keys it
-    /// encrypts for: one per pattern, or in a personal group one per
-    /// member and pattern, for that member alone.
-    pub fn rule_paths(&self, g: &Group) -> Vec<(String, Vec<String>)> {
-        if !g.is_personal() {
-            let ages = self.recipients(&g.name);
-            return g.paths.iter().map(|p| (p.clone(), ages.clone())).collect();
-        }
+    /// The people and machines, in that order: everyone who has a
+    /// personal folder.
+    pub fn owners(&self) -> impl Iterator<Item = &str> {
+        self.member_names()
+    }
+
+    /// The globs of the personal rules: for each person and machine, then
+    /// each pattern, the glob of their own files and their age key.
+    pub fn personal_rules(&self) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
-        for m in &g.members {
-            let ages: Vec<String> = self.age_of(m).map(str::to_string).into_iter().collect();
-            for p in &g.paths {
-                out.push((for_member(p, m), ages.clone()));
+        for owner in self.owners() {
+            let Some(age) = self.age_of(owner) else {
+                continue;
+            };
+            for p in &self.personal {
+                out.push((for_member(p, owner), owner.to_string(), age.to_string()));
             }
         }
         out
     }
 
+    /// The name the personal patterns give `path`, listed or not.
+    pub fn personal_name(&self, path: &str) -> Option<String> {
+        self.personal.iter().find_map(|p| name_in(p, path))
+    }
+
+    /// The person or machine whose personal folder holds `path`.
+    pub fn owner_of(&self, path: &str) -> Option<&str> {
+        let name = self.personal_name(path)?;
+        self.owners().find(|o| *o == name)
+    }
+
     /// Who reads the file at a `/`-separated, repository-relative path:
-    /// its group's members, or in a personal group its owner alone.
+    /// its group's members, or the owner of the personal folder it is in.
+    /// `None` outside both.
     pub fn readers(&self, path: &str) -> Option<Readers> {
-        let g = self.group_for(path)?;
-        let owner = g.owner(path).map(str::to_string);
-        let members = match &owner {
-            Some(o) => vec![o.clone()],
-            None => g.members.clone(),
-        };
+        if let Some(g) = self.group_for(path) {
+            return Some(Readers {
+                group: Some(g.name.clone()),
+                owner: None,
+                members: g.members.clone(),
+            });
+        }
+        let owner = self.owner_of(path)?.to_string();
         Some(Readers {
-            group: g.name.clone(),
-            members,
-            owner,
+            group: None,
+            members: vec![owner.clone()],
+            owner: Some(owner),
         })
     }
 
     /// The age keys a file must be encrypted for, in member order: see
-    /// [`Klavo::readers`]. Empty outside every group.
+    /// [`Klavo::readers`]. Empty outside every group and personal folder.
     pub fn recipients_for(&self, path: &str) -> Vec<String> {
         self.readers(path)
             .map(|r| {
@@ -590,20 +634,24 @@ impl Klavo {
             .collect()
     }
 
-    /// A personal group whose patterns would cover `path` for a name that
-    /// isn't one of its members: the group and the name.
-    pub fn unowned(&self, path: &str) -> Option<(String, String)> {
-        if self.group_for(path).is_some() {
+    /// The name of a personal folder `path` is in when nobody by that name
+    /// is listed.
+    pub fn unowned(&self, path: &str) -> Option<String> {
+        if self.group_for(path).is_some() || self.owner_of(path).is_some() {
             return None;
         }
-        self.groups
-            .iter()
-            .find_map(|g| g.any_owner(path).map(|n| (g.name.clone(), n)))
+        self.personal_name(path)
     }
 
-    /// The age keys of a group's members, in member order. In a personal
-    /// group, each file is encrypted for only one of them: use
-    /// [`Klavo::recipients_for`] for a file.
+    /// Sets where personal files go; empty turns personal folders off.
+    pub fn set_personal(&mut self, patterns: Vec<String>) -> Result<(), Error> {
+        self.update(|k| {
+            k.personal = patterns;
+            Ok(())
+        })
+    }
+
+    /// The age keys of a group's members, in member order.
     pub fn recipients(&self, group: &str) -> Vec<String> {
         self.groups
             .iter()

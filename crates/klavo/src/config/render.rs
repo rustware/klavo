@@ -79,6 +79,12 @@ pub fn klavo_lines(k: &Klavo) -> Vec<String> {
             }
         }
     }
+    if !k.personal.is_empty() {
+        out.push("  personal:".into());
+        for p in &k.personal {
+            out.push(format!("    - {}", quoted(p)));
+        }
+    }
     out
 }
 
@@ -94,6 +100,9 @@ pub fn rule_lines(r: &CreationRule, col: usize) -> Vec<String> {
     let mut out = vec![format!("{dash}- path_regex: '{regex}'")];
     if let Some(g) = &r.group {
         out.push(format!("{body}klavo_group: {g}"));
+    }
+    if let Some(o) = &r.owner {
+        out.push(format!("{body}klavo_personal: {o}"));
     }
     match r.age.as_slice() {
         [one] => out.push(format!("{body}age: {one}")),

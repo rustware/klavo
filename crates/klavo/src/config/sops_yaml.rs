@@ -24,6 +24,16 @@ pub struct CreationRule {
     pub rules: Rules,
     /// The group that generated this rule (`klavo_group`), if any.
     pub group: Option<String>,
+    /// The person or machine whose personal folder this rule is for
+    /// (`klavo_personal`), if any.
+    pub owner: Option<String>,
+}
+
+impl CreationRule {
+    /// Whether Klavo generated it: for a group or a personal folder.
+    pub fn managed(&self) -> bool {
+        self.group.is_some() || self.owner.is_some()
+    }
 }
 
 /// A parsed `.sops.yaml`.
@@ -150,6 +160,7 @@ fn creation_rule(i: usize, node: &Node) -> Result<CreationRule, Error> {
             mac_only_encrypted,
         },
         group: s("klavo_group")?,
+        owner: s("klavo_personal")?,
     })
 }
 
@@ -195,7 +206,11 @@ fn names(node: Option<&Node>, what: &str) -> Result<Vec<String>, Error> {
 /// The `klavo:` section, checked whole, or without the overlap check when
 /// `overlaps` is false.
 fn klavo_section(node: &Node, overlaps: bool) -> Result<Klavo, Error> {
-    only_fields(node, &["version", "people", "machines", "groups"], "klavo")?;
+    only_fields(
+        node,
+        &["version", "people", "machines", "groups", "personal"],
+        "klavo",
+    )?;
     let version = match get(node, "version") {
         Some(Node::Scalar(Scalar::Int(v))) if *v > 0 => u32::try_from(*v).unwrap_or(u32::MAX),
         _ => return Err(err("klavo.version must be a positive number")),
@@ -205,6 +220,7 @@ fn klavo_section(node: &Node, overlaps: bool) -> Result<Klavo, Error> {
         people: Vec::new(),
         machines: Vec::new(),
         groups: Vec::new(),
+        personal: names(get(node, "personal"), "klavo.personal")?,
     };
     for (name, p) in named(get(node, "people"), "people")? {
         let what = format!("klavo.people.{name}");
@@ -264,8 +280,8 @@ pub struct GroupRules {
     pub selectors: Rules,
 }
 
-/// The rules Klavo generates for its groups: one per group path (and, in a
-/// personal group, per member), in order.
+/// The rules Klavo generates: one per group path, in order, then one per
+/// person or machine and personal pattern.
 pub fn generated_rules(klavo: &Klavo) -> Vec<CreationRule> {
     generated_keeping(klavo, None, &[], &[])
 }
@@ -274,13 +290,22 @@ pub fn generated_rules(klavo: &Klavo) -> Vec<CreationRule> {
 /// section as it is now) keeps the encryption selectors and
 /// `mac_only_encrypted` of its tagged rule in `current` for the same path,
 /// or of its first tagged rule for a path that is new. A group in `set`
-/// takes the selectors given there instead.
+/// takes the selectors given there instead. Personal rules keep theirs the
+/// same way, when `before` has personal folders.
 fn generated_keeping(
     klavo: &Klavo,
     before: Option<&Klavo>,
     current: &[CreationRule],
     set: &[GroupRules],
 ) -> Vec<CreationRule> {
+    let keep = |tagged: &[&CreationRule], path_regex: &Option<String>| {
+        tagged
+            .iter()
+            .find(|r| &r.path_regex == path_regex)
+            .or(tagged.first())
+            .map(|r| r.rules.clone())
+            .unwrap_or_default()
+    };
     let mut out = Vec::new();
     for g in &klavo.groups {
         let existed = before.is_some_and(|b| b.groups.iter().any(|o| o.name == g.name));
@@ -289,25 +314,48 @@ fn generated_keeping(
             .filter(|r| existed && r.group.as_deref() == Some(g.name.as_str()))
             .collect();
         let selectors = set.iter().find(|s| s.group == g.name).map(|s| &s.selectors);
-        for (glob, age) in klavo.rule_paths(g) {
-            let path_regex = glob_to_regex(&glob).ok();
-            let kept = tagged
-                .iter()
-                .find(|r| r.path_regex == path_regex)
-                .or(tagged.first())
-                .map(|r| r.rules.clone())
-                .unwrap_or_default();
+        let age = klavo.recipients(&g.name);
+        for glob in &g.paths {
+            let path_regex = glob_to_regex(glob).ok();
+            let kept = keep(&tagged, &path_regex);
             out.push(CreationRule {
                 path_regex,
-                age,
+                age: age.clone(),
                 other_keys: false,
                 rules: match selectors {
                     Some(s) => kept.with_selectors(s),
                     None => kept,
                 },
                 group: Some(g.name.clone()),
+                owner: None,
             });
         }
+    }
+    let existed = before.is_some_and(|b| !b.personal.is_empty());
+    let personal: Vec<&CreationRule> = current
+        .iter()
+        .filter(|r| existed && r.owner.is_some())
+        .collect();
+    for (glob, owner, age) in klavo.personal_rules() {
+        let path_regex = glob_to_regex(&glob).ok();
+        let theirs: Vec<&CreationRule> = personal
+            .iter()
+            .copied()
+            .filter(|r| r.owner.as_deref() == Some(owner.as_str()))
+            .collect();
+        let kept = if theirs.is_empty() {
+            keep(&personal, &None)
+        } else {
+            keep(&theirs, &path_regex)
+        };
+        out.push(CreationRule {
+            path_regex,
+            age: vec![age],
+            other_keys: false,
+            rules: kept,
+            group: None,
+            owner: Some(owner),
+        });
     }
     out
 }
@@ -417,8 +465,8 @@ impl SopsYaml {
     /// generate, apart from the encryption selectors a team may set, and come
     /// before every other rule.
     pub fn generated_up_to_date(&self) -> bool {
-        let tagged = self.rules.iter().take_while(|r| r.group.is_some()).count();
-        if self.rules[tagged..].iter().any(|r| r.group.is_some()) {
+        let tagged = self.rules.iter().take_while(|r| r.managed()).count();
+        if self.rules[tagged..].iter().any(CreationRule::managed) {
             return false;
         }
         let expected = self.klavo.as_ref().map(generated_rules).unwrap_or_default();
@@ -435,7 +483,7 @@ impl SopsYaml {
             return Vec::new();
         };
         let expected = generated_rules(klavo);
-        let first_untagged = self.rules.iter().position(|r| r.group.is_none());
+        let first_untagged = self.rules.iter().position(|r| !r.managed());
         let mut out = Vec::new();
         for g in &klavo.groups {
             let name = Some(g.name.as_str());
@@ -461,9 +509,26 @@ impl SopsYaml {
                 out.push(g.clone());
             }
         }
+        // The personal rules, all together.
+        let want = expected.iter().filter(|r| r.owner.is_some());
+        let have = || {
+            self.rules
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.owner.is_some())
+        };
+        let late = have().any(|(i, _)| first_untagged.is_some_and(|u| i > u));
+        let same = have().count() == want.clone().count()
+            && have().map(|(_, r)| r).zip(want).all(same_keys);
+        if late || !same {
+            out.push(PERSONAL_FOLDERS.to_string());
+        }
         out
     }
 }
+
+/// How the personal rules are named where groups are named.
+pub const PERSONAL_FOLDERS: &str = "the personal folders";
 
 /// Whether two rules have the same path, recipients and group: everything
 /// but the encryption selectors.
@@ -472,6 +537,7 @@ fn same_keys((a, b): (&CreationRule, &CreationRule)) -> bool {
         && a.age == b.age
         && a.other_keys == b.other_keys
         && a.group == b.group
+        && a.owner == b.owner
 }
 
 fn check(reason: impl Into<String>) -> Error {
@@ -486,7 +552,10 @@ fn unmanaged_entries(tree: &Node) -> Vec<&Entry> {
     match get(tree, "creation_rules") {
         Some(Node::List(es)) => es
             .iter()
-            .filter(|e| !matches!(e, Entry::Item(rule) if get(rule, "klavo_group").is_some()))
+            .filter(|e| {
+                !matches!(e, Entry::Item(rule)
+                    if get(rule, "klavo_group").is_some() || get(rule, "klavo_personal").is_some())
+            })
             .collect(),
         _ => Vec::new(),
     }
@@ -656,11 +725,11 @@ impl SopsYaml {
                 // Klavo made it, else above the first rule and its comments.
                 let at = match self.rules.first() {
                     None => key + 1,
-                    Some(r) if r.group.is_some() => items[0],
+                    Some(r) if r.managed() => items[0],
                     Some(_) => starts[0],
                 };
                 for (i, r) in self.rules.iter().enumerate() {
-                    if r.group.is_some() {
+                    if r.managed() {
                         edits.push((items[i], content_end(i), Vec::new()));
                     }
                 }

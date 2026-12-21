@@ -55,11 +55,24 @@ fn every_error() -> Vec<Error> {
             glob: s("/secrets/**"),
             reason: s("it's empty"),
         },
-        Error::MixedPersonal { group: s("certs") },
-        Error::NotAnOwner {
-            path: s("secrets/certs/bob/cert.pem"),
-            group: s("certs"),
-            name: s("bob"),
+        Error::PersonalOverlap {
+            pattern: s("secrets/{name}/**"),
+            with: s("the group staging"),
+        },
+        Error::NonAgePersonal {
+            file: s("secrets/personal/ana/kms.yaml"),
+            why: "is also encrypted for keys that aren't age keys (KMS, PGP)",
+        },
+        Error::NoSuchOwner {
+            path: s("secrets/personal/zed/a.yaml"),
+            name: s("zed"),
+        },
+        Error::PersonalHasFiles {
+            files: vec![s("secrets/personal/ana/a.yaml")],
+        },
+        Error::NotInSyncPersonal {
+            path: s("secrets/personal/ana/a.yaml"),
+            owner: s("ana"),
         },
         Error::NotKubernetes { group: s("deploy") },
         Error::AlreadyKubernetes { group: s("deploy") },

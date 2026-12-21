@@ -59,7 +59,7 @@ pub fn status(ctx: &mut Ctx) -> Result<Status, Error> {
         // fails doesn't stop the files from being reported.
         Err(_) => None,
     };
-    let unmanaged_rules = cfg.rules().iter().filter(|r| r.group.is_none()).count();
+    let unmanaged_rules = cfg.rules().iter().filter(|r| !r.managed()).count();
     let files = files::scan(ctx.ws, &cfg)?;
     let var_changes = var_changes(ctx.ws, &cfg, &files);
     // Without a key of yours in an agent, sops's key variables say who you are.

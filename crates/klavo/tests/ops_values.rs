@@ -583,9 +583,8 @@ fn created(plain: &[&str]) -> SaveOutcome {
 
 fn staging_readers() -> NewFile {
     NewFile {
-        group: "staging".into(),
+        group: Some("staging".into()),
         members: vec!["ana".into(), "ci".into()],
-        personal: false,
     }
 }
 

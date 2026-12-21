@@ -427,8 +427,9 @@ fn stop(path: &str, reason: &str) -> Error {
     }
 }
 
-/// The secrets of the files in your groups, as variables. `groups` narrows
-/// them (already split on `,`); naming a group you aren't in is an error.
+/// The secrets of the files in your groups and your personal folder, as
+/// variables. `groups` narrows the groups (already split on `,`); naming a
+/// group you aren't in is an error. Your personal files are always read.
 pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
     let cfg = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
     let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
@@ -436,9 +437,11 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
     // `sops` may have to be downloaded: when a file may be decrypted, that
     // comes before any approval.
     let readable = |file: &files::SecretFile| {
-        file.group
-            .as_ref()
-            .is_some_and(|g| groups.is_empty() || groups.contains(g))
+        (file.owner.is_some()
+            || file
+                .group
+                .as_ref()
+                .is_some_and(|g| groups.is_empty() || groups.contains(g)))
             && matches!(file.format, Format::Yaml | Format::Json | Format::Dotenv)
             && matches!(
                 file.state,
@@ -457,6 +460,14 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
     let mine: Vec<String> = ids.iter().map(|i| i.to_public().to_string()).collect();
     let keys = AgeKeys::from_identities(&ids);
     let is_mine = |group: &str| klavo.recipients(group).iter().any(|r| mine.contains(r));
+    // Your own personal files are always read; nobody else's are.
+    let is_my_personal = |f: &files::SecretFile| {
+        f.owner.is_some()
+            && klavo
+                .recipients_for(&f.path)
+                .iter()
+                .any(|r| mine.contains(r))
+    };
     let you = klavo
         .people
         .iter()
@@ -474,7 +485,8 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             .filter(|g| is_mine(&g.name))
             .map(|g| g.name.clone())
             .collect();
-        if own.is_empty() {
+        let personal = scanned.iter().any(&is_my_personal);
+        if own.is_empty() && !personal {
             notes.push("you aren't in any group, so no secrets were loaded".to_string());
         }
         own
@@ -499,22 +511,16 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
     let mut vars = Vars::new();
     let mut origin: Vec<String> = Vec::new(); // the file of each var
     for file in scanned {
-        let Some(group) = file
+        let personal = is_my_personal(&file);
+        let in_wanted = file
             .group
             .as_deref()
-            .filter(|g| wanted.iter().any(|w| w == g))
-        else {
-            continue;
-        };
-        // In a personal group, only your own files are yours to read.
-        if file.owner.is_some()
-            && !klavo
-                .recipients_for(&file.path)
-                .iter()
-                .any(|r| mine.contains(r))
-        {
+            .is_some_and(|g| wanted.iter().any(|w| w == g));
+        if !personal && !in_wanted {
             continue;
         }
+        let Some(group) = file.label() else { continue };
+        let group = group.as_str();
         let shown = clean_line(&file.path).into_owned();
         let non_age = |unchecked_syntax| {
             let why = crate::files::non_age_reason(unchecked_syntax);
@@ -574,6 +580,14 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
                     "it isn't a SOPS file Klavo can read; restore it with git",
                 ));
             }
+            // Someone put a file in your folder that isn't encrypted for
+            // you: it isn't yours yet, and stops nothing.
+            Err(Refused::Sops(SopsFailure::NotARecipient)) if personal => {
+                notes.push(format!(
+                    "`{shown}` is in your personal folder but isn't encrypted for you yet, so it was skipped: whoever put it there needs to run `klavo sync`"
+                ));
+                continue;
+            }
             Err(Refused::Sops(SopsFailure::NotARecipient)) => {
                 return Err(Error::NeedsSyncForRun {
                     path: shown,
@@ -597,7 +611,11 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
                     ),
                 )
             })?;
-        if needs_sync {
+        if needs_sync && personal {
+            notes.push(format!(
+                "`{shown}` is also encrypted for others; it was read with your key. Run `klavo sync` to encrypt it for you alone"
+            ));
+        } else if needs_sync {
             notes.push(format!(
                 "`{shown}` isn't encrypted for everyone in {} yet; it was read with your key. Someone in {} should run `klavo sync`",
                 clean_line(group),

@@ -49,6 +49,7 @@ pub struct Access {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilePlan {
     pub path: String,
+    /// The file's group, or `<owner> (personal)`.
     pub group: String,
     pub gains: Vec<Access>,
     pub loses: Vec<Access>,
@@ -155,8 +156,8 @@ struct Target {
     unknown: Vec<String>,
 }
 
-/// The group's members and rules for a file in a group Klavo manages.
-/// `have`: the file's recipients.
+/// The readers and rules for a file Klavo manages: in a group, or in a
+/// personal folder. `have`: the file's recipients.
 fn target(
     cfg: &SopsYaml,
     roster: &Roster,
@@ -166,12 +167,13 @@ fn target(
     let Some(rule) = cfg.rule_for(path)? else {
         return Ok(None);
     };
-    let Some(group) = roster.klavo.group_for(path).map(|g| g.name.clone()) else {
+    let Some(readers) = roster.klavo.readers(path) else {
         return Ok(None);
     };
-    if rule.group.as_ref() != Some(&group) {
+    if !crate::files::rule_is_theirs(rule, &readers) {
         return Ok(None);
     }
+    let group = readers.label();
     let mut unknown: Vec<String> = Vec::new();
     for key in have {
         if !roster.knows(key) && !unknown.contains(key) {
@@ -515,7 +517,7 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
     let scanned = files::scan(ctx.ws, &cfg)?;
     let up_to_date: Vec<String> = scanned
         .iter()
-        .filter(|f| f.state == FileState::UpToDate && f.group.is_some())
+        .filter(|f| f.state == FileState::UpToDate && f.managed())
         .map(|f| f.path.clone())
         .collect();
     let (leftovers, other) = leftovers(ctx, &cfg, &former, &up_to_date)?;
@@ -533,7 +535,7 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
         .iter()
         .filter_map(|f| {
             Some(Readers {
-                group: f.group.clone()?,
+                group: f.label()?,
                 path: f.path.clone(),
                 keys: f.recipients.clone(),
             })
@@ -551,10 +553,11 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
     let mut prepared: Vec<(FilePlan, Prepared)> = Vec::new();
     let mut mine: Option<Mine> = None;
     for f in scanned {
+        let managed = f.managed();
         let path = f.path;
         let format = f.format;
         match f.state {
-            FileState::UpToDate if f.group.is_some() => continue,
+            FileState::UpToDate if managed => continue,
             FileState::Plaintext => {
                 let reason = Error::PlaintextInGroup {
                     path: clean_line(&path).into_owned(),
@@ -572,11 +575,11 @@ pub(super) fn survey_of(ctx: &mut Ctx, basis: Basis, no_commit: bool) -> Result<
                 ));
                 continue;
             }
-            FileState::NonAge { unchecked_syntax } if f.group.is_some() => {
+            FileState::NonAge { unchecked_syntax } if managed => {
                 out.blocked.push((path, non_age(unchecked_syntax)));
                 continue;
             }
-            FileState::NotManaged if f.group.is_some() => {
+            FileState::NotManaged if managed => {
                 out.blocked.push((path, again(OTHER_RULE_FIRST)));
                 continue;
             }

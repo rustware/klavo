@@ -31,7 +31,7 @@ Running `klavo` with no arguments opens a full-screen terminal view of people, g
 klavo [--key <fingerprint>]
 ```
 
-Plain `klavo` in a terminal opens a full-screen view of the repository: who you are and which password manager holds your key, the **People & machines** with a ✓ for each group they're in, and the **Secrets** with each file's group and state. A line above them says who still needs to run `klavo onboard` and how many files need attention, and offers `s` when a sync would fix them. Groups that don't fit the window are counted below the list; the dialog `g` opens lists every group. When standard input, output or error isn't a terminal, `klavo` prints the help instead and exits with 0.
+Plain `klavo` in a terminal opens a full-screen view of the repository: who you are and which password manager holds your key, the **People & machines** with the groups each is in on the line under their name, and the **Secrets** with each file's group (for a file in a personal folder, whose it is) and state. A line above them says who still needs to run `klavo onboard` and how many files need attention, and offers `s` when a sync would fix them. Groups that don't fit on a member's line are counted, as in `default, staging (+4)`; the dialog `g` opens lists every group. With [personal folders](team.md#personal-secrets) on, the bottom of the Secrets list names your folder and how many files it holds, also before it exists. When standard input, output or error isn't a terminal, `klavo` prints the help instead and exits with 0.
 
 | Key | What it does | The command it runs |
 |---|---|---|
@@ -44,7 +44,9 @@ Plain `klavo` in a terminal opens a full-screen view of the repository: who you 
 | `e` | Edit the selected file in your editor | `klavo edit` |
 | `c` | Create a file and edit it | `klavo edit` |
 | `v` | Set one value in the selected file | `klavo set` |
-| `n` | Create a group from a name and its patterns | `klavo group add` |
+| `n` | Create a group from a name and its patterns, and whether it holds Kubernetes Secrets | `klavo group add` |
+| `t` | Tick the groups that hold Kubernetes Secrets, so only `data` and `stringData` are encrypted (one group per step) | `klavo group edit --kubernetes`, `--no-kubernetes` |
+| `p` | Turn on personal folders, or change their patterns | `klavo personal` |
 | `i` | Set up Klavo, when the repository has no `.sops.yaml` or one that isn't set up for Klavo yet | `klavo init` |
 | `r` | Look at the repository again | |
 | `?` | Show the keys | |
@@ -79,7 +81,7 @@ Picks which of your SSH keys to use, by fingerprint (`SHA256:…`), when your pa
 
 ## Commands that change access
 
-`init`, `onboard`, `add`, `remove`, `grant`, `revoke`, `group`, `machine add` and `sync` change who can read what. Each of them:
+`init`, `onboard`, `add`, `remove`, `grant`, `revoke`, `group`, `personal`, `machine add` and `sync` change who can read what. Each of them:
 
 1. refuses to start if the files it would touch have unrelated changes,
 2. creates a branch `klavo/<action>-<name>` and commits (except `sync` on a branch that isn't the default one, which commits there),
@@ -195,9 +197,20 @@ klavo group remove <name> [--no-commit]
 
 `--kubernetes` makes the group's rules encrypt only `data` and `stringData` (`encrypted_regex: "^(data|stringData)$"`), for Kubernetes Secrets. `--no-kubernetes` on `edit` goes back to sops's default, which encrypts every value. Run `klavo sync` afterwards to re-encrypt the group's files with the new rules. See [Kubernetes Secrets](team.md#kubernetes-secrets).
 
-A pattern with `{name}` in it, such as `secrets/certs/{name}/**`, makes a personal group: each member's files are encrypted for that member alone. See [Personal secrets](team.md#personal-secrets).
-
 Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one that also uses something other than age (KMS, PGP, …). Groups may cover INI and binary files (see [Which files Klavo manages](existing-sops.md#which-files-klavo-manages)).
+
+Approvals: 0.
+
+## `klavo personal`
+
+```text
+klavo personal <glob>… [--no-commit]
+klavo personal --off [--no-commit]
+```
+
+Gives every person and machine a personal folder, encrypted for them alone. Each pattern holds `{name}` where the name goes, such as `secrets/personal/{name}/**`. Running it again with other patterns replaces them. `--off` turns personal folders off, and is refused while any personal file exists. Klavo refuses patterns that overlap a group's or each other's, for any name. Folders aren't created: the first `klavo set` or `klavo edit` in one creates it. See [Personal secrets](team.md#personal-secrets).
+
+Turning personal folders on makes the `klavo:` section of `.sops.yaml` `version: 2`, which Klavo 0.1 refuses, so everyone on the team needs a Klavo that knows them.
 
 Approvals: 0.
 
@@ -259,7 +272,7 @@ Approvals: 1.
 klavo status
 ```
 
-Shows who you are, the people, the machines, the groups with their members (and whether a group is personal, or encrypts only Kubernetes `data` and `stringData`), and every secret file with its group (in a personal group, also whose it is) and its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *linked or duplicated*, *up to date*, *not managed by Klavo*, or *no group*.
+Shows who you are, the people, the machines, the groups with their members (and whether a group encrypts only Kubernetes `data` and `stringData`), the personal folders' patterns, and every secret file with its group (or, in a personal folder, whose it is) and its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *linked or duplicated*, *up to date*, *not managed by Klavo*, or *no group*.
 
 Exits with 3 when something needs attention: a person whose entry has no valid salt or proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, is linked or duplicated, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
 
@@ -320,7 +333,7 @@ Approvals: 1.
 klavo run [-g <group>]… -- <command> [<args>…]
 ```
 
-Runs a command with the secrets you can read as environment variables. In a personal group, those are your own files. `-g` (`--group`) narrows it to some groups, repeated or comma-separated. Ctrl-C and Ctrl-\ go to the command, and `klavo run` exits with the command's exit code (128 plus the signal number if a signal ended it, on Unix). See [Running your app](run.md).
+Runs a command with the secrets you can read as environment variables, and those in your personal folder. `-g` (`--group`) narrows the groups, repeated or comma-separated; your personal folder is always read. Ctrl-C and Ctrl-\ go to the command, and `klavo run` exits with the command's exit code (128 plus the signal number if a signal ended it, on Unix). See [Running your app](run.md).
 
 Approvals: 1.
 

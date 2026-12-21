@@ -79,13 +79,48 @@ fn header_shows_repo_you_and_attention() {
     assert!(text(&a, 100, 30).contains("Everything is up to date."));
 }
 
+/// The line under the one that holds `needle`.
+fn line_after<'a>(lines: &'a [String], needle: &str) -> &'a str {
+    let i = lines
+        .iter()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle:?} in:\n{}", lines.join("\n")));
+    &lines[i + 1]
+}
+
+/// The members pane's part of a line: up to where the secrets pane begins.
+fn members_part(line: &str) -> &str {
+    let end = line.find("││").unwrap_or(line.len());
+    &line[..end]
+}
+
 #[test]
-fn members_have_a_check_per_group() {
+fn members_list_their_groups_under_their_name() {
     let lines = render(&app(), 100, 30);
-    assert_eq!(line_with(&lines, "bob  ").matches('✓').count(), 2);
-    assert_eq!(line_with(&lines, "ana  ").matches('✓').count(), 1);
-    assert!(line_with(&lines, "ci  ").contains("machine"));
     assert!(line_with(&lines, "bob  ").contains("person"));
+    assert!(line_with(&lines, "ci  ").contains("machine"));
+    let groups = |name: &str| members_part(line_after(&lines, name)).to_string();
+    assert!(
+        groups("bob  ").contains("  default, production"),
+        "{lines:#?}"
+    );
+    assert!(groups("ana  ").contains("  default "), "{lines:#?}");
+    assert!(!groups("ana  ").contains("production"), "{lines:#?}");
+    assert!(groups("ci  ").contains("  production"), "{lines:#?}");
+    // No column per group any more.
+    assert!(!line_with(&lines, "Name").contains("default"));
+}
+
+#[test]
+fn members_without_groups_say_so() {
+    let mut s = status_with(&["ana", "eve"], two_files());
+    s.klavo.groups[0].members.retain(|m| m != "eve");
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    let lines = render(&a, 100, 30);
+    assert!(
+        line_after(&lines, "eve  ").contains("  no groups"),
+        "{lines:#?}"
+    );
 }
 
 #[test]
@@ -209,6 +244,8 @@ fn help_lists_every_key() {
         "c   create: klavo edit",
         "v   set: klavo set",
         "n   new group: klavo group add",
+        "t   kubernetes: klavo group edit --kubernetes / --no-kubernetes",
+        "p   personal folders: klavo personal",
         "r   reload: ",
         "q   quit",
     ] {
@@ -348,22 +385,123 @@ fn both_selections_are_marked() {
 }
 
 #[test]
-fn groups_that_dont_fit_are_announced() {
-    let lines = render(&three_group_app(), 80, 24);
-    let t = lines.join("\n");
-    assert!(t.contains("1 more group: press g"), "{t}");
+fn groups_that_dont_fit_are_counted() {
+    let mut s = status_with(&["ana", "bob"], two_files());
+    for i in 0..6 {
+        s.klavo.groups.push(Group {
+            name: format!("team-{i}"),
+            paths: vec![format!("team{i}/*")],
+            members: vec!["bob".into()],
+        });
+    }
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    let lines = render(&a, 80, 24);
+    let bob = members_part(line_after(&lines, "bob  ")).to_string();
+    assert!(bob.contains("  default, production"), "{bob}");
+    let shown = bob.matches(", ").count() + 1;
+    assert!(bob.contains(&format!("(+{})", 8 - shown)), "{bob}");
+    assert!(!bob.contains('…'), "{bob}");
+    // Nothing spills into the secrets pane.
+    assert_eq!(line_after(&lines, "bob  ").chars().count(), 80);
 }
 
 #[test]
-fn wide_windows_show_whole_group_names() {
+fn a_group_too_long_for_the_line_is_cut() {
+    let mut s = status_with(&["ana"], two_files());
+    s.klavo.groups[0].name = "x".repeat(80);
+    s.klavo.groups[1].members.push("ana".into());
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    let lines = render(&a, 80, 24);
+    let ana = members_part(line_after(&lines, "ana  ")).to_string();
+    assert!(
+        ana.contains("xxx…(+1)") || ana.contains("xxx… (+1)"),
+        "{ana}"
+    );
+}
+
+#[test]
+fn wide_windows_show_every_group() {
     let lines = render(&three_group_app(), 160, 30);
-    let head = line_with(&lines, "Name");
-    for g in ["default", "production", "staging"] {
-        assert!(head.contains(g), "{head}");
+    let bob = line_after(&lines, "bob  ");
+    assert!(bob.contains("default, production, staging"), "{bob}");
+    assert!(!lines.join("\n").contains("(+"));
+}
+
+fn me(name: &str) -> klavo::unlock::Me {
+    klavo::unlock::Me {
+        name: Some(name.into()),
+        key: klavo::key::FoundKey {
+            agent: 0,
+            key: klavo::agent::AgentKey {
+                blob: Vec::new(),
+                comment: String::new(),
+            },
+        },
     }
-    assert!(!head.contains('…'), "{head}");
-    assert_eq!(line_with(&lines, "bob  ").matches('✓').count(), 3);
-    assert!(!lines.join("\n").contains("more group"));
+}
+
+fn personal_file(path: &str, owner: &str) -> klavo::files::SecretFile {
+    let mut f = file(path, "default", FileState::UpToDate);
+    f.group = None;
+    f.owner = Some(owner.into());
+    f
+}
+
+#[test]
+fn personal_files_show_their_owner() {
+    let mut files = two_files();
+    files.push(personal_file("secrets/personal/bob/cert.yaml", "bob"));
+    let mut s = status_with(&["ana", "bob"], files);
+    s.klavo.personal = vec!["secrets/personal/{name}/**".into()];
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    let lines = render(&a, 140, 30);
+    let row = line_with(&lines, "secrets/personal/bob/cert.yaml");
+    assert!(row.contains("bob only"), "{row}");
+    // Without knowing who you are, there is no folder of yours to show.
+    assert!(!lines.join("\n").contains("Your folder"));
+}
+
+#[test]
+fn your_personal_folder_is_shown_even_before_it_exists() {
+    let mut s = status_with(&["ana", "bob"], two_files());
+    s.klavo.personal = vec!["secrets/personal/{name}/**".into()];
+    s.me = Some(me("ana"));
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s.clone()), false);
+    let t = text(&a, 140, 30);
+    assert!(
+        t.contains("Your folder: secrets/personal/ana/** (empty: press c to create a file there)"),
+        "{t}"
+    );
+
+    s.files
+        .push(personal_file("secrets/personal/ana/cert.yaml", "ana"));
+    s.files
+        .push(personal_file("secrets/personal/bob/cert.yaml", "bob"));
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s.clone()), false);
+    let t = text(&a, 140, 30);
+    assert!(
+        t.contains("Your folder: secrets/personal/ana/** (1 file)"),
+        "{t}"
+    );
+
+    // Without personal folders, nothing is said.
+    s.klavo.personal.clear();
+    let a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    assert!(!text(&a, 140, 30).contains("Your folder"));
+}
+
+#[test]
+fn many_members_scroll_two_lines_each() {
+    let names: Vec<String> = (0..30).map(|i| format!("p{i:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let s = status_with(&refs, two_files());
+    let mut a = App::new("r".into(), "y".into(), Loaded::Ready(s), false);
+    for _ in 0..29 {
+        a.key(code(KeyCode::Down));
+    }
+    let t = text(&a, 80, 20);
+    assert!(t.contains("p29"), "{t}");
+    assert!(!t.contains("p00"), "{t}");
 }
 
 #[test]

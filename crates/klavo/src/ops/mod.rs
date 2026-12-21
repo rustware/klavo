@@ -17,7 +17,8 @@ pub use join::{
     AgentKeys, KeyList, WhoAmI, add, init, key_check, key_list, key_show, parse_whoami, whoami,
 };
 pub use manage::{
-    MachineAdded, Removed, grant, group_add, group_edit, group_remove, machine_add, remove, revoke,
+    MachineAdded, Removed, grant, group_add, group_edit, group_remove, machine_add, personal,
+    remove, revoke,
 };
 pub use onboard::{Onboarded, Onboarding, onboard, onboard_apply, onboard_plan};
 pub use status::{Status, status};

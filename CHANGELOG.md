@@ -7,14 +7,15 @@ repository; the notes say so when it does.
 
 ## Unreleased
 
-- Personal groups: a group whose patterns hold `{name}`, such as
-  `klavo group add certs 'secrets/certs/{name}/**'`, encrypts each member's
-  files for that member alone, for secrets such as a personal client
-  certificate. Klavo writes one creation rule per member, and `klavo run`
-  reads only your own files there, so everyone can use the same variable
-  names. A personal group makes the `klavo:` section `version: 2`, which
+- Personal folders: `klavo personal 'secrets/personal/{name}/**'` gives
+  every person and machine a folder encrypted for them alone, for secrets
+  such as a personal client certificate. Klavo writes one creation rule per
+  person and machine, and `klavo run` always reads your own folder, so
+  everyone can use the same variable names. A folder needn't exist until it
+  holds a file. `klavo personal --off` turns them off while no personal file
+  exists. Personal folders make the `klavo:` section `version: 2`, which
   Klavo 0.1 refuses with a message to update Klavo, so everyone on the team
-  needs this version. Repositories without personal groups stay at version 1.
+  needs this version. Repositories without them stay at version 1.
 - `--kubernetes` on `klavo group add` and `klavo group edit` makes a group's
   rules encrypt only `data` and `stringData`
   (`encrypted_regex: "^(data|stringData)$"`), as Flux and KSOPS need, instead
@@ -26,8 +27,14 @@ repository; the notes say so when it does.
 - `klavo set` and `klavo edit` suggest `--kubernetes` after saving a
   Kubernetes Secret in a group that encrypts every value, and `klavo set`
   explains that a `--kubernetes` group only takes Kubernetes Secrets.
-- `klavo status` says which groups are personal or use the Kubernetes
-  rules, and whose each personal file is.
+- `klavo status` lists the personal folders, says which groups use the
+  Kubernetes rules, and whose each personal file is.
+- The full-screen view lists each person's and machine's groups on the line
+  under their name, counting those that don't fit, as in
+  `default, staging (+4)`, instead of a column per group that ran out of
+  room. It shows whose each personal file is and where your own folder is,
+  `p` sets personal folders, `n` asks whether a new group holds Kubernetes
+  Secrets, and `t` turns that on or off for a group.
 
 ## 0.1.2 - 2026-12-12
 

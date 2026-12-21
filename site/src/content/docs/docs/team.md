@@ -83,28 +83,30 @@ Klavo refuses to remove the last member of a group, and refuses patterns that ov
 
 ## Personal secrets
 
-Some secrets belong to one person: a client certificate that identifies them to a server, their own API token, a VPN profile. Put `{name}` in a group's pattern, and the group becomes **personal**: each member's files are encrypted for that member alone.
+Some secrets belong to one person: a client certificate that identifies them to a server, their own API token, a VPN profile. **Personal folders** give every person and every machine a folder of their own, encrypted for them alone. There is nothing to grant: nobody can read anybody else's folder, so they aren't groups. Turn them on once for the repository:
 
 ```sh
-klavo group add certs 'secrets/certs/{name}/**' -m ana -m ben
+klavo personal 'secrets/personal/{name}/**'
 ```
 
-Klavo writes one creation rule per member, with `{name}` replaced by their name, so `secrets/certs/ana/**` is encrypted for Ana's key only and `secrets/certs/ben/**` for Ben's. Plain `sops` follows the same rules.
+Klavo writes one creation rule per person and machine, with `{name}` replaced by their name, so `secrets/personal/ana/**` is encrypted for Ana's key only and `secrets/personal/ci/**` for the machine `ci`. Plain `sops` follows the same rules. Someone added later gets their folder with the same change to `.sops.yaml` that adds them.
 
 ```sh
-klavo set secrets/certs/ana/client.yaml CLIENT_CERT < ana.pem
+klavo set secrets/personal/ana/client.yaml CLIENT_CERT < ana.pem
 klavo run -- ./connect.sh        # Ana gets her CLIENT_CERT, Ben gets his
 ```
 
-- `klavo run` reads only your own files in a personal group. Everyone's files can use the same variable names, and each person gets their own values.
-- Anyone can create a file in someone else's folder, for example to hand a new teammate their certificate. It's encrypted for that person alone, so whoever created it can't read it back. `klavo set` and `klavo edit` say whom a new file is encrypted for.
-- `klavo grant ana certs` gives Ana her own folder. A folder for a name that isn't a member belongs to no group, and `set` and `edit` refuse to create files there.
-- `klavo revoke ana certs`, or `klavo remove ana`, leaves Ana's files encrypted for her alone and outside every group. `remove` lists them with the rest of what Ana could read. Delete them, and revoke the certificate at the server.
+- A folder only exists once it holds a file, because git keeps no empty folders. Nobody has to create theirs: `klavo set` and `klavo edit` create it with the first file.
+- `klavo run` always reads your own folder, with or without `-g`, and never anyone else's. Everyone's files can use the same variable names, and each person gets their own values.
+- Anyone can create a file in someone else's folder, for example to hand a new teammate their certificate. It's encrypted for that person alone, so whoever created it can't read it back. `klavo set` and `klavo edit` say whom a new file is encrypted for. A folder for a name that is neither a person nor a machine belongs to nobody, and `set` and `edit` refuse to create files there.
+- `klavo remove ana` lists Ana's personal files with the rest of what she could read. Delete them, and revoke the certificate at the server.
 - Only the owner can re-encrypt their files, as with any file: `sync` needs a key that can read it. A change to `.sops.yaml` that would give someone else access shows up in the owner's `sync` confirmation, like any other access change.
 
-`{name}` must make up the start of a part of the path, followed by `/`, `.` or nothing, with no `*`, `?` or `**` before it: `secrets/certs/{name}/**` and `certs/{name}.pem` work, `**/{name}/cert.pem` doesn't. That keeps each member's files apart, because names can't contain `.` or `/`. In a personal group every pattern holds `{name}`: put shared files in another group. When Klavo checks that groups don't overlap, `{name}` stands for any name, so another group can't take `secrets/certs/shared/**` even if nobody is called `shared`.
+`klavo personal` with other patterns replaces them, and `klavo personal --off` turns personal folders off. Klavo refuses `--off` while any personal file exists, because those files would be left without a rule: move or delete them first.
 
-Everyone on the team needs a Klavo with personal groups. While a group is personal, Klavo writes `version: 2` in its section of `.sops.yaml`. Klavo 0.1 refuses that version and says to update Klavo, so it can't change rules it doesn't understand. Without personal groups the section stays at version 1.
+`{name}` must make up the start of a part of the path, followed by `/`, `.` or nothing, with no `*`, `?` or `**` before it: `secrets/personal/{name}/**` and `certs/{name}.pem` work, `**/{name}/cert.pem` doesn't. That keeps each person's files apart, because names can't contain `.` or `/`. Groups can't use `{name}`. When Klavo checks that groups and personal folders don't overlap, `{name}` stands for any name, so a group can't take `secrets/personal/shared/**` even if nobody is called `shared`.
+
+Everyone on the team needs a Klavo with personal folders. While they are on, Klavo writes `version: 2` in its section of `.sops.yaml`. Klavo 0.1 refuses that version and says to update Klavo, so it can't change rules it doesn't understand. Without personal folders the section stays at version 1.
 
 ## Kubernetes Secrets
 

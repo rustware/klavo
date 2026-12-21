@@ -49,7 +49,7 @@ Only Ed25519 keys work. Klavo looks for agents at `SSH_AUTH_SOCK`, 1Password's a
 
 Every file in a group is encrypted for exactly that group's members. **A file belongs to at most one group**: Klavo refuses patterns that overlap and names the files that would match both.
 
-A **personal group** has `{name}` in its patterns, such as `secrets/certs/{name}/**`. Each member's files, here `secrets/certs/ana/**` for Ana, are encrypted for that member alone, and `klavo run` gives each person their own. See [Personal secrets](team.md#personal-secrets).
+**Personal folders** aren't groups: once `klavo personal 'secrets/personal/{name}/**'` turns them on, every person and machine has a folder, here `secrets/personal/ana/**` for Ana, encrypted for them alone, and `klavo run` gives each their own. A file belongs to a group or to one person's folder, never both. See [Personal secrets](team.md#personal-secrets).
 
 ## What Klavo writes to `.sops.yaml`
 

@@ -16,6 +16,7 @@ use crate::cli::prompt::{
     settle,
 };
 use crate::cli::render::{self, state_word};
+use crate::config::for_member;
 use crate::files::FileState;
 use crate::ops::Status;
 use crate::term::{clean_line, is_unsafe};
@@ -110,8 +111,19 @@ pub struct MemberRow {
 pub struct FileRow {
     pub path: String,
     pub group: Option<String>,
+    /// Whose personal folder it is in.
+    pub owner: Option<String>,
     pub state: &'static str,
     pub attention: bool,
+}
+
+/// Your personal folder: where it is, and how many files it holds. The
+/// folder needn't exist: git keeps no empty folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalFolder {
+    /// The personal patterns with your name in them, safe to print.
+    pub paths: Vec<String>,
+    pub files: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +166,13 @@ enum Flow {
     SetValue { path: String, name: String },
     GroupName,
     GroupPatterns { name: String },
+    GroupKubernetes { name: String, patterns: Vec<String> },
+    Kubernetes { had: Vec<bool> },
+    Personal,
 }
+
+/// The one item of the new group's last step.
+const KUBERNETES_ITEM: &str = "Only Kubernetes Secrets: encrypt only data and stringData";
 
 pub struct App {
     repo: String,
@@ -339,10 +357,55 @@ impl App {
             .map(|f| FileRow {
                 path: safe(&f.path),
                 group: f.group.as_deref().map(safe),
+                owner: f.owner.as_deref().map(safe),
                 state: state_word(f),
                 attention: f.needs_attention(),
             })
             .collect()
+    }
+
+    /// Whether each group (in [`App::groups`] order) encrypts only `data`
+    /// and `stringData`, for Kubernetes Secrets.
+    pub fn kubernetes(&self) -> Vec<bool> {
+        let Some(s) = self.status() else {
+            return Vec::new();
+        };
+        s.klavo
+            .groups
+            .iter()
+            .map(|g| s.kubernetes.contains(&g.name))
+            .collect()
+    }
+
+    /// The personal patterns, safe to print; empty when the repository has
+    /// no personal folders.
+    pub fn personal(&self) -> Vec<String> {
+        self.status()
+            .map(|s| s.klavo.personal.iter().map(|p| safe(p)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Your personal folder, when the repository has personal folders and
+    /// Klavo knows who you are.
+    pub fn personal_folder(&self) -> Option<PersonalFolder> {
+        let s = self.status()?;
+        if s.klavo.personal.is_empty() {
+            return None;
+        }
+        let me = s.me.as_ref()?.name.as_deref()?;
+        Some(PersonalFolder {
+            paths: s
+                .klavo
+                .personal
+                .iter()
+                .map(|p| safe(&for_member(p, me)))
+                .collect(),
+            files: s
+                .files
+                .iter()
+                .filter(|f| f.owner.as_deref() == Some(me))
+                .count(),
+        })
     }
 
     pub fn focus(&self) -> Focus {
@@ -610,6 +673,31 @@ impl App {
                 None => self.no_file(),
             },
             KeyCode::Char('n') => self.open_text("Name of the new group", Flow::GroupName),
+            KeyCode::Char('t') => {
+                let had = self.kubernetes();
+                self.open_groups(
+                    "Which groups hold Kubernetes Secrets? (ticked: only data and stringData \
+                     are encrypted)"
+                        .into(),
+                    &had.clone(),
+                    Flow::Kubernetes { had },
+                );
+            }
+            KeyCode::Char('p') => {
+                let now = self.personal();
+                let title = if now.is_empty() {
+                    "Personal folders: path patterns with {name} in them, such as \
+                     secrets/personal/{name}/**"
+                        .to_string()
+                } else {
+                    format!(
+                        "Personal folders, now {}: the new patterns, with {{name}} in them \
+                         (klavo personal --off turns them off)",
+                        now.join(" ")
+                    )
+                };
+                self.open_text(&title, Flow::Personal);
+            }
             _ => {}
         }
         None
@@ -775,26 +863,45 @@ impl App {
                 );
                 None
             }
-            Flow::GroupPatterns { name } => match shell_words::split(&value) {
-                Ok(patterns) if !patterns.is_empty() => {
-                    self.finish();
-                    let mut list = args(&["group", "add", "--", &name]);
-                    list.extend(patterns);
-                    Some(Request::Commands(vec![list]))
-                }
-                Ok(_) => {
-                    self.message("A group needs at least one path pattern.");
-                    None
-                }
-                Err(e) => {
-                    self.message(&format!(
-                        "Can't read those patterns ({e}). Close any quote you open, then try again."
-                    ));
-                    None
-                }
-            },
+            Flow::GroupPatterns { name } => {
+                let patterns = self.patterns(&value, "A group needs at least one path pattern.")?;
+                self.finish();
+                self.dialog = Some(Dialog::Checklist {
+                    title: "What does the group hold?".into(),
+                    items: vec![(KUBERNETES_ITEM.into(), false)],
+                    cursor: 0,
+                });
+                self.flow = Flow::GroupKubernetes { name, patterns };
+                None
+            }
+            Flow::Personal => {
+                let patterns =
+                    self.patterns(&value, "Personal folders need at least one path pattern.")?;
+                self.finish();
+                let mut list = args(&["personal", "--"]);
+                list.extend(patterns);
+                Some(Request::Commands(vec![list]))
+            }
             _ => {
                 self.finish();
+                None
+            }
+        }
+    }
+
+    /// Path patterns typed into one line, separated by spaces and quoted as
+    /// in a shell. `None`, with a message saying why, when there are none.
+    fn patterns(&mut self, value: &str, none: &str) -> Option<Vec<String>> {
+        match shell_words::split(value) {
+            Ok(patterns) if !patterns.is_empty() => Some(patterns),
+            Ok(_) => {
+                self.message(none);
+                None
+            }
+            Err(e) => {
+                self.message(&format!(
+                    "Can't read those patterns ({e}). Close any quote you open, then try again."
+                ));
                 None
             }
         }
@@ -862,6 +969,49 @@ impl App {
                 list.extend(changed.into_iter().cloned());
                 self.finish();
                 Some(Request::Commands(vec![list]))
+            }
+            Flow::GroupKubernetes { name, patterns } => {
+                let mut list = args(&["group", "add"]);
+                if items.first().is_some_and(|(_, ticked)| *ticked) {
+                    list.push("--kubernetes".into());
+                }
+                list.extend([String::from("--"), name]);
+                list.extend(patterns);
+                self.finish();
+                Some(Request::Commands(vec![list]))
+            }
+            Flow::Kubernetes { had } => {
+                let changed: Vec<(&String, bool)> = groups
+                    .iter()
+                    .zip(items)
+                    .zip(had.iter().chain(std::iter::repeat(&false)))
+                    .filter(|((_, (_, now)), was)| now != *was)
+                    .map(|((g, (_, now)), _)| (g, *now))
+                    .collect();
+                match changed.as_slice() {
+                    [] => {
+                        self.finish();
+                        None
+                    }
+                    [(group, on)] => {
+                        let flag = if *on {
+                            "--kubernetes"
+                        } else {
+                            "--no-kubernetes"
+                        };
+                        self.finish();
+                        run(&["group", "edit", flag, "--", group])
+                    }
+                    _ => {
+                        self.message(if self.git {
+                            "Nothing was changed. Change one group at a time: each becomes its \
+                             own pull request."
+                        } else {
+                            "Nothing was changed. Change one group at a time."
+                        });
+                        None
+                    }
+                }
             }
             _ => {
                 self.finish();

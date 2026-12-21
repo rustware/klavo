@@ -38,8 +38,16 @@ impl Target {
         self.existing.is_none().then(|| NewFile {
             group: self.group.clone(),
             members: self.members.clone(),
-            personal: self.personal,
         })
+    }
+
+    /// The group, or `<owner> (personal)`.
+    fn label(&self) -> String {
+        match (&self.group, &self.owner) {
+            (Some(g), _) => g.clone(),
+            (None, Some(o)) => crate::config::personal_label(o),
+            (None, None) => String::new(),
+        }
     }
 }
 
@@ -52,15 +60,14 @@ impl std::fmt::Debug for Editing {
     }
 }
 
-/// A file that didn't exist before, and the group that can read it.
+/// A file that didn't exist before, and who can read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewFile {
-    pub group: String,
-    /// The group's member names, in member order; in a personal group,
-    /// the file's owner alone.
+    /// Its group; `None` for a file in a personal folder.
+    pub group: Option<String>,
+    /// The group's member names, in member order; for a personal file,
+    /// its owner alone.
     pub members: Vec<String>,
-    /// Whether the group is personal.
-    pub personal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,11 +93,12 @@ pub enum SaveOutcome {
 struct Target {
     path: String,
     format: Format,
-    group: String,
+    /// Its group; `None` for a personal file.
+    group: Option<String>,
+    /// For a personal file: whose it is.
+    owner: Option<String>,
     /// Who reads it: the group's members, or a personal file's owner.
     members: Vec<String>,
-    /// Whether the group is personal, so `members` is the file's owner.
-    personal: bool,
     rules: Rules,
     recipients: Vec<String>,
     people: Vec<Person>,
@@ -154,8 +162,16 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
     let klavo = cfg.klavo().cloned().ok_or(Error::NoKlavoSection)?;
     let not_klavos = || Error::NotKlavos { path: shown() };
 
-    let exists = ctx.ws.read(path)?.is_some();
-    let group = if exists {
+    // A personal folder for a name nobody has: say so, rather than that
+    // the path isn't Klavo's.
+    if let Some(name) = klavo.unowned(path) {
+        return Err(Error::NoSuchOwner {
+            path: shown(),
+            name: clean_line(&name).into_owned(),
+        });
+    }
+    let readers = klavo.readers(path).ok_or_else(not_klavos)?;
+    if ctx.ws.read(path)?.is_some() {
         let found = files::scan(ctx.ws, &cfg)?
             .into_iter()
             .find(|f| f.path == path);
@@ -168,9 +184,15 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
                 return Err(Error::PlaintextInGroup { path: shown() });
             }
             FileState::NeedsSync { .. } | FileState::UnknownRecipients { .. } => {
-                return Err(Error::NotInSync {
-                    path: shown(),
-                    group: clean_line(found.group.as_deref().unwrap_or("")).into_owned(),
+                return Err(match &readers.owner {
+                    Some(owner) => Error::NotInSyncPersonal {
+                        path: shown(),
+                        owner: clean_line(owner).into_owned(),
+                    },
+                    None => Error::NotInSync {
+                        path: shown(),
+                        group: clean_line(&readers.label()).into_owned(),
+                    },
                 });
             }
             FileState::Unreadable { .. } => {
@@ -184,43 +206,27 @@ fn guard(ctx: &Ctx, path: &str, command: Command) -> Result<Target, Error> {
                 return Err(not_klavos());
             }
         }
-        found.group.ok_or_else(not_klavos)?
-    } else {
-        // A new file: it must fall in a group, and that group's own rule must
-        // be the first one sops would pick.
-        if let Some((group, name)) = klavo.unowned(path) {
-            return Err(Error::NotAnOwner {
-                path: shown(),
-                group: clean_line(&group).into_owned(),
-                name,
-            });
-        }
-        let group = klavo.group_for(path).ok_or_else(not_klavos)?.name.clone();
-        let rule = cfg.rule_for(path)?.ok_or_else(not_klavos)?;
-        if rule.group.as_ref() != Some(&group) {
-            return Err(not_klavos());
-        }
-        group
-    };
-    // The file's readers are the recipients: none may have an age key that
-    // their SSH key doesn't vouch for. In a personal group, that is the
-    // file's owner alone.
-    require_proofs(klavo.unproven_for(path))?;
+    }
+    // The rule Klavo generates for the file's readers must be the first
+    // one sops would pick.
     let rule = cfg
         .rule_for(path)?
-        .filter(|r| r.group.as_ref() == Some(&group))
+        .filter(|r| files::rule_is_theirs(r, &readers))
         .ok_or_else(not_klavos)?;
-    let readers = klavo.readers(path).ok_or_else(not_klavos)?;
+    // The file's readers are the recipients: none may have an age key that
+    // their SSH key doesn't vouch for. For a personal file, that is its
+    // owner alone.
+    require_proofs(klavo.unproven_for(path))?;
     Ok(Target {
         path: path.to_string(),
         format,
         rules: effective_rules(rule),
         members: readers.members,
-        personal: readers.owner.is_some(),
         recipients: klavo.recipients_for(path),
         people: klavo.people,
         existing: ctx.ws.read(path)?,
-        group,
+        group: readers.group,
+        owner: readers.owner,
     })
 }
 
@@ -350,8 +356,8 @@ pub fn set(
         return Err(cant_use(
             path,
             &format!(
-                "its group {} encrypts only `data` and `stringData` of Kubernetes Secrets, and this file isn't one (`kind: Secret`): write the Secret with `klavo edit {}`",
-                clean_line(&t.group),
+                "{} encrypts only `data` and `stringData` of Kubernetes Secrets, and this file isn't one (`kind: Secret`): write the Secret with `klavo edit {}`",
+                clean_line(&t.label()),
                 clean_line(path)
             ),
         ));
@@ -394,7 +400,8 @@ pub fn set(
 /// <group> --kubernetes` is worth suggesting.
 fn kubernetes_hint(t: &Target, tree: &Node) -> Option<String> {
     let default = t.rules.with_selectors(&Rules::sops_default()) == t.rules;
-    (t.format != Format::Dotenv && default && is_k8s_secret(tree)).then(|| t.group.clone())
+    let group = t.group.clone()?;
+    (t.format != Format::Dotenv && default && is_k8s_secret(tree)).then_some(group)
 }
 
 /// Whether the top-level `name` (under `stringData` for a Kubernetes
@@ -509,7 +516,7 @@ pub fn save(ctx: &mut Ctx, editing: &Editing, text: &str) -> Result<SaveOutcome,
     if crypt::encrypts_nothing(&t.path, t.format, &plain, &encrypted)? {
         return Err(Error::RulesEncryptNothing {
             path: clean_line(&t.path).into_owned(),
-            group: clean_line(&t.group).into_owned(),
+            group: clean_line(&t.label()).into_owned(),
         });
     }
     ctx.ws.write(&t.path, &encrypted)?;

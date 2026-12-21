@@ -122,10 +122,10 @@ Committed on `klavo/onboard-ben`. Open a pull request: https://github.com/…/pu
         <div class="tui-panes">
           <div class="tui-pane tui-focus">
             <div class="tui-title">▸ People &amp; machines</div>
-            <div class="tui-row tui-cols-members tui-th"><span>Name</span><span>Kind</span><span>staging</span><span>production</span></div>
-            <div class="tui-row tui-cols-members sel"><span>ana (you)</span><span>person</span><span class="ok">✓</span><span class="ok">✓</span></div>
-            <div class="tui-row tui-cols-members"><span>ben</span><span>person</span><span class="ok">✓</span><span></span></div>
-            <div class="tui-row tui-cols-members"><span>ci</span><span>machine</span><span class="ok">✓</span><span></span></div>
+            <div class="tui-row tui-cols-members tui-th"><span>Name</span><span>Kind</span></div>
+            <div class="tui-row tui-cols-members sel"><span>ana (you)</span><span>person</span><span class="tui-groups dim">staging, production</span></div>
+            <div class="tui-row tui-cols-members"><span>ben</span><span>person</span><span class="tui-groups dim">staging</span></div>
+            <div class="tui-row tui-cols-members"><span>ci</span><span>machine</span><span class="tui-groups dim">staging</span></div>
           </div>
           <div class="tui-pane">
             <div class="tui-title">Secrets</div>
@@ -136,9 +136,9 @@ Committed on `klavo/onboard-ben`. Open a pull request: https://github.com/…/pu
             <div class="tui-row tui-cols-files"><span>deploy/legacy.yaml</span><span>no group</span><span>not managed by Klavo</span></div>
           </div>
         </div>
-        <div class="tui-keys"><span><b>o</b> onboard</span><span><b>w</b> whoami</span><span><b>a</b> add</span><span><b>g</b> groups</span><span><b>d</b> remove</span><span><b>s</b> sync</span><span><b>e</b> edit</span><span><b>c</b> create</span><span><b>v</b> set</span><span><b>n</b> new group</span><span><b>r</b> reload</span><span><b>?</b> help</span><span><b>q</b> quit</span></div>
+        <div class="tui-keys"><span><b>o</b> onboard</span><span><b>w</b> whoami</span><span><b>a</b> add</span><span><b>g</b> groups</span><span><b>d</b> remove</span><span><b>s</b> sync</span><span><b>e</b> edit</span><span><b>c</b> create</span><span><b>v</b> set</span><span><b>n</b> new group</span><span><b>t</b> kubernetes</span><span><b>p</b> personal</span><span><b>r</b> reload</span><span><b>?</b> help</span><span><b>q</b> quit</span></div>
       </div>
-      <figcaption class="visually-hidden">The Klavo terminal interface in a repository named app. Under the title, a line names you, ana, with your SSH key's fingerprint and the password manager that holds it, and the next line says one file needs attention and that s syncs it. One pane lists people and machines, each with their kind and a check mark for each group they belong to; the other lists secret files with their group and state: two up to date, one that needs a sync, and one not managed by Klavo. A footer lists the keys, from o for onboard to q for quit.</figcaption>
+      <figcaption class="visually-hidden">The Klavo terminal interface in a repository named app. Under the title, a line names you, ana, with your SSH key's fingerprint and the password manager that holds it, and the next line says one file needs attention and that s syncs it. One pane lists people and machines, each with their kind and, on the line below, the groups they belong to; the other lists secret files with their group and state: two up to date, one that needs a sync, and one not managed by Klavo. A footer lists the keys, from o for onboard to q for quit.</figcaption>
     </figure>
   </section>
 

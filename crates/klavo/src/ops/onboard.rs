@@ -229,15 +229,11 @@ pub fn onboard_plan(
         match (&old, &not_held) {
             (Some((_, old_age)), _) => {
                 let reads = |f: &&files::SecretFile| f.recipients.contains(old_age);
-                let reencrypt = scanned
-                    .iter()
-                    .filter(reads)
-                    .filter(|f| f.group.is_some())
-                    .count();
+                let reencrypt = scanned.iter().filter(reads).filter(|f| f.managed()).count();
                 let mut outside: Vec<String> = scanned
                     .iter()
                     .filter(reads)
-                    .filter(|f| f.group.is_none())
+                    .filter(|f| !f.managed())
                     .map(|f| f.path.clone())
                     .collect();
                 outside.sort();
@@ -256,7 +252,7 @@ pub fn onboard_plan(
     if old.is_some() && !no_commit {
         let up_to_date: Vec<String> = scanned
             .iter()
-            .filter(|f| f.state == files::FileState::UpToDate && f.group.is_some())
+            .filter(|f| f.state == files::FileState::UpToDate && f.managed())
             .map(|f| f.path.clone())
             .collect();
         let (left, _) = sync::leftovers(ctx, &sops, &[], &up_to_date)?;
@@ -382,7 +378,7 @@ pub fn onboard_plan(
             }
             let mut outside: Vec<String> = scanned
                 .iter()
-                .filter(|f| f.group.is_none() && f.recipients.contains(&old_age))
+                .filter(|f| !f.managed() && f.recipients.contains(&old_age))
                 .map(|f| f.path.clone())
                 .collect();
             outside.sort();
@@ -469,8 +465,12 @@ fn stranded(ctx: &Ctx, plan: &SyncPlan, old_age: &str) -> Result<Vec<(String, St
     Ok(out)
 }
 
+/// How `name`'s own personal folder is named among the groups they're alone in.
+const YOUR_PERSONAL_FOLDER: &str = "your personal folder";
+
 /// The groups `name` is in that have files (`scanned`): those where they
-/// are the only person, and the others. Machines can't re-encrypt.
+/// are the only person, then their personal folder if it has files, and
+/// the groups they share. Machines can't re-encrypt.
 fn groups_with_files(
     scanned: &[files::SecretFile],
     klavo: &Klavo,
@@ -491,6 +491,10 @@ fn groups_with_files(
     }
     alone.sort();
     shared.sort();
+    // Nobody else can re-encrypt your personal files either.
+    if scanned.iter().any(|f| f.owner.as_deref() == Some(name)) {
+        alone.push(YOUR_PERSONAL_FOLDER.to_string());
+    }
     (alone, shared)
 }
 

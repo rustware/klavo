@@ -65,13 +65,8 @@ fn segments(glob: &str) -> Result<Vec<&str>, Error> {
     Ok(segs)
 }
 
-/// What stands for each member's name in a personal group's patterns.
+/// What stands for each person's and machine's name in a personal pattern.
 pub const NAME: &str = "{name}";
-
-/// Whether a pattern holds [`NAME`], which makes its group personal.
-pub fn is_personal(glob: &str) -> bool {
-    glob.contains(NAME)
-}
 
 /// One member's glob: [`NAME`] replaced by their name. Names are made of
 /// `a-z`, `0-9`, `-` and `_`, which globs read literally.
@@ -79,17 +74,17 @@ pub fn for_member(glob: &str, name: &str) -> String {
     glob.replace(NAME, name)
 }
 
-/// The glob every member's version of `glob` falls within: [`NAME`] as
-/// `*`. Overlaps between groups are checked with it.
+/// The glob every owner's version of `glob` falls within: [`NAME`] as
+/// `*`. Overlaps are checked with it.
 pub fn any_member(glob: &str) -> String {
     glob.replace(NAME, "*")
 }
 
-/// Checks a group's pattern: a valid glob, where [`NAME`], if there, comes
+/// Checks a pattern: a valid glob, where [`NAME`], if there, comes
 /// once, starts a part, is followed by `/`, `.` or nothing, and has no
 /// wildcard before it. Then no path can match two members' versions: the
 /// part that holds a name is that name up to the first `.`, and names
-/// have no `.`.
+/// have no `.` or `/`.
 pub fn check_pattern(glob: &str) -> Result<(), Error> {
     let Some(at) = glob.find(NAME) else {
         glob_to_regex(glob)?;

@@ -297,6 +297,15 @@ fn new_group_takes_name_and_patterns() {
     type_all(&mut a, "staging");
     a.key(code(KeyCode::Enter));
     type_all(&mut a, "secrets/staging/** 'odd dir/*'");
+    assert_eq!(a.key(code(KeyCode::Enter)), None);
+    match a.dialog() {
+        Some(Dialog::Checklist { items, .. }) => {
+            assert_eq!(items.len(), 1);
+            assert!(items[0].0.contains("Kubernetes"), "{items:?}");
+            assert!(!items[0].1);
+        }
+        other => panic!("{other:?}"),
+    }
     assert_eq!(
         a.key(code(KeyCode::Enter)),
         cmds(&[&[
@@ -308,6 +317,120 @@ fn new_group_takes_name_and_patterns() {
             "odd dir/*"
         ]])
     );
+}
+
+#[test]
+fn new_group_can_hold_kubernetes_secrets() {
+    let mut a = app();
+    a.key(key('n'));
+    type_all(&mut a, "k8s");
+    a.key(code(KeyCode::Enter));
+    type_all(&mut a, "deploy/*.yaml");
+    a.key(code(KeyCode::Enter));
+    a.key(key(' '));
+    assert_eq!(
+        a.key(code(KeyCode::Enter)),
+        cmds(&[&["group", "add", "--kubernetes", "--", "k8s", "deploy/*.yaml"]])
+    );
+}
+
+#[test]
+fn kubernetes_changes_one_group_at_a_time() {
+    let mut s = status_with(&["ana", "bob"], two_files());
+    s.kubernetes = vec!["production".into()];
+    let fresh = || App::new("r".into(), "ana".into(), Loaded::Ready(s.clone()), false);
+
+    let mut a = fresh();
+    a.key(key('t'));
+    match a.dialog() {
+        Some(Dialog::Checklist { items, .. }) => assert_eq!(
+            items,
+            &[
+                ("default".to_string(), false),
+                ("production".to_string(), true)
+            ]
+        ),
+        other => panic!("{other:?}"),
+    }
+    a.key(key(' '));
+    assert_eq!(
+        a.key(code(KeyCode::Enter)),
+        cmds(&[&["group", "edit", "--kubernetes", "--", "default"]])
+    );
+
+    let mut a = fresh();
+    a.key(key('t'));
+    a.key(code(KeyCode::Down));
+    a.key(key(' '));
+    assert_eq!(
+        a.key(code(KeyCode::Enter)),
+        cmds(&[&["group", "edit", "--no-kubernetes", "--", "production"]])
+    );
+
+    let mut a = fresh();
+    a.key(key('t'));
+    assert_eq!(a.key(code(KeyCode::Enter)), None);
+    assert!(a.dialog().is_none());
+
+    let mut a = fresh();
+    a.key(key('t'));
+    a.key(key(' '));
+    a.key(code(KeyCode::Down));
+    a.key(key(' '));
+    assert_eq!(a.key(code(KeyCode::Enter)), None);
+    match a.dialog() {
+        Some(Dialog::Message(m)) => assert!(m.contains("one group at a time"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn personal_folders_take_patterns() {
+    let mut a = app();
+    a.key(key('p'));
+    match a.dialog() {
+        Some(Dialog::Text { title, .. }) => assert!(title.contains("{name}"), "{title}"),
+        other => panic!("{other:?}"),
+    }
+    type_all(&mut a, "secrets/personal/{name}/**");
+    assert_eq!(
+        a.key(code(KeyCode::Enter)),
+        cmds(&[&["personal", "--", "secrets/personal/{name}/**"]])
+    );
+
+    let mut s = status_with(&["ana"], two_files());
+    s.klavo.personal = vec!["home/{name}/*".into()];
+    let mut a = App::new("r".into(), "ana".into(), Loaded::Ready(s), false);
+    a.key(key('p'));
+    match a.dialog() {
+        Some(Dialog::Text { title, .. }) => {
+            assert!(title.contains("now home/{name}/*"), "{title}");
+            assert!(title.contains("--off"), "{title}");
+        }
+        other => panic!("{other:?}"),
+    }
+    type_all(&mut a, "'");
+    assert_eq!(a.key(code(KeyCode::Enter)), None);
+    assert!(matches!(a.dialog(), Some(Dialog::Message(_))));
+}
+
+#[test]
+fn files_know_their_owner() {
+    let mut files = two_files();
+    let mut f = file("home/ana/cert.yaml", "default", FileState::UpToDate);
+    f.group = None;
+    f.owner = Some("ana".into());
+    files.push(f);
+    let a = App::new(
+        "r".into(),
+        "ana".into(),
+        Loaded::Ready(status_with(&["ana"], files)),
+        false,
+    );
+    let rows = a.files();
+    assert_eq!(rows[2].owner.as_deref(), Some("ana"));
+    assert_eq!(rows[2].group, None);
+    assert_eq!(rows[0].owner, None);
 }
 
 #[test]
@@ -337,7 +460,7 @@ fn onboard_with_and_without_groups() {
 
 #[test]
 fn escape_closes_every_dialog() {
-    for c in ['a', 'c', 'v', 'n', 'g', 'd', 'o', '?'] {
+    for c in ['a', 'c', 'v', 'n', 'g', 'd', 'o', 't', 'p', '?'] {
         let mut a = app();
         assert_eq!(a.key(key(c)), None, "{c}");
         assert!(a.dialog().is_some(), "{c}");
