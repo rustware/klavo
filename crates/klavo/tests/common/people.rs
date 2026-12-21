@@ -58,6 +58,15 @@ pub fn group(name: &str, paths: &[&str], members: &[&str]) -> Group {
     }
 }
 
+/// The machine ci's key, the same throughout a test run.
+pub fn ci_identity() -> Identity {
+    use age::secrecy::ExposeSecret;
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| Identity::generate().to_string().expose_secret().to_string())
+        .parse()
+        .unwrap()
+}
+
 pub struct People {
     pub repo: TempRepo,
     pub ana: Identity,
@@ -67,6 +76,12 @@ pub struct People {
 impl People {
     /// ana and ben, in `groups`, committed (and pushed).
     pub fn new(groups: Vec<Group>) -> People {
+        People::with_personal(groups, &[])
+    }
+
+    /// [`People::new`], with personal folders at `personal`, and the
+    /// machine ci when there are any.
+    pub fn with_personal(groups: Vec<Group>, personal: &[&str]) -> People {
         let (ana_p, ana) = person("ana", 1);
         let (ben_p, ben) = person("ben", 2);
         let mut k = Klavo::new();
@@ -74,6 +89,15 @@ impl People {
         k.add_person(ben_p).unwrap();
         for g in groups {
             k.add_group(g).unwrap();
+        }
+        if !personal.is_empty() {
+            k.add_machine(klavo::config::Machine {
+                name: "ci".into(),
+                age: ci_identity().to_public().to_string(),
+            })
+            .unwrap();
+            k.set_personal(personal.iter().map(|p| p.to_string()).collect())
+                .unwrap();
         }
         let repo = TempRepo::new();
         repo.write(".sops.yaml", &SopsYaml::new_file(&k).unwrap());
@@ -87,6 +111,7 @@ impl People {
         match who {
             "ana" => self.ana.to_public().to_string(),
             "ben" => self.ben.to_public().to_string(),
+            "ci" => ci_identity().to_public().to_string(),
             other => panic!("nobody named {other}"),
         }
     }
@@ -114,14 +139,18 @@ impl People {
         SopsYaml::parse(&self.read(".sops.yaml")).unwrap()
     }
 
-    /// Runs `f` as the person with SSH key `seed` (1 is ana, 2 is ben).
+    /// Runs `f` as the person with SSH key `seed` (1 is ana, 2 is ben), or,
+    /// with 0, as the machine ci.
     pub fn as_<T>(
         &self,
         seed: u8,
         f: impl FnOnce(&mut Ctx) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let ws = Workspace::find(self.repo.path()).unwrap();
-        let mut unlock = Unlock::new(vec![agent(seed)], vec![], vec![], false);
+        let mut unlock = match seed {
+            0 => Unlock::new(vec![], vec![], vec![ci_identity()], true),
+            seed => Unlock::new(vec![agent(seed)], vec![], vec![], false),
+        };
         let mut prompt = NoPrompt;
         let mut sops = LazySops::ready(super::sops());
         let mut ctx = Ctx {

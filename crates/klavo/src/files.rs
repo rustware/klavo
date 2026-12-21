@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::path::Path;
 
 use crate::Error;
-use crate::config::{CreationRule, Klavo, SopsYaml};
+use crate::config::{CreationRule, Klavo, Readers, SopsYaml};
 use crate::git::Git;
 use crate::sops::format::{Error as FormatError, Format, Metadata, Rules};
 use crate::term;
@@ -83,9 +83,10 @@ pub struct SecretFile {
     pub path: String,
     /// The format sops picks for the file's name.
     pub format: Format,
+    /// The file's group; `None` for a personal file and outside Klavo.
     pub group: Option<String>,
-    /// In a personal group: the member the file belongs to, the only one
-    /// it is encrypted for.
+    /// For a file in a personal folder: the person or machine it belongs
+    /// to, the only one it is encrypted for.
     pub owner: Option<String>,
     /// The age recipients the file is encrypted for (empty if unreadable).
     pub recipients: Vec<String>,
@@ -93,12 +94,27 @@ pub struct SecretFile {
 }
 
 impl SecretFile {
+    /// Whether the file is Klavo's: in a group, or in a personal folder.
+    pub fn managed(&self) -> bool {
+        self.group.is_some() || self.owner.is_some()
+    }
+
+    /// The file's group, or `<owner> (personal)`, for lists that name
+    /// groups. `None` outside Klavo.
+    pub fn label(&self) -> Option<String> {
+        match (&self.group, &self.owner) {
+            (Some(g), _) => Some(g.clone()),
+            (None, Some(o)) => Some(crate::config::personal_label(o)),
+            (None, None) => None,
+        }
+    }
+
     /// Whether the file needs `klavo sync` or a person's attention.
     /// A file in a group that also uses KMS or PGP keys counts: Klavo
     /// can't keep its recipients in line with the group.
     pub fn needs_attention(&self) -> bool {
         self.state.needs_attention()
-            || (matches!(self.state, FileState::NonAge { .. }) && self.group.is_some())
+            || (matches!(self.state, FileState::NonAge { .. }) && self.managed())
     }
 }
 
@@ -125,11 +141,12 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
     let mut out = Vec::new();
     for path in ws.files()? {
         let readers = klavo.readers(&path);
-        let group = readers.as_ref().map(|r| r.group.clone());
-        let owner = readers.and_then(|r| r.owner);
+        let group = readers.as_ref().and_then(|r| r.group.clone());
+        let owner = readers.as_ref().and_then(|r| r.owner.clone());
+        let managed = readers.is_some();
         let format = Format::from_path(Path::new(&path));
         if ws.through_link(&path)? {
-            if group.is_some() {
+            if managed {
                 out.push(SecretFile {
                     path,
                     format,
@@ -159,7 +176,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
                     if source.kind() == std::io::ErrorKind::InvalidData =>
                 {
                     let reason = reason_of(format, &FormatError::Unsupported("not text".into()));
-                    if group.is_none() {
+                    if !managed {
                         continue;
                     }
                     out.push(SecretFile {
@@ -178,10 +195,10 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
         let (recipients, state) = match Metadata::read(format, &text) {
             Ok(meta) => (
                 recipients_of(&meta),
-                classify(cfg, klavo, &former, &path, format, &group, &meta)?,
+                classify(cfg, klavo, &former, &path, format, readers.as_ref(), &meta)?,
             ),
-            // Outside every group, plain and broken files are not Klavo's business.
-            Err(_) if group.is_none() => continue,
+            // Outside Klavo's paths, plain and broken files are not its business.
+            Err(_) if !managed => continue,
             // Any file can be INI or binary to sops, such as a README next to
             // the secrets: without sops metadata it isn't a secret file.
             Err(_) if matches!(format, Format::Ini | Format::Binary) => continue,
@@ -211,7 +228,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
 fn refuse_aliases(ws: &Workspace, files: &mut [SecretFile]) -> Result<(), Error> {
     let mut ids = Vec::new();
     for (i, f) in files.iter().enumerate() {
-        if f.group.is_none() || matches!(f.state, FileState::Refused { .. }) {
+        if !f.managed() || matches!(f.state, FileState::Refused { .. }) {
             continue;
         }
         if let Some(id) = ws.file_id(&f.path)? {
@@ -262,8 +279,8 @@ pub(crate) fn state_of_text(
     let Ok(meta) = Metadata::read(format, text) else {
         return Ok(None);
     };
-    let group = klavo.group_for(path).map(|g| g.name.clone());
-    classify(cfg, klavo, former, path, format, &group, &meta).map(Some)
+    let readers = klavo.readers(path);
+    classify(cfg, klavo, former, path, format, readers.as_ref(), &meta).map(Some)
 }
 
 /// The age recipients a file is encrypted for, in file order.
@@ -292,6 +309,12 @@ fn cut(text: &str) -> String {
     term::clean(text).chars().take(REASON_LIMIT).collect()
 }
 
+/// Whether `rule` is the one Klavo generates for these readers: their
+/// group's, or the owner's personal rule.
+pub fn rule_is_theirs(rule: &CreationRule, readers: &Readers) -> bool {
+    rule.group == readers.group && rule.owner == readers.owner
+}
+
 /// `former`: age keys listed in an earlier committed `.sops.yaml`; a file
 /// still encrypted for them needs a sync, but they aren't unknown.
 fn classify(
@@ -300,7 +323,7 @@ fn classify(
     former: &[String],
     path: &str,
     format: Format,
-    group: &Option<String>,
+    readers: Option<&Readers>,
     meta: &Metadata,
 ) -> Result<FileState, Error> {
     if !meta.age_only() {
@@ -309,13 +332,13 @@ fn classify(
         });
     }
     let rule = cfg.rule_for(path)?;
-    let (Some(group), Some(rule)) = (group, rule) else {
+    let (Some(readers), Some(rule)) = (readers, rule) else {
         return Ok(match rule {
-            Some(r) if r.group.is_none() => FileState::NotManaged,
+            Some(r) if !r.managed() => FileState::NotManaged,
             _ => FileState::NoGroup,
         });
     };
-    if rule.group.as_ref() != Some(group) {
+    if !rule_is_theirs(rule, readers) {
         return Ok(FileState::NotManaged);
     }
 

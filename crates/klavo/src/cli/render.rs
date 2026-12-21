@@ -201,18 +201,14 @@ fn and_list(list: &[String]) -> String {
 
 /// Who can read a file that was just created.
 pub fn new_file_readers(f: &NewFile) -> String {
-    if f.personal {
-        return format!(
-            "{} alone (the personal group {})",
-            and_list(&f.members),
-            clean_line(&f.group)
-        );
+    match &f.group {
+        Some(g) => format!(
+            "the members of {}: {}",
+            clean_line(g),
+            and_list(&f.members)
+        ),
+        None => format!("{} alone (a personal folder)", and_list(&f.members)),
     }
-    format!(
-        "the members of {}: {}",
-        clean_line(&f.group),
-        and_list(&f.members)
-    )
 }
 
 /// The suggestion to encrypt only `data` and `stringData` after saving a
@@ -325,11 +321,11 @@ const STATE_ORDER: [&str; 10] = [
 fn file_line(f: &SecretFile) -> String {
     let mut line = format!("    {}", clean_line(&f.path));
     match (&f.group, &f.owner) {
-        (Some(g), Some(o)) => {
-            let _ = write!(line, "  ({}, {}'s)", clean_line(g), clean_line(o));
-        }
-        (Some(g), None) => {
+        (Some(g), _) => {
             let _ = write!(line, "  ({})", clean_line(g));
+        }
+        (None, Some(o)) => {
+            let _ = write!(line, "  ({}'s personal folder)", clean_line(o));
         }
         _ => {}
     }
@@ -388,15 +384,18 @@ pub fn status(s: &Status, you: &str) -> String {
             let paths: Vec<String> = g.paths.iter().map(|p| clean_line(p).into_owned()).collect();
             let _ = writeln!(out, "  {}: {}", clean_line(&g.name), paths.join(", "));
             let _ = writeln!(out, "    members: {}", names(g.members.iter()));
-            if g.is_personal() {
-                out.push_str(
-                    "    personal: each member's files are encrypted for that member alone\n",
-                );
-            }
             if s.kubernetes.contains(&g.name) {
                 out.push_str("    Kubernetes: only `data` and `stringData` are encrypted\n");
             }
         }
+    }
+    if !k.personal.is_empty() {
+        let paths: Vec<String> = k.personal.iter().map(|p| clean_line(p).into_owned()).collect();
+        let _ = writeln!(
+            out,
+            "Personal folders: {} (each person and machine reads only their own)",
+            paths.join(", ")
+        );
     }
     if s.files.is_empty() {
         out.push_str("Files: none yet; create one with `klavo edit <file>`\n");

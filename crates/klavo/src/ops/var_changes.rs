@@ -93,7 +93,7 @@ fn names_in(format: Format, text: &str) -> Option<Vec<String>> {
 fn names_now(ws: &Workspace, scanned: &[SecretFile]) -> Names {
     let mut out = Names::new();
     for f in scanned {
-        let Some(group) = &f.group else { continue };
+        let Some(group) = f.label() else { continue };
         if !read_by_run(&f.state) {
             continue;
         }
@@ -113,7 +113,7 @@ fn names_at(git: &Git, cfg: &SopsYaml, commit: &str) -> Result<Names, Error> {
     let klavo = cfg.klavo().ok_or(Error::NoKlavoSection)?;
     let mut out = Names::new();
     for f in git.files_at(commit)? {
-        let Some(group) = klavo.group_for(&f.path) else {
+        let Some(group) = klavo.readers(&f.path).map(|r| r.label()) else {
             continue;
         };
         let format = Format::from_path(Path::new(&f.path));
@@ -132,7 +132,7 @@ fn names_at(git: &Git, cfg: &SopsYaml, commit: &str) -> Result<Names, Error> {
             continue;
         }
         if let Some(names) = names_in(format, &text) {
-            out.entry(group.name.clone()).or_default().extend(names);
+            out.entry(group).or_default().extend(names);
         }
     }
     Ok(out)

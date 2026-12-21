@@ -69,16 +69,31 @@ fn scan_with(ws: &Workspace, klavo: &Klavo) -> Result<Vec<SecretFile>, Error> {
 /// with it: one encrypted for non-age keys. Sops files in any format,
 /// INI and binary included, are re-keyed by `sync`.
 fn check_foreign(ws: &Workspace, klavo: &Klavo, group: &str) -> Result<(), Error> {
+    let refuse = |file, why| Error::NonAgeInGroup {
+        group: group.to_string(),
+        file,
+        why,
+    };
+    check_foreign_in(ws, klavo, |f| f.group.as_deref() == Some(group), refuse)
+}
+
+/// [`check_foreign`] for the files `mine` picks, refused with `refuse`
+/// (the file, and why).
+fn check_foreign_in(
+    ws: &Workspace,
+    klavo: &Klavo,
+    mine: impl Fn(&SecretFile) -> bool,
+    refuse: impl Fn(String, &'static str) -> Error,
+) -> Result<(), Error> {
     for f in scan_with(ws, klavo)? {
-        if f.group.as_deref() != Some(group) {
+        if !mine(&f) {
             continue;
         }
         if let FileState::NonAge { unchecked_syntax } = f.state {
-            return Err(Error::NonAgeInGroup {
-                group: group.to_string(),
-                file: clean_line(&f.path).into_owned(),
-                why: crate::files::non_age_reason(unchecked_syntax),
-            });
+            return Err(refuse(
+                clean_line(&f.path).into_owned(),
+                crate::files::non_age_reason(unchecked_syntax),
+            ));
         }
     }
     Ok(())
@@ -130,7 +145,10 @@ pub fn remove(ctx: &mut Ctx, name: &str, no_commit: bool) -> Result<Removed, Err
         let groups = klavo.remove_member(name)?;
         could_read = files
             .into_iter()
-            .filter(|f| f.group.as_ref().is_some_and(|g| groups.contains(g)))
+            .filter(|f| {
+                f.group.as_ref().is_some_and(|g| groups.contains(g))
+                    || f.owner.as_deref() == Some(name)
+            })
             .filter(|f| age.as_ref().is_some_and(|a| f.recipients.contains(a)))
             .map(|f| clean_line(&f.path).into_owned())
             .collect();
@@ -244,11 +262,6 @@ pub fn group_add(
             |k| k.groups.push(group.clone()),
         )?;
         check_foreign(ws, klavo, name)?;
-        let personal = if group.is_personal() {
-            ", each with their own files"
-        } else {
-            ""
-        };
         let only = if kubernetes {
             rules.push(GroupRules {
                 group: name.into(),
@@ -259,7 +272,7 @@ pub fn group_add(
             String::new()
         };
         Ok(format!(
-            "added the group {name} with {}{personal}{only}",
+            "added the group {name} with {}{only}",
             members.join(", ")
         ))
     })
@@ -447,4 +460,50 @@ pub fn machine_add(
         }),
         Err(e) => Err(e),
     }
+}
+
+/// Sets where personal files go (`patterns`), or turns personal folders off
+/// (`None`), which is refused while they hold files.
+pub fn personal(
+    ctx: &mut Ctx,
+    patterns: Option<&[String]>,
+    no_commit: bool,
+) -> Result<Changed, Error> {
+    let ws = ctx.ws;
+    let m = meta(
+        "personal",
+        if patterns.is_some() { "folders" } else { "off" }.into(),
+        match patterns {
+            Some(_) => "Set where personal files go".into(),
+            None => "Turn personal folders off".into(),
+        },
+        no_commit,
+    );
+    change_config(ctx, m, |klavo| match patterns {
+        Some(patterns) => {
+            klavo.set_personal(patterns.to_vec())?;
+            check_foreign_in(
+                ws,
+                klavo,
+                |f| f.owner.is_some(),
+                |file, why| Error::NonAgePersonal { file, why },
+            )?;
+            Ok(format!(
+                "personal files now go in {}: each person and machine reads only their own",
+                patterns.join(", ")
+            ))
+        }
+        None => {
+            let files: Vec<String> = scan_with(ws, klavo)?
+                .into_iter()
+                .filter(|f| f.owner.is_some())
+                .map(|f| clean_line(&f.path).into_owned())
+                .collect();
+            if !files.is_empty() {
+                return Err(Error::PersonalHasFiles { files });
+            }
+            klavo.set_personal(Vec::new())?;
+            Ok("turned personal folders off".into())
+        }
+    })
 }

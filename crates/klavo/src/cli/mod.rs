@@ -121,6 +121,22 @@ pub(crate) enum Cmd {
         #[command(subcommand)]
         command: GroupCmd,
     },
+    /// Set where personal files go: each person and machine reads only their own
+    #[command(group(
+        clap::ArgGroup::new("what")
+            .args(["globs", "off"])
+            .required(true)
+    ))]
+    Personal {
+        /// Patterns with `{name}` where each person's or machine's name goes, such as `secrets/personal/{name}/**`
+        #[arg(value_name = "GLOB")]
+        globs: Vec<String>,
+        /// Turn personal folders off (refused while they hold files)
+        #[arg(long)]
+        off: bool,
+        #[command(flatten)]
+        commit: NoCommit,
+    },
     /// Add a machine, such as CI
     Machine {
         #[command(subcommand)]
@@ -173,7 +189,7 @@ pub(crate) enum GroupCmd {
     /// Create a group covering the given patterns
     Add {
         name: String,
-        /// Patterns relative to the directory that holds .sops.yaml, such as `secrets/staging/**`; `{name}` in them, as in `secrets/{name}/**`, makes a personal group
+        /// Patterns relative to the directory that holds .sops.yaml, such as `secrets/staging/**`
         #[arg(required = true, value_name = "GLOB")]
         globs: Vec<String>,
         /// A first member (repeatable); the default is you
@@ -457,6 +473,11 @@ pub(crate) fn dispatch(
             commit.no_commit,
         )?)),
         Cmd::Group { command } => group(ctx, command)?,
+        Cmd::Personal { globs, off, commit } => finish(render::changed(&ops::personal(
+            ctx,
+            (!off).then_some(globs.as_slice()),
+            commit.no_commit,
+        )?)),
         Cmd::Machine {
             command:
                 MachineCmd::Add {

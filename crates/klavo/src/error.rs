@@ -117,21 +117,28 @@ pub enum Error {
         "the path pattern `{glob}` can't be used: {reason}. Fix the pattern, then run the command again"
     )]
     BadGlob { glob: String, reason: String },
-    /// A group with patterns both with and without `{name}`.
+    /// A personal pattern that could claim the same file as another
+    /// pattern.
     #[error(
-        "the group {group} has patterns with `{{name}}` and patterns without it: in a personal group every pattern holds `{{name}}`, so put shared files in another group, then run the command again"
+        "the personal pattern `{pattern}` overlaps {with}, whatever name `{{name}}` stands for: change it with `klavo personal <pattern>`, or the group's with `klavo group edit`, then run the command again"
     )]
-    MixedPersonal { group: String },
-    /// A path in a personal group's patterns, for a name that isn't one of
-    /// the group's members.
+    PersonalOverlap { pattern: String, with: String },
+    /// A path in a personal folder for a name nobody has.
     #[error(
-        "`{path}` is where {name}'s files in the personal group {group} go, but {name} isn't a member of {group}: add them with `klavo grant {name} {group}`, or use your own folder"
+        "`{path}` would be in {name}'s personal folder, but nobody named {name} is in .sops.yaml: check the name (`klavo status` lists everyone), or add them first with `klavo onboard`, `klavo add` or `klavo machine add`"
     )]
-    NotAnOwner {
-        path: String,
-        group: String,
-        name: String,
-    },
+    NoSuchOwner { path: String, name: String },
+    /// Turning personal folders off while some hold files.
+    #[error(
+        "personal folders still hold files ({}): move or delete these files first, then run the command again",
+        files.join(", ")
+    )]
+    PersonalHasFiles { files: Vec<String> },
+    /// A personal file that isn't encrypted for its owner alone.
+    #[error(
+        "`{path}` is in {owner}'s personal folder but isn't encrypted for {owner} alone yet: someone who can read it needs to run `klavo sync` first"
+    )]
+    NotInSyncPersonal { path: String, owner: String },
     /// `--no-kubernetes` on a group whose rules aren't the Kubernetes ones.
     #[error(
         "the group {group} doesn't encrypt only `data` and `stringData`, so there is nothing for --no-kubernetes to undo: check its rules with `klavo status`"
@@ -210,6 +217,11 @@ pub enum Error {
         file: String,
         why: &'static str,
     },
+    /// A personal folder holds a file encrypted for non-age keys.
+    #[error(
+        "`{file}` {why}, so Klavo can't manage it in a personal folder: move it out, or set other patterns with `klavo personal <pattern>`, then run the command again"
+    )]
+    NonAgePersonal { file: String, why: &'static str },
     /// Removing a group would leave its files with their old recipients.
     #[error(
         "the group {group} still has files ({}): move or delete these files first, or give another group their paths, then run the command again",
