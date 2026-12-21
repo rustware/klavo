@@ -345,7 +345,13 @@ fn edit_round_trip() {
 
     let changed = editing.plain.replace("abc123", "zzz999");
     let out = fx.with(|ctx| ops::save(ctx, &editing, &changed)).unwrap();
-    assert_eq!(out, SaveOutcome::Saved { plain: vec![] });
+    assert_eq!(
+        out,
+        SaveOutcome::Saved {
+            plain: vec![],
+            kubernetes_hint: None
+        }
+    );
 
     let after = enc_strings(&fx.read("secrets/staging/app.yaml"));
     assert_eq!(before.len(), after.len());
@@ -571,6 +577,7 @@ fn created(plain: &[&str]) -> SaveOutcome {
     SaveOutcome::Created {
         file: staging_readers(),
         plain: plain.iter().map(|k| k.to_string()).collect(),
+        kubernetes_hint: None,
     }
 }
 
@@ -578,6 +585,7 @@ fn staging_readers() -> NewFile {
     NewFile {
         group: "staging".into(),
         members: vec!["ana".into(), "ci".into()],
+        personal: false,
     }
 }
 
@@ -588,11 +596,13 @@ fn set_on_a_new_file_says_who_reads_it() {
     let first = fx
         .with(|ctx| ops::set(ctx, path, "k", Zeroizing::new("v".into())))
         .unwrap();
-    assert_eq!(first, (Some(staging_readers()), vec![]));
+    assert_eq!(first.created, Some(staging_readers()));
+    assert!(first.plain.is_empty());
     let second = fx
         .with(|ctx| ops::set(ctx, path, "k", Zeroizing::new("w".into())))
         .unwrap();
-    assert_eq!(second, (None, vec![]));
+    assert_eq!(second.created, None);
+    assert!(second.plain.is_empty());
 }
 
 #[test]
@@ -906,7 +916,13 @@ fn edit_saves_ini_through_sops() {
     assert!(editing.plain.contains("A = 1"), "the INI text");
     let changed = editing.plain.replace("A = 1", "A = 2");
     let out = fx.with(|ctx| ops::save(ctx, &editing, &changed)).unwrap();
-    assert_eq!(out, SaveOutcome::Saved { plain: vec![] });
+    assert_eq!(
+        out,
+        SaveOutcome::Saved {
+            plain: vec![],
+            kubernetes_hint: None
+        }
+    );
     let plain = fx.plain(path, Format::Ini, &fx.ci_id);
     assert!(plain.contains("A = 2"), "the saved INI text");
     assert!(plain.contains("password = hunter2"), "the saved INI text");
@@ -1254,6 +1270,7 @@ fn edit_to(fx: &Fx, path: &str, text: &str) -> SaveOutcome {
 fn saved(plain: &[&str]) -> SaveOutcome {
     SaveOutcome::Saved {
         plain: plain.iter().map(|k| k.to_string()).collect(),
+        kubernetes_hint: None,
     }
 }
 

@@ -173,21 +173,39 @@ pub(crate) enum GroupCmd {
     /// Create a group covering the given patterns
     Add {
         name: String,
-        /// Patterns relative to the directory that holds .sops.yaml, such as `secrets/staging/**`
+        /// Patterns relative to the directory that holds .sops.yaml, such as `secrets/staging/**`; `{name}` in them, as in `secrets/{name}/**`, makes a personal group
         #[arg(required = true, value_name = "GLOB")]
         globs: Vec<String>,
         /// A first member (repeatable); the default is you
         #[arg(short = 'm', long = "member", value_name = "NAME")]
         members: Vec<String>,
+        /// Encrypt only `data` and `stringData`, for Kubernetes Secrets
+        #[arg(long)]
+        kubernetes: bool,
         #[command(flatten)]
         commit: NoCommit,
     },
-    /// Replace a group's patterns
+    /// Replace a group's patterns, or change what its rules encrypt
+    #[command(
+        override_usage = "klavo group edit <NAME> [GLOB]... [--kubernetes | --no-kubernetes] [--no-commit]"
+    )]
+    #[command(group(
+        clap::ArgGroup::new("change")
+            .args(["globs", "kubernetes", "no_kubernetes"])
+            .multiple(true)
+            .required(true)
+    ))]
     Edit {
         name: String,
         /// The new patterns, relative to the directory that holds .sops.yaml
-        #[arg(required = true, value_name = "GLOB")]
+        #[arg(value_name = "GLOB")]
         globs: Vec<String>,
+        /// Encrypt only `data` and `stringData`, for Kubernetes Secrets
+        #[arg(long, conflicts_with = "no_kubernetes")]
+        kubernetes: bool,
+        /// Encrypt every value again, as sops does by default
+        #[arg(long)]
+        no_kubernetes: bool,
         #[command(flatten)]
         commit: NoCommit,
     },
@@ -489,17 +507,26 @@ pub(crate) fn dispatch(
         Cmd::Edit { file } => {
             let path = repo_path(ctx.ws, cwd, &file)?;
             match editor::edit(ctx, &path, interactive)? {
-                SaveOutcome::Saved { plain } => {
+                SaveOutcome::Saved {
+                    plain,
+                    kubernetes_hint,
+                } => {
                     println!("Saved `{}`, with a new data key.", clean_line(&path));
                     print!("{}", render::plain_keys_line(&plain));
+                    print!("{}", render::kubernetes_hint(kubernetes_hint.as_deref()));
                 }
-                SaveOutcome::Created { file, plain } => {
+                SaveOutcome::Created {
+                    file,
+                    plain,
+                    kubernetes_hint,
+                } => {
                     println!(
                         "Created `{}`, encrypted for {}.",
                         clean_line(&path),
                         render::new_file_readers(&file)
                     );
                     print!("{}", render::plain_keys_line(&plain));
+                    print!("{}", render::kubernetes_hint(kubernetes_hint.as_deref()));
                 }
                 SaveOutcome::Unchanged => println!("No changes: nothing was written."),
             }
@@ -539,13 +566,23 @@ fn group(ctx: &mut Ctx, command: GroupCmd) -> Result<i32, Error> {
             name,
             globs,
             members,
+            kubernetes,
             commit,
-        } => ops::group_add(ctx, &name, &globs, &members, commit.no_commit)?,
+        } => ops::group_add(ctx, &name, &globs, &members, kubernetes, commit.no_commit)?,
         GroupCmd::Edit {
             name,
             globs,
+            kubernetes,
+            no_kubernetes,
             commit,
-        } => ops::group_edit(ctx, &name, &globs, commit.no_commit)?,
+        } => {
+            let rules = match (kubernetes, no_kubernetes) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            };
+            ops::group_edit(ctx, &name, &globs, rules, commit.no_commit)?
+        }
         GroupCmd::Remove { name, commit } => ops::group_remove(ctx, &name, commit.no_commit)?,
     };
     Ok(finish(render::changed(&changed)))
@@ -812,7 +849,11 @@ pub(crate) fn set_value(
     value: Zeroizing<String>,
 ) -> Result<i32, Error> {
     let path = repo_path(ctx.ws, cwd, file)?;
-    let (created, plain) = ops::set(ctx, &path, name, value)?;
+    let ops::SetOutcome {
+        created,
+        plain,
+        kubernetes_hint,
+    } = ops::set(ctx, &path, name, value)?;
     match created {
         Some(f) => println!(
             "Set {} in `{}`, a new file encrypted for {}.",
@@ -827,6 +868,7 @@ pub(crate) fn set_value(
         ),
     }
     print!("{}", render::plain_keys_line(&plain));
+    print!("{}", render::kubernetes_hint(kubernetes_hint.as_deref()));
     Ok(0)
 }
 

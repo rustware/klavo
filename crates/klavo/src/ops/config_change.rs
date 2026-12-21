@@ -2,7 +2,7 @@
 
 use super::Ctx;
 use crate::Error;
-use crate::config::Klavo;
+use crate::config::{GroupRules, Klavo};
 use crate::git::{Change, Git, Published};
 
 /// What a change is called in git.
@@ -118,10 +118,21 @@ pub fn change_config(
     meta: ChangeMeta,
     f: impl FnOnce(&mut Klavo) -> Result<String, Error>,
 ) -> Result<Changed, Error> {
+    change_config_rules(ctx, meta, |klavo, _| f(klavo))
+}
+
+/// [`change_config`], where `f` may also give groups new encryption
+/// selectors, which all their generated rules take.
+pub(crate) fn change_config_rules(
+    ctx: &mut Ctx,
+    meta: ChangeMeta,
+    f: impl FnOnce(&mut Klavo, &mut Vec<GroupRules>) -> Result<String, Error>,
+) -> Result<Changed, Error> {
     let sops = ctx.ws.load()?.ok_or(Error::NoSopsYaml)?;
     let mut klavo = sops.klavo().cloned().ok_or(Error::NoKlavoSection)?;
     ensure_clean(ctx, &[SOPS_YAML.to_string()], meta.no_commit)?;
-    let summary = f(&mut klavo)?;
-    let text = sops.with_klavo(&klavo)?;
+    let mut rules = Vec::new();
+    let summary = f(&mut klavo, &mut rules)?;
+    let text = sops.with_klavo_rules(&klavo, &rules)?;
     write_and_publish(ctx, meta, vec![(SOPS_YAML.to_string(), text)], summary)
 }

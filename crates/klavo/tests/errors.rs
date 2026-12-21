@@ -55,7 +55,15 @@ fn every_error() -> Vec<Error> {
             glob: s("/secrets/**"),
             reason: s("it's empty"),
         },
-        Error::UnsupportedVersion { found: 2 },
+        Error::MixedPersonal { group: s("certs") },
+        Error::NotAnOwner {
+            path: s("secrets/certs/bob/cert.pem"),
+            group: s("certs"),
+            name: s("bob"),
+        },
+        Error::NotKubernetes { group: s("deploy") },
+        Error::AlreadyKubernetes { group: s("deploy") },
+        Error::UnsupportedVersion { found: 3 },
         Error::BadName { name: s("Ana") },
         Error::DuplicateName { name: s("ana") },
         Error::DuplicateKey {

@@ -84,6 +84,9 @@ pub struct SecretFile {
     /// The format sops picks for the file's name.
     pub format: Format,
     pub group: Option<String>,
+    /// In a personal group: the member the file belongs to, the only one
+    /// it is encrypted for.
+    pub owner: Option<String>,
     /// The age recipients the file is encrypted for (empty if unreadable).
     pub recipients: Vec<String>,
     pub state: FileState,
@@ -121,7 +124,9 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
         .collect();
     let mut out = Vec::new();
     for path in ws.files()? {
-        let group = klavo.group_for(&path).map(|g| g.name.clone());
+        let readers = klavo.readers(&path);
+        let group = readers.as_ref().map(|r| r.group.clone());
+        let owner = readers.and_then(|r| r.owner);
         let format = Format::from_path(Path::new(&path));
         if ws.through_link(&path)? {
             if group.is_some() {
@@ -129,6 +134,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
                     path,
                     format,
                     group,
+                    owner,
                     recipients: Vec::new(),
                     state: FileState::Refused {
                         reason: LINKED.to_string(),
@@ -160,6 +166,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
                         path,
                         format,
                         group,
+                        owner,
                         recipients: Vec::new(),
                         state: FileState::Unreadable { reason },
                     });
@@ -190,6 +197,7 @@ pub fn scan(ws: &Workspace, cfg: &SopsYaml) -> Result<Vec<SecretFile>, Error> {
             path,
             format,
             group,
+            owner,
             recipients,
             state,
         });
@@ -326,7 +334,7 @@ fn classify(
     if !unknown.is_empty() {
         return Ok(FileState::UnknownRecipients { keys: unknown });
     }
-    let want = klavo.recipients(group);
+    let want = klavo.recipients_for(path);
     let same_recipients =
         have.iter().all(|k| want.contains(k)) && want.iter().all(|k| have.contains(k));
     // sops keeps no rules in a file it stores whole, so there is nothing to compare.

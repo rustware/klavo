@@ -6,6 +6,7 @@ pub mod child;
 pub mod corpus;
 pub mod fake_agent;
 pub mod http;
+pub mod people;
 pub mod repo;
 pub mod secrets;
 pub mod sops;

@@ -1,6 +1,8 @@
 //! The `klavo:` section of `.sops.yaml`: people, machines and groups.
 
-use super::glob::{glob_to_regex, globs_overlap};
+use super::glob::{
+    any_member, check_pattern, for_member, glob_to_regex, globs_overlap, is_personal,
+};
 use crate::{Error, suggest};
 use std::str::FromStr;
 
@@ -110,21 +112,85 @@ pub(crate) fn check_ssh(name: &str, ssh: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Who reads a file in a group: the whole group, or, in a personal group,
+/// the member whose folder it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Readers {
+    pub group: String,
+    /// Member names, in member order.
+    pub members: Vec<String>,
+    /// In a personal group: the member the file belongs to.
+    pub owner: Option<String>,
+}
+
 impl Group {
-    fn regexes(&self) -> Vec<regex::Regex> {
-        self.paths
-            .iter()
-            .filter_map(|p| glob_to_regex(p).ok())
+    /// Whether its patterns hold `{name}`: each member's files are then
+    /// encrypted for that member alone.
+    pub fn is_personal(&self) -> bool {
+        self.paths.iter().any(|p| is_personal(p))
+    }
+
+    fn matches_globs<'a>(globs: impl Iterator<Item = String> + 'a, path: &str) -> bool {
+        globs
+            .filter_map(|g| glob_to_regex(&g).ok())
             .filter_map(|r| regex::Regex::new(&r).ok())
-            .collect()
+            .any(|r| r.is_match(path))
+    }
+
+    /// The member whose own patterns match `path`, in a personal group.
+    pub fn owner(&self, path: &str) -> Option<&str> {
+        if !self.is_personal() {
+            return None;
+        }
+        self.members
+            .iter()
+            .find(|m| Group::matches_globs(self.paths.iter().map(|p| for_member(p, m)), path))
+            .map(String::as_str)
+    }
+
+    /// Whether the patterns of a personal group would match `path` for
+    /// some name, member or not. Returns that name.
+    pub fn any_owner(&self, path: &str) -> Option<String> {
+        if !self.is_personal() {
+            return None;
+        }
+        self.paths.iter().find_map(|p| {
+            // A marker that globs and regexes read literally stands in for
+            // `{name}`, then becomes a capture of any valid name.
+            let marker = "klavonamemarker";
+            let regex = glob_to_regex(&for_member(p, marker)).ok()?;
+            let regex = regex.replace(marker, "([a-z][a-z0-9_-]{0,31})");
+            let found = regex::Regex::new(&regex).ok()?.captures(path)?;
+            Some(found.get(1)?.as_str().to_string())
+        })
     }
 
     fn matches(&self, path: &str) -> bool {
-        self.regexes().iter().any(|r| r.is_match(path))
+        if self.is_personal() {
+            self.owner(path).is_some()
+        } else {
+            Group::matches_globs(self.paths.iter().cloned(), path)
+        }
     }
 }
 
+/// The newest version of the `klavo:` section this Klavo reads and writes.
+pub const LATEST_VERSION: u32 = 2;
+
 impl Klavo {
+    /// The version the section is written with: 2 when a group is
+    /// personal, else 1. Klavo 0.1 reads only version 1, and refuses a
+    /// newer one with a message that says to update Klavo, so it never
+    /// changes personal groups it doesn't understand; repositories that
+    /// don't use them stay readable by it.
+    pub fn needed_version(&self) -> u32 {
+        if self.groups.iter().any(Group::is_personal) {
+            2
+        } else {
+            1
+        }
+    }
+
     /// An empty section, version 1.
     pub fn new() -> Klavo {
         Klavo {
@@ -195,7 +261,7 @@ impl Klavo {
     /// Everything [`Klavo::validate`] checks but whether groups' paths
     /// overlap.
     pub(crate) fn validate_entries(&self) -> Result<(), Error> {
-        if self.version != 1 {
+        if !(1..=LATEST_VERSION).contains(&self.version) {
             return Err(Error::UnsupportedVersion {
                 found: self.version,
             });
@@ -260,7 +326,12 @@ impl Klavo {
                 });
             }
             for p in &g.paths {
-                glob_to_regex(p)?;
+                check_pattern(p)?;
+            }
+            if g.is_personal() && !g.paths.iter().all(|p| is_personal(p)) {
+                return Err(Error::MixedPersonal {
+                    group: g.name.clone(),
+                });
             }
             for (i, m) in g.members.iter().enumerate() {
                 if !self.is_member_name(m) {
@@ -283,9 +354,10 @@ impl Klavo {
         for (i, a) in self.groups.iter().enumerate() {
             for b in &self.groups[i + 1..] {
                 let mut hit = false;
+                // A personal group's patterns cover every member's files.
                 for p in &a.paths {
                     for q in &b.paths {
-                        hit = hit || globs_overlap(p, q)?;
+                        hit = hit || globs_overlap(&any_member(p), &any_member(q))?;
                     }
                 }
                 if hit {
@@ -459,7 +531,79 @@ impl Klavo {
             .collect()
     }
 
-    /// The age keys of a group's members, in member order.
+    /// The globs of a group's generated rules, each with the age keys it
+    /// encrypts for: one per pattern, or in a personal group one per
+    /// member and pattern, for that member alone.
+    pub fn rule_paths(&self, g: &Group) -> Vec<(String, Vec<String>)> {
+        if !g.is_personal() {
+            let ages = self.recipients(&g.name);
+            return g.paths.iter().map(|p| (p.clone(), ages.clone())).collect();
+        }
+        let mut out = Vec::new();
+        for m in &g.members {
+            let ages: Vec<String> = self.age_of(m).map(str::to_string).into_iter().collect();
+            for p in &g.paths {
+                out.push((for_member(p, m), ages.clone()));
+            }
+        }
+        out
+    }
+
+    /// Who reads the file at a `/`-separated, repository-relative path:
+    /// its group's members, or in a personal group its owner alone.
+    pub fn readers(&self, path: &str) -> Option<Readers> {
+        let g = self.group_for(path)?;
+        let owner = g.owner(path).map(str::to_string);
+        let members = match &owner {
+            Some(o) => vec![o.clone()],
+            None => g.members.clone(),
+        };
+        Some(Readers {
+            group: g.name.clone(),
+            members,
+            owner,
+        })
+    }
+
+    /// The age keys a file must be encrypted for, in member order: see
+    /// [`Klavo::readers`]. Empty outside every group.
+    pub fn recipients_for(&self, path: &str) -> Vec<String> {
+        self.readers(path)
+            .map(|r| {
+                r.members
+                    .iter()
+                    .filter_map(|m| self.age_of(m).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The readers of `path` who are people and whose entry has no salt or
+    /// no valid proof, in member order.
+    pub fn unproven_for(&self, path: &str) -> Vec<String> {
+        let Some(r) = self.readers(path) else {
+            return Vec::new();
+        };
+        r.members
+            .into_iter()
+            .filter(|m| self.people.iter().any(|p| &p.name == m && !p.proven()))
+            .collect()
+    }
+
+    /// A personal group whose patterns would cover `path` for a name that
+    /// isn't one of its members: the group and the name.
+    pub fn unowned(&self, path: &str) -> Option<(String, String)> {
+        if self.group_for(path).is_some() {
+            return None;
+        }
+        self.groups
+            .iter()
+            .find_map(|g| g.any_owner(path).map(|n| (g.name.clone(), n)))
+    }
+
+    /// The age keys of a group's members, in member order. In a personal
+    /// group, each file is encrypted for only one of them: use
+    /// [`Klavo::recipients_for`] for a file.
     pub fn recipients(&self, group: &str) -> Vec<String> {
         self.groups
             .iter()

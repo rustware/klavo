@@ -117,9 +117,34 @@ pub enum Error {
         "the path pattern `{glob}` can't be used: {reason}. Fix the pattern, then run the command again"
     )]
     BadGlob { glob: String, reason: String },
+    /// A group with patterns both with and without `{name}`.
+    #[error(
+        "the group {group} has patterns with `{{name}}` and patterns without it: in a personal group every pattern holds `{{name}}`, so put shared files in another group, then run the command again"
+    )]
+    MixedPersonal { group: String },
+    /// A path in a personal group's patterns, for a name that isn't one of
+    /// the group's members.
+    #[error(
+        "`{path}` is where {name}'s files in the personal group {group} go, but {name} isn't a member of {group}: add them with `klavo grant {name} {group}`, or use your own folder"
+    )]
+    NotAnOwner {
+        path: String,
+        group: String,
+        name: String,
+    },
+    /// `--no-kubernetes` on a group whose rules aren't the Kubernetes ones.
+    #[error(
+        "the group {group} doesn't encrypt only `data` and `stringData`, so there is nothing for --no-kubernetes to undo: check its rules with `klavo status`"
+    )]
+    NotKubernetes { group: String },
+    /// `--kubernetes` on a group whose rules already are the Kubernetes ones.
+    #[error(
+        "the group {group} already encrypts only `data` and `stringData`, so nothing changes: run `klavo sync` if its files still need re-encrypting"
+    )]
+    AlreadyKubernetes { group: String },
     /// The `klavo:` section is from a newer Klavo.
     #[error(
-        "the klavo section of .sops.yaml is version {found}; this Klavo understands version 1, so update Klavo"
+        "the klavo section of .sops.yaml is version {found}; this Klavo understands versions 1 and 2, so update Klavo"
     )]
     UnsupportedVersion { found: u32 },
     /// A name with characters Klavo doesn't allow.

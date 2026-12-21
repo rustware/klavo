@@ -256,19 +256,30 @@ fn klavo_section(node: &Node, overlaps: bool) -> Result<Klavo, Error> {
     Ok(k)
 }
 
-/// The rules Klavo generates for its groups: one per group path, in order.
+/// New encryption selectors for every generated rule of a group, such as
+/// [`Rules::kubernetes`]. Each rule keeps its `mac_only_encrypted`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupRules {
+    pub group: String,
+    pub selectors: Rules,
+}
+
+/// The rules Klavo generates for its groups: one per group path (and, in a
+/// personal group, per member), in order.
 pub fn generated_rules(klavo: &Klavo) -> Vec<CreationRule> {
-    generated_keeping(klavo, None, &[])
+    generated_keeping(klavo, None, &[], &[])
 }
 
 /// [`generated_rules`], where a group that is in `before` (the `klavo:`
 /// section as it is now) keeps the encryption selectors and
 /// `mac_only_encrypted` of its tagged rule in `current` for the same path,
-/// or of its first tagged rule for a path that is new.
+/// or of its first tagged rule for a path that is new. A group in `set`
+/// takes the selectors given there instead.
 fn generated_keeping(
     klavo: &Klavo,
     before: Option<&Klavo>,
     current: &[CreationRule],
+    set: &[GroupRules],
 ) -> Vec<CreationRule> {
     let mut out = Vec::new();
     for g in &klavo.groups {
@@ -277,8 +288,9 @@ fn generated_keeping(
             .iter()
             .filter(|r| existed && r.group.as_deref() == Some(g.name.as_str()))
             .collect();
-        for p in &g.paths {
-            let path_regex = glob_to_regex(p).ok();
+        let selectors = set.iter().find(|s| s.group == g.name).map(|s| &s.selectors);
+        for (glob, age) in klavo.rule_paths(g) {
+            let path_regex = glob_to_regex(&glob).ok();
             let kept = tagged
                 .iter()
                 .find(|r| r.path_regex == path_regex)
@@ -287,9 +299,12 @@ fn generated_keeping(
                 .unwrap_or_default();
             out.push(CreationRule {
                 path_regex,
-                age: klavo.recipients(&g.name),
+                age,
                 other_keys: false,
-                rules: kept,
+                rules: match selectors {
+                    Some(s) => kept.with_selectors(s),
+                    None => kept,
+                },
                 group: Some(g.name.clone()),
             });
         }
@@ -369,6 +384,15 @@ impl SopsYaml {
 
     pub fn rules(&self) -> &[CreationRule] {
         &self.rules
+    }
+
+    /// The encryption rules of a group's first generated rule, as written
+    /// (no selector means sops's default). `None` when it has none.
+    pub fn group_rules(&self, group: &str) -> Option<&Rules> {
+        self.rules
+            .iter()
+            .find(|r| r.group.as_deref() == Some(group))
+            .map(|r| &r.rules)
     }
 
     /// The rule sops would use for a `/`-separated path relative to the
@@ -492,8 +516,23 @@ impl SopsYaml {
     /// to match, changing no other line. The result is parsed again and
     /// checked before it's returned.
     pub fn with_klavo(&self, klavo: &Klavo) -> Result<String, Error> {
+        self.with_klavo_rules(klavo, &[])
+    }
+
+    /// [`SopsYaml::with_klavo`], where the groups in `set` get new
+    /// encryption selectors in all their generated rules.
+    pub fn with_klavo_rules(&self, klavo: &Klavo, set: &[GroupRules]) -> Result<String, Error> {
         klavo.validate()?;
-        let generated = generated_keeping(klavo, self.klavo.as_ref(), &self.rules);
+        let klavo = &Klavo {
+            version: klavo.needed_version(),
+            ..klavo.clone()
+        };
+        for s in set {
+            s.selectors
+                .validate()
+                .map_err(|e| check(format!("the rules for {} aren't valid ({e})", s.group)))?;
+        }
+        let generated = generated_keeping(klavo, self.klavo.as_ref(), &self.rules, set);
         let out = if self.is_blank() {
             let mut lines = klavo_lines(klavo);
             lines.push(String::new());

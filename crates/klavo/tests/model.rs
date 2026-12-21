@@ -308,13 +308,15 @@ fn failed_mutation_changes_nothing() {
 }
 
 #[test]
-fn version_2_refused() {
+fn version_3_refused() {
     let mut k = team();
-    k.version = 2;
+    k.version = 3;
     assert!(matches!(
         k.validate(),
-        Err(Error::UnsupportedVersion { found: 2 })
+        Err(Error::UnsupportedVersion { found: 3 })
     ));
+    k.version = 2;
+    k.validate().unwrap();
 }
 
 #[test]

@@ -22,7 +22,7 @@ pub use manage::{
 pub use onboard::{Onboarded, Onboarding, onboard, onboard_apply, onboard_plan};
 pub use status::{Status, status};
 pub use sync::{Access, FilePlan, MemberKind, RulesChange, SyncPlan, Synced, apply, plan};
-pub use values::{Editing, NewFile, SaveOutcome, open, save, set};
+pub use values::{Editing, NewFile, SaveOutcome, SetOutcome, open, save, set};
 pub use var_changes::{VarChange, VarChanges, var_changes};
 
 use crate::prompt::Prompt;

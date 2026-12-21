@@ -186,12 +186,16 @@ Approvals: 0.
 ## `klavo group`
 
 ```text
-klavo group add <name> <glob>… [-m <name>]… [--no-commit]
-klavo group edit <name> <glob>… [--no-commit]
+klavo group add <name> <glob>… [-m <name>]… [--kubernetes] [--no-commit]
+klavo group edit <name> [<glob>…] [--kubernetes | --no-kubernetes] [--no-commit]
 klavo group remove <name> [--no-commit]
 ```
 
-`add` creates a group covering the given patterns. Its first member is you, or the people and machines named with `-m` (`--member`, repeatable) instead. If Klavo can't tell who you are and you gave no `-m`, it stops and asks for one. `edit` replaces a group's patterns. `remove` deletes a group.
+`add` creates a group covering the given patterns. Its first member is you, or the people and machines named with `-m` (`--member`, repeatable) instead. If Klavo can't tell who you are and you gave no `-m`, it stops and asks for one. `edit` replaces a group's patterns, changes its rules, or both. `remove` deletes a group.
+
+`--kubernetes` makes the group's rules encrypt only `data` and `stringData` (`encrypted_regex: "^(data|stringData)$"`), for Kubernetes Secrets. `--no-kubernetes` on `edit` goes back to sops's default, which encrypts every value. Run `klavo sync` afterwards to re-encrypt the group's files with the new rules. See [Kubernetes Secrets](team.md#kubernetes-secrets).
+
+A pattern with `{name}` in it, such as `secrets/certs/{name}/**`, makes a personal group: each member's files are encrypted for that member alone. See [Personal secrets](team.md#personal-secrets).
 
 Patterns are globs relative to the directory that holds `.sops.yaml`, such as `secrets/staging/**` or `deploy/prod/*.sops.yaml`. That is usually the repository root; in a monorepo with `.sops.yaml` in `infra/`, a pattern `secrets/**` covers `infra/secrets/…`. Klavo refuses patterns that overlap another group's, naming the files that would match both, and patterns that match a file it can't keep in line with the group: one that also uses something other than age (KMS, PGP, …). Groups may cover INI and binary files (see [Which files Klavo manages](existing-sops.md#which-files-klavo-manages)).
 
@@ -255,7 +259,7 @@ Approvals: 1.
 klavo status
 ```
 
-Shows who you are, the people, the machines, the groups with their members, and every secret file with its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *linked or duplicated*, *up to date*, *not managed by Klavo*, or *no group*.
+Shows who you are, the people, the machines, the groups with their members (and whether a group is personal, or encrypts only Kubernetes `data` and `stringData`), and every secret file with its group (in a personal group, also whose it is) and its state: *needs sync*, *has recipients Klavo doesn't know*, *not encrypted*, *can't be read*, *uses keys other than age*, *uses INI syntax Klavo can't check*, *linked or duplicated*, *up to date*, *not managed by Klavo*, or *no group*.
 
 Exits with 3 when something needs attention: a person whose entry has no valid salt or proof (listed under `needs attention`, below the people), a file that needs a sync, has recipients Klavo doesn't know, isn't encrypted, can't be read, is linked or duplicated, or, inside one of your groups, uses KMS, PGP or another non-age key type, or INI syntax Klavo can't check. It exits with 0 otherwise, so you can use it as a CI check.
 
@@ -279,7 +283,7 @@ printf %s "$TOKEN" | klavo set secrets/app.env API_TOKEN
 
 There's no flag for the value, so it never shows up in your process list or shell history. If your standard input is a terminal but your standard error isn't, Klavo can't show the prompt and asks you to pipe the value in.
 
-`<name>` is a top-level key. In a Kubernetes Secret (`kind: Secret`) it goes into `stringData`. An existing key keeps its place and its comments; a new one is added at the end. The value is always stored as a string. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it.
+`<name>` is a top-level key. In a Kubernetes Secret (`kind: Secret`) it goes into `stringData`. In a group created with `--kubernetes`, `set` only writes into Kubernetes Secrets: create one with `klavo edit` first. An existing key keeps its place and its comments; a new one is added at the end. The value is always stored as a string. A file that doesn't exist yet is created, encrypted for the members of the group whose patterns cover it, or, in a personal group, for the member whose folder it's in.
 
 `set` works on YAML, JSON and dotenv files, and refuses INI and binary ones. The file gets a new data key. `set` refuses a file that isn't encrypted for exactly its group's members; run `klavo sync` first. A file in a group's paths that isn't encrypted at all is refused by `set`, `edit`, `run` and `sync` alike: its values may already be in git history, so change them, remove the file, and recreate the values with `klavo set`. It also refuses a key whose value the group's encryption rules would leave unencrypted, for example a name ending in `_unencrypted`, and tells you to use another name. Comments are never turned into plain text.
 
@@ -301,7 +305,8 @@ The editor is `$VISUAL`, else `$EDITOR`, else `vi` (`notepad` on Windows). A val
 - When the editor is vim or neovim (a `vi` that links to vim counts), Klavo starts it with `-n -i NONE` and turns off undo and backup files, so it keeps no swap, viminfo, undo or backup copy of the text. A neovim plugin that turns undo files back on after startup can still write undo history: check your config.
 - Any other editor, including a `vi` that isn't vim, gets none of these protections, and may keep copies. VS Code's Local History keeps every file you save, so turn it off for the temporary folder, or use another editor.
 - A copy left behind by a crash is removed by a later `klavo` command once it's more than a day old. Only files and folders Klavo itself made, with names that start `klavo-`, are removed, and only your own, never links or files with other links to them. So an `edit` left open for more than a day may have its temporary file removed by another `klavo` command: save within a day.
-- When you save a new file, Klavo says who it is encrypted for. `edit` refuses to save when the group's encryption rules would leave every value of the file in plain text, and tells you to check the rule in `.sops.yaml`. After saving, Klavo also names the keys you added or changed that the group's rules store in plain text (a key that was already plain and is unchanged isn't named); check the rules if that isn't what you meant.
+- When you save a new file, Klavo says who it is encrypted for.
+- When you save a Kubernetes Secret in a group whose rules encrypt every value, `kind` and `metadata` too, Klavo suggests `klavo group edit <group> --kubernetes` (`set` does the same). `edit` refuses to save when the group's encryption rules would leave every value of the file in plain text, and tells you to check the rule in `.sops.yaml`. After saving, Klavo also names the keys you added or changed that the group's rules store in plain text (a key that was already plain and is unchanged isn't named); check the rules if that isn't what you meant.
 - If you change nothing, nothing is written.
 - If the text no longer parses, Klavo asks whether to edit again; if you say no, the change is discarded.
 - If the file changed on disk since Klavo opened it, for example after a `git pull`, Klavo refuses to save and asks you to run `klavo edit` again, so nobody's change is overwritten.
@@ -315,7 +320,7 @@ Approvals: 1.
 klavo run [-g <group>]… -- <command> [<args>…]
 ```
 
-Runs a command with the secrets you can read as environment variables. `-g` (`--group`) narrows it to some groups, repeated or comma-separated. Ctrl-C and Ctrl-\ go to the command, and `klavo run` exits with the command's exit code (128 plus the signal number if a signal ended it, on Unix). See [Running your app](run.md).
+Runs a command with the secrets you can read as environment variables. In a personal group, those are your own files. `-g` (`--group`) narrows it to some groups, repeated or comma-separated. Ctrl-C and Ctrl-\ go to the command, and `klavo run` exits with the command's exit code (128 plus the signal number if a signal ended it, on Unix). See [Running your app](run.md).
 
 Approvals: 1.
 

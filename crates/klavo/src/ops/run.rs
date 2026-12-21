@@ -506,6 +506,15 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
         else {
             continue;
         };
+        // In a personal group, only your own files are yours to read.
+        if file.owner.is_some()
+            && !klavo
+                .recipients_for(&file.path)
+                .iter()
+                .any(|r| mine.contains(r))
+        {
+            continue;
+        }
         let shown = clean_line(&file.path).into_owned();
         let non_age = |unchecked_syntax| {
             let why = crate::files::non_age_reason(unchecked_syntax);

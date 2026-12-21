@@ -11,7 +11,7 @@ klavo run -- npm run dev
 
 ## Choosing secrets
 
-By default, `run` decrypts every file in every group you can read. Name groups with `-g` (`--group`) to narrow it, repeated or comma-separated. Naming a group you aren't in is an error:
+By default, `run` decrypts every file in every group you can read. In a [personal group](team.md#personal-secrets), those are your own files only, so every member can keep the same variable names with their own values. Name groups with `-g` (`--group`) to narrow it, repeated or comma-separated. Naming a group you aren't in is an error:
 
 ```sh
 klavo run -g staging -- ./migrate.sh
