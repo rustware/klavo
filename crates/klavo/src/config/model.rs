@@ -569,7 +569,9 @@ impl Klavo {
     pub fn personal_rules(&self) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
         for owner in self.owners() {
-            let Some(age) = self.age_of(owner) else { continue };
+            let Some(age) = self.age_of(owner) else {
+                continue;
+            };
             for p in &self.personal {
                 out.push((for_member(p, owner), owner.to_string(), age.to_string()));
             }

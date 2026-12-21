@@ -6,10 +6,10 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
-use super::app::{App, Dialog, Focus, Loaded, MemberRow};
+use super::app::{App, Dialog, FileRow, Focus, Loaded, MemberRow};
 use crate::term::clean_line;
 
 /// The smallest window the view is drawn in.
@@ -17,7 +17,7 @@ pub const MIN_WIDTH: u16 = 60;
 pub const MIN_HEIGHT: u16 = 12;
 
 const KEYS: &str = "o onboard  w whoami  a add  g groups  d remove  s sync  e edit  c create  \
-                    v set  n new group  r reload  ? help  q quit";
+                    v set  n new group  t kubernetes  p personal  r reload  ? help  q quit";
 
 const NO_SOPS_YAML: &str = "This repository has no .sops.yaml yet. Press i to set up Klavo here \
                             (klavo init), or q to quit.";
@@ -39,6 +39,11 @@ const HELP: &[(&str, &str)] = &[
     ("c", "create: klavo edit, on a new file"),
     ("v", "set: klavo set"),
     ("n", "new group: klavo group add"),
+    (
+        "t",
+        "kubernetes: klavo group edit --kubernetes / --no-kubernetes",
+    ),
+    ("p", "personal folders: klavo personal"),
     ("r", "reload: look at the repository again"),
     ("i", "init: klavo init, when Klavo isn't set up here yet"),
     ("q", "quit"),
@@ -219,38 +224,38 @@ fn pane<'a>(title: &'a str, focused: bool, look: &Look) -> Block<'a> {
         .border_style(look.border(focused))
 }
 
-/// The narrowest a group's column is drawn before the group is left out:
-/// room for a tick, and for two letters and `…` in the header.
-const TICK_MIN: usize = 3;
-/// The narrowest the name column is drawn before groups make way for it.
-const NAME_MIN: usize = 12;
 /// The narrowest the path column is drawn before states are cut.
 const PATH_MIN: usize = 16;
+/// How far a member's groups are indented under their name.
+const GROUPS_INDENT: &str = "  ";
 
-/// The widths of the group columns that fit in `room` columns, in order,
-/// counting a gap before each. A column is as wide as its group's name when
-/// there is room left after `name_wants` more columns for the names;
-/// otherwise group names are cut, down to [`TICK_MIN`], and the groups that
-/// still don't fit are left out.
-fn group_widths(groups: &[String], room: usize, name_wants: usize) -> Vec<usize> {
-    let full: Vec<usize> = groups.iter().map(|g| width(g).max(1)).collect();
-    let mut widths = Vec::new();
-    let mut used = 0;
-    for f in &full {
-        let w = (*f).min(TICK_MIN);
-        if used + w + 1 > room {
-            break;
+/// `groups`, joined with `, ` in at most `max` columns. The groups that
+/// don't fit are left out and counted, as in `default, staging (+4)`; when
+/// not even the first fits, it is cut.
+fn group_list(groups: &[&str], max: usize) -> String {
+    let more = |hidden: usize| {
+        if hidden == 0 {
+            String::new()
+        } else {
+            format!(" (+{hidden})")
         }
-        widths.push(w);
-        used += w + 1;
+    };
+    if groups.is_empty() {
+        return cut("no groups", max);
     }
-    let mut left = (room - used).saturating_sub(name_wants);
-    for (w, f) in widths.iter_mut().zip(&full) {
-        let more = (f - *w).min(left);
-        *w += more;
-        left -= more;
+    for shown in (1..=groups.len()).rev() {
+        let line = format!(
+            "{}{}",
+            groups[..shown].join(", "),
+            more(groups.len() - shown)
+        );
+        if width(&line) <= max {
+            return line;
+        }
     }
-    widths
+    let rest = more(groups.len() - 1);
+    let first = cut(groups[0], max.saturating_sub(width(&rest)).max(2));
+    cut(&format!("{first}{rest}"), max)
 }
 
 /// What follows a member's name: whether it is you, and whether they need
@@ -268,43 +273,20 @@ fn marks(m: &MemberRow) -> String {
 
 fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     let focused = app.focus() == Focus::Members;
-    let mut block = pane("People & machines", focused, look);
+    let block = pane("People & machines", focused, look);
     let inner = block.inner(area);
     let groups = app.groups();
     let members = app.members();
 
+    // One column, so a member's groups can use the whole width of the line
+    // under their name; the kind is drawn at the end of the name's line.
+    let avail = usize::from(inner.width).max(1);
     let kind_w = "machine".len();
-    let avail = usize::from(inner.width);
-    let name_wants = members
-        .iter()
-        .map(|m| width(&m.name) + width(&marks(m)))
-        .chain([width("Name")])
-        .max()
-        .unwrap_or(0)
-        .saturating_sub(NAME_MIN);
-    // The name column's minimum and the kind column, with the gap between.
-    let room = avail.saturating_sub(NAME_MIN + kind_w + 1);
-    let group_ws = group_widths(&groups, room, name_wants);
-    let shown = group_ws.len();
-    let hidden = groups.len() - shown;
-    if hidden > 0 {
-        let s = if hidden == 1 { "" } else { "s" };
-        block = block.title_bottom(format!("{hidden} more group{s}: press g"));
-    }
-    let gaps = 1 + shown;
-    let name_w = avail
-        .saturating_sub(kind_w + group_ws.iter().sum::<usize>() + gaps)
-        .max(1);
-    let mut widths = vec![name_w, kind_w];
-    widths.extend(&group_ws);
-
-    let mut head = vec![Cell::from("Name"), Cell::from("Kind")];
-    head.extend(
-        groups
-            .iter()
-            .zip(&group_ws)
-            .map(|(g, w)| Cell::from(cut(g, *w))),
-    );
+    let name_w = avail.saturating_sub(kind_w + 1).max(1);
+    let line = |name: String, kind: &str| {
+        let pad = name_w.saturating_sub(width(&name));
+        format!("{name}{} {kind}", " ".repeat(pad))
+    };
     let rows: Vec<Row> = members
         .iter()
         .map(|m| {
@@ -315,38 +297,54 @@ fn draw_members(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
             } else {
                 cut(&format!("{}{suffix}", m.name), name_w)
             };
-            let mut cells = vec![
-                Cell::from(name),
-                Cell::from(if m.machine { "machine" } else { "person" }),
-            ];
-            cells.extend(
-                m.groups
-                    .iter()
-                    .take(shown)
-                    .map(|on| Cell::from(if *on { "✓" } else { "" })),
-            );
-            Row::new(cells)
+            let theirs: Vec<&str> = groups
+                .iter()
+                .zip(&m.groups)
+                .filter(|(_, on)| **on)
+                .map(|(g, _)| g.as_str())
+                .collect();
+            let list = group_list(&theirs, avail.saturating_sub(width(GROUPS_INDENT)));
+            Row::new([Cell::from(Text::from(vec![
+                Line::from(line(name, if m.machine { "machine" } else { "person" })),
+                Line::styled(format!("{GROUPS_INDENT}{list}"), Modifier::DIM),
+            ]))])
+            .height(2)
         })
         .collect();
-    let table = Table::new(rows, widths.iter().map(|w| Constraint::Length(*w as u16)))
-        .header(Row::new(head).style(Modifier::BOLD))
+    let head = Row::new([Cell::from(line("Name".into(), "Kind"))]).style(Modifier::BOLD);
+    let table = Table::new(rows, [Constraint::Length(avail as u16)])
+        .header(head)
         .block(block)
         .row_highlight_style(highlight(focused));
-    let visible = usize::from(inner.height).saturating_sub(1);
+    let visible = usize::from(inner.height).saturating_sub(1) / 2;
     let mut state = table_state(app.member_selected(), members.len(), visible);
     frame.render_stateful_widget(table, area, &mut state);
 }
 
 fn draw_files(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
     let focused = app.focus() == Focus::Files;
-    let block = pane("Secrets", focused, look);
+    let mut block = pane("Secrets", focused, look);
     let inner = block.inner(area);
     let files = app.files();
+    if let Some(folder) = app.personal_folder() {
+        // The folder may not exist yet: git keeps no empty folders.
+        let held = match folder.files {
+            0 => "empty: press c to create a file there".to_string(),
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        };
+        let say = format!("Your folder: {} ({held})", folder.paths.join(", "));
+        block = block.title_bottom(cut(&say, usize::from(inner.width)));
+    }
 
-    let group_of = |g: &Option<String>| g.clone().unwrap_or_else(|| "no group".into());
+    let group_of = |f: &FileRow| match (&f.group, &f.owner) {
+        (Some(g), _) => g.clone(),
+        (None, Some(owner)) => format!("{owner} only"),
+        (None, None) => "no group".into(),
+    };
     let group_w = files
         .iter()
-        .map(|f| width(&group_of(&f.group)))
+        .map(|f| width(&group_of(f)))
         .chain([width("Group")])
         .max()
         .unwrap_or(5)
@@ -368,7 +366,7 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, look: &Look) {
         .map(|f| {
             Row::new([
                 Cell::from(cut(&f.path, path_w)),
-                Cell::from(cut(&group_of(&f.group), group_w)),
+                Cell::from(cut(&group_of(f), group_w)),
                 Cell::from(cut(f.state, state_w)).style(look.state(f.state)),
             ])
         })

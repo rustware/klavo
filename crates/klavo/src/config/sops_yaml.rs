@@ -511,7 +511,12 @@ impl SopsYaml {
         }
         // The personal rules, all together.
         let want = expected.iter().filter(|r| r.owner.is_some());
-        let have = || self.rules.iter().enumerate().filter(|(_, r)| r.owner.is_some());
+        let have = || {
+            self.rules
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.owner.is_some())
+        };
         let late = have().any(|(i, _)| first_untagged.is_some_and(|u| i > u));
         let same = have().count() == want.clone().count()
             && have().map(|(_, r)| r).zip(want).all(same_keys);

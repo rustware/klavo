@@ -229,11 +229,7 @@ pub fn onboard_plan(
         match (&old, &not_held) {
             (Some((_, old_age)), _) => {
                 let reads = |f: &&files::SecretFile| f.recipients.contains(old_age);
-                let reencrypt = scanned
-                    .iter()
-                    .filter(reads)
-                    .filter(|f| f.managed())
-                    .count();
+                let reencrypt = scanned.iter().filter(reads).filter(|f| f.managed()).count();
                 let mut outside: Vec<String> = scanned
                     .iter()
                     .filter(reads)

@@ -202,11 +202,7 @@ fn and_list(list: &[String]) -> String {
 /// Who can read a file that was just created.
 pub fn new_file_readers(f: &NewFile) -> String {
     match &f.group {
-        Some(g) => format!(
-            "the members of {}: {}",
-            clean_line(g),
-            and_list(&f.members)
-        ),
+        Some(g) => format!("the members of {}: {}", clean_line(g), and_list(&f.members)),
         None => format!("{} alone (a personal folder)", and_list(&f.members)),
     }
 }
@@ -390,7 +386,11 @@ pub fn status(s: &Status, you: &str) -> String {
         }
     }
     if !k.personal.is_empty() {
-        let paths: Vec<String> = k.personal.iter().map(|p| clean_line(p).into_owned()).collect();
+        let paths: Vec<String> = k
+            .personal
+            .iter()
+            .map(|p| clean_line(p).into_owned())
+            .collect();
         let _ = writeln!(
             out,
             "Personal folders: {} (each person and machine reads only their own)",

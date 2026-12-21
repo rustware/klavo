@@ -28,7 +28,13 @@ fn recipients(p: &People, path: &str) -> Vec<String> {
     meta.age.iter().map(|s| s.recipient.clone()).collect()
 }
 
-fn set(p: &People, seed: u8, path: &str, name: &str, value: &str) -> Result<Option<NewFile>, Error> {
+fn set(
+    p: &People,
+    seed: u8,
+    path: &str,
+    name: &str,
+    value: &str,
+) -> Result<Option<NewFile>, Error> {
     p.as_(seed, |ctx| {
         ops::set(ctx, path, name, Zeroizing::new(value.to_string()))
     })
@@ -69,7 +75,9 @@ fn name_patterns_keep_each_owners_files_apart() {
 fn personal_patterns_need_name_and_groups_cant_have_it() {
     let mut k = Klavo::new();
     k.add_person(common::people::person("ana", 1).0).unwrap();
-    let err = k.set_personal(vec!["secrets/personal/**".into()]).unwrap_err();
+    let err = k
+        .set_personal(vec!["secrets/personal/**".into()])
+        .unwrap_err();
     assert!(err.to_string().contains("needs `{name}`"), "{err}");
     let err = k
         .add_group(group("certs", &["secrets/certs/{name}/**"], &["ana"]))
@@ -125,7 +133,10 @@ fn everyone_gets_a_rule_for_their_own_key() {
     );
     let text = p.read(".sops.yaml");
     assert!(text.contains("\n  version: 2\n"), "{text}");
-    assert!(text.contains("\n  personal:\n    - \"secrets/personal/{name}/**\"\n"), "{text}");
+    assert!(
+        text.contains("\n  personal:\n    - \"secrets/personal/{name}/**\"\n"),
+        "{text}"
+    );
     assert!(text.contains("    klavo_personal: ben\n"), "{text}");
     let cfg = p.sops_yaml();
     assert!(cfg.generated_up_to_date());
@@ -138,13 +149,19 @@ fn everyone_gets_a_rule_for_their_own_key() {
     assert_eq!(rule.owner.as_deref(), Some("ben"));
 
     let r = k.readers("secrets/personal/ana/client.env").unwrap();
-    assert_eq!((r.group, r.owner, r.members), (None, Some("ana".into()), vec!["ana".into()]));
+    assert_eq!(
+        (r.group, r.owner, r.members),
+        (None, Some("ana".into()), vec!["ana".into()])
+    );
     let r = k.readers("secrets/staging/app.env").unwrap();
     assert_eq!(r.group.as_deref(), Some("staging"));
     assert_eq!(r.members, ["ana", "ben"]);
     // A folder for a name nobody has belongs to nobody.
     assert!(k.readers("secrets/personal/zed/client.env").is_none());
-    assert_eq!(k.unowned("secrets/personal/zed/client.env").as_deref(), Some("zed"));
+    assert_eq!(
+        k.unowned("secrets/personal/zed/client.env").as_deref(),
+        Some("zed")
+    );
 }
 
 /// Nothing assumes a folder exists: git keeps no empty folders, so most
@@ -173,7 +190,10 @@ fn folders_need_not_exist() {
 fn set_encrypts_a_personal_file_for_its_owner_alone() {
     let p = team();
     set(&p, 1, "secrets/personal/ana/client.env", "CERT", "ana-cert").unwrap();
-    assert_eq!(recipients(&p, "secrets/personal/ana/client.env"), [p.age("ana")]);
+    assert_eq!(
+        recipients(&p, "secrets/personal/ana/client.env"),
+        [p.age("ana")]
+    );
     let path = p.repo.path().join("secrets/personal/ana/client.env");
     assert!(decrypt(&path, &p.ana).contains("ana-cert"));
     assert!(try_decrypt(&path, &p.ben).is_err());
@@ -188,7 +208,10 @@ fn set_encrypts_a_personal_file_for_its_owner_alone() {
 
     // A machine's folder.
     set(&p, 1, "secrets/personal/ci/deploy.env", "KEY", "k").unwrap();
-    assert_eq!(recipients(&p, "secrets/personal/ci/deploy.env"), [p.age("ci")]);
+    assert_eq!(
+        recipients(&p, "secrets/personal/ci/deploy.env"),
+        [p.age("ci")]
+    );
 
     // Nobody's folder.
     let err = set(&p, 1, "secrets/personal/zed/client.env", "CERT", "x").unwrap_err();
@@ -250,15 +273,39 @@ fn a_file_in_the_wrong_folder_needs_a_sync_by_whoever_can_read_it() {
     let loses: Vec<&str> = f.loses.iter().map(|a| a.who.as_str()).collect();
     assert_eq!((gains, loses), (vec!["ben"], vec!["ana"]));
     p.as_(1, |ctx| ops::apply(ctx, &plan, false, true)).unwrap();
-    assert_eq!(recipients(&p, "secrets/personal/ben/a.yaml"), [p.age("ben")]);
+    assert_eq!(
+        recipients(&p, "secrets/personal/ben/a.yaml"),
+        [p.age("ben")]
+    );
 }
 
 #[test]
 fn run_reads_your_own_personal_files_always() {
     let p = team();
-    set(&p, 1, "secrets/personal/ana/client.env", "CLIENT_CERT", "ana-cert").unwrap();
-    set(&p, 1, "secrets/personal/ben/client.env", "CLIENT_CERT", "ben-cert").unwrap();
-    set(&p, 1, "secrets/personal/ci/ci.env", "CLIENT_CERT", "ci-cert").unwrap();
+    set(
+        &p,
+        1,
+        "secrets/personal/ana/client.env",
+        "CLIENT_CERT",
+        "ana-cert",
+    )
+    .unwrap();
+    set(
+        &p,
+        1,
+        "secrets/personal/ben/client.env",
+        "CLIENT_CERT",
+        "ben-cert",
+    )
+    .unwrap();
+    set(
+        &p,
+        1,
+        "secrets/personal/ci/ci.env",
+        "CLIENT_CERT",
+        "ci-cert",
+    )
+    .unwrap();
     set(&p, 1, "secrets/staging/app.env", "API_URL", "https://x").unwrap();
     // A certificate spans lines.
     let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
@@ -278,7 +325,10 @@ fn run_reads_your_own_personal_files_always() {
     let pair = |n: &str, v: &str| (n.to_string(), v.to_string());
     assert_eq!(
         vars(1, &[]),
-        [pair("API_URL", "https://x"), pair("CLIENT_CERT", "ana-cert")]
+        [
+            pair("API_URL", "https://x"),
+            pair("CLIENT_CERT", "ana-cert")
+        ]
     );
     assert_eq!(
         vars(2, &[]),
@@ -331,7 +381,11 @@ fn removing_someone_names_their_personal_files() {
     let removed = p.as_(1, |ctx| ops::remove(ctx, "ben", true)).unwrap();
     assert_eq!(removed.could_read, ["secrets/personal/ben/client.env"]);
     let cfg = p.sops_yaml();
-    assert!(cfg.rule_for("secrets/personal/ben/client.env").unwrap().is_none());
+    assert!(
+        cfg.rule_for("secrets/personal/ben/client.env")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -341,7 +395,10 @@ fn the_personal_command_sets_and_turns_off() {
     let done = p
         .as_(1, |ctx| ops::personal(ctx, Some(&[PERSONAL.into()]), false))
         .unwrap();
-    assert_eq!(done.published.branch.as_deref(), Some("klavo/personal-folders"));
+    assert_eq!(
+        done.published.branch.as_deref(),
+        Some("klavo/personal-folders")
+    );
     assert!(p.read(".sops.yaml").contains("\n  version: 2\n"));
     // Other changes keep it.
     p.as_(1, |ctx| ops::grant(ctx, "ben", &["staging".into()], true))
