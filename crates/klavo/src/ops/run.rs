@@ -485,7 +485,7 @@ pub fn env_for(ctx: &mut Ctx, groups: &[String]) -> Result<Env, Error> {
             .filter(|g| is_mine(&g.name))
             .map(|g| g.name.clone())
             .collect();
-        let personal = scanned.iter().any(|f| is_my_personal(f));
+        let personal = scanned.iter().any(&is_my_personal);
         if own.is_empty() && !personal {
             notes.push("you aren't in any group, so no secrets were loaded".to_string());
         }

@@ -164,6 +164,19 @@ fn everyone_gets_a_rule_for_their_own_key() {
     );
 }
 
+#[test]
+fn someone_added_later_gets_a_folder_with_the_same_change() {
+    let mut k = Klavo::new();
+    k.add_person(common::people::person("ana", 1).0).unwrap();
+    k.set_personal(vec![PERSONAL.into()]).unwrap();
+    k.add_person(common::people::person("ben", 2).0).unwrap();
+    let owners: Vec<String> = generated_rules(&k)
+        .into_iter()
+        .filter_map(|r| r.owner)
+        .collect();
+    assert_eq!(owners, ["ana", "ben"]);
+}
+
 /// Nothing assumes a folder exists: git keeps no empty folders, so most
 /// people's aren't there until they put a file in it.
 #[test]
